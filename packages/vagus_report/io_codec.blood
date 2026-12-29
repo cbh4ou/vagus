@@ -418,6 +418,22 @@ pub fn parse_strategy_cursor(c: std.json.Cursor) -> vagus_core.StrategySpec fail
             },
             .None => {},
         }
+        let root_json = match c.opt_field("root")? {
+            .Some(rc) => {
+                let rk = rc.kind()?
+                if (rk == .Null) {
+                    ""
+                } else if (rk == .Str) {
+                    rc.as_str()?
+                } else {
+                    let rb = rc.raw()?
+                    std.text.from_utf8_slice(rb) catch {
+                        std.Malformed { .. } => fail vagus_core.CoreError.BadJson { msg: "strategy root is not UTF-8" }
+                    }
+                }
+            },
+            .None => "",
+        }
         vagus_core.StrategySpec {
             schema_version: c.str_or("schema_version", vagus_core.SCHEMA_VERSION)?,
             id: c.str_or("id", "unnamed")?,
@@ -432,6 +448,7 @@ pub fn parse_strategy_cursor(c: std.json.Cursor) -> vagus_core.StrategySpec fail
             sleeves: sleeves,
             risk: risk,
             venues: venues,
+            root: root_json,
         }
     } catch {
         std.json.Bad { .. } => fail .BadJson { msg: "invalid StrategySpec JSON" },
@@ -612,6 +629,194 @@ pub fn parse_dataset_flex(text: str) -> Vec<vagus_core.BarSeries> fails { vagus_
             }
         }
         out
+    } catch {
+        std.json.Bad { .. } => fail .BadJson { msg: "invalid dataset JSONL" },
+        vagus_core.CoreError.BadJson { msg } => fail .BadJson { msg: msg },
+        _ => fail .BadJson { msg: "invalid dataset JSONL" },
+    }
+}
+
+pub fn parse_external_series_cursor(c: std.json.Cursor) -> vagus_core.ExternalSeries fails { vagus_core.CoreError } {
+    try {
+        let name = c.str_or("name", "")?
+        let timestamps: Vec<i64> = []
+        match c.opt_field("timestamps")? {
+            .Some(tc) => {
+                let arr = tc
+                loop {
+                    match arr.next_elem()? {
+                        .Some(item) => timestamps.push(item.as_i64()?),
+                        .None => break,
+                    }
+                }
+            },
+            .None => {},
+        }
+        let values: Vec<f64> = []
+        match c.opt_field("values")? {
+            .Some(vc) => {
+                let arr = vc
+                loop {
+                    match arr.next_elem()? {
+                        .Some(item) => {
+                            let ik = item.kind()?
+                            if (ik == .Null) {
+                                values.push(std.f64.NAN)
+                            } else {
+                                values.push(item.as_f64()?)
+                            }
+                        },
+                        .None => break,
+                    }
+                }
+            },
+            .None => {},
+        }
+        vagus_core.ExternalSeries {
+            name: name,
+            timestamps: timestamps,
+            values: values,
+        }
+    } catch {
+        std.json.Bad { .. } => fail .BadJson { msg: "invalid ExternalSeries JSON" },
+    }
+}
+
+pub fn parse_external_series_flex(text: str) -> Vec<vagus_core.ExternalSeries> fails { vagus_core.CoreError } {
+    let trimmed = text.trim()
+    if (trimmed.is_empty()) {
+        return []
+    }
+    let raw = std.bytes.of_str(trimmed)
+    let out: Vec<vagus_core.ExternalSeries> = []
+    try {
+        let c = std.json.Cursor.new(raw.view_of())
+        if (trimmed.starts_with("[")) {
+            loop {
+                match c.next_elem()? {
+                    .Some(elem) => out.push(parse_external_series_cursor(elem)?),
+                    .None => break,
+                }
+            }
+            return out
+        }
+        loop {
+            match c.next_doc()? {
+                .Some(doc) => out.push(parse_external_series_cursor(doc)?),
+                .None => break,
+            }
+        }
+        out
+    } catch {
+        std.json.Bad { .. } => fail .BadJson { msg: "invalid ExternalSeries JSON" },
+        vagus_core.CoreError.BadJson { msg } => fail .BadJson { msg: msg },
+        _ => fail .BadJson { msg: "invalid ExternalSeries JSON" },
+    }
+}
+
+fn push_dataset_or_external_obj(
+    obj: std.json.Cursor,
+    mut bars_out: Vec<vagus_core.BarSeries>,
+    mut exts_out: Vec<vagus_core.ExternalSeries>,
+) fails { vagus_core.CoreError } {
+    try {
+        let has_bars = match obj.opt_field("bars")? { .Some(_) => true, .None => false }
+        if (has_bars) {
+            bars_out.push(parse_bar_series_cursor(obj)?)
+            return
+        }
+        let has_values = match obj.opt_field("values")? { .Some(_) => true, .None => false }
+        if (has_values) {
+            exts_out.push(parse_external_series_cursor(obj)?)
+            return
+        }
+        let has_wrap = false
+        match obj.opt_field("series")? {
+            .Some(sc) => {
+                has_wrap = true
+                let arr = sc
+                loop {
+                    match arr.next_elem()? {
+                        .Some(elem) => bars_out.push(parse_bar_series_cursor(elem)?),
+                        .None => break,
+                    }
+                }
+            },
+            .None => {},
+        }
+        match obj.opt_field("external_series")? {
+            .Some(ec) => {
+                has_wrap = true
+                let arr = ec
+                loop {
+                    match arr.next_elem()? {
+                        .Some(elem) => exts_out.push(parse_external_series_cursor(elem)?),
+                        .None => break,
+                    }
+                }
+            },
+            .None => {},
+        }
+        if (!has_wrap) {
+            bars_out.push(parse_bar_series_cursor(obj)?)
+        }
+    } catch {
+        std.json.Bad { .. } => fail .BadJson { msg: "invalid dataset/external object" },
+        vagus_core.CoreError.BadJson { msg } => fail .BadJson { msg: msg },
+        _ => fail .BadJson { msg: "invalid dataset/external object" },
+    }
+}
+
+pub fn parse_dataset_with_externals_cursor(mut c: std.json.Cursor) -> (Vec<vagus_core.BarSeries>, Vec<vagus_core.ExternalSeries>) fails { vagus_core.CoreError } {
+    let bars_out: Vec<vagus_core.BarSeries> = []
+    let exts_out: Vec<vagus_core.ExternalSeries> = []
+    try {
+        let kind = c.kind()?
+        match kind {
+            .Array => {
+                loop {
+                    match c.next_elem()? {
+                        .Some(elem) => push_dataset_or_external_obj(elem, mut bars_out, mut exts_out)?,
+                        .None => break,
+                    }
+                }
+            },
+            .Object => {
+                push_dataset_or_external_obj(c, mut bars_out, mut exts_out)?
+            },
+            _ => fail .BadJson { msg: "expected dataset array or object" },
+        }
+        (bars_out, exts_out)
+    } catch {
+        std.json.Bad { .. } => fail .BadJson { msg: "invalid dataset JSON" },
+        vagus_core.CoreError.BadJson { msg } => fail .BadJson { msg: msg },
+        _ => fail .BadJson { msg: "invalid dataset JSON" },
+    }
+}
+
+// Accepts JSON array, single object, wrapper {"series":[...],"external_series":[...]},
+// or mixed JSONL of BarSeries and ExternalSeries documents.
+pub fn parse_dataset_with_externals_flex(text: str) -> (Vec<vagus_core.BarSeries>, Vec<vagus_core.ExternalSeries>) fails { vagus_core.CoreError } {
+    let trimmed = text.trim()
+    if (trimmed.is_empty()) {
+        return ([], [])
+    }
+    let raw = std.bytes.of_str(trimmed)
+    if (trimmed.starts_with("[")) {
+        let c = std.json.Cursor.new(raw.view_of())
+        return parse_dataset_with_externals_cursor(mut c)?
+    }
+    let bars_out: Vec<vagus_core.BarSeries> = []
+    let exts_out: Vec<vagus_core.ExternalSeries> = []
+    try {
+        let c = std.json.Cursor.new(raw.view_of())
+        loop {
+            match c.next_doc()? {
+                .Some(doc) => push_dataset_or_external_obj(doc, mut bars_out, mut exts_out)?,
+                .None => break,
+            }
+        }
+        (bars_out, exts_out)
     } catch {
         std.json.Bad { .. } => fail .BadJson { msg: "invalid dataset JSONL" },
         vagus_core.CoreError.BadJson { msg } => fail .BadJson { msg: msg },

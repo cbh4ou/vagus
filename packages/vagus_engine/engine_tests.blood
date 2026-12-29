@@ -702,3 +702,71 @@ test "StrategyNode IfElse with IndicatorSpec.Expr matches legacy Sma backtest" {
         assert vagus_core.approx_eq(r1.equity_curve[t].equity, r2.equity_curve[t].equity, 1e-6)
     }
 }
+
+test "avg_trade_return_bps stays finite across long-short flip and dust closes" {
+    let bars: Vec<vagus_core.Bar> = []
+    let base_ts: i64 = 1735689600000000000
+    for i in 0u64..20 {
+        let px = 100.0 + (if (i < 6) { i.to_f64() * 2.0 } else if (i < 13) { 12.0 - (i - 6).to_f64() * 3.0 } else { -9.0 + (i - 13).to_f64() * 4.0 })
+        bars.push(vagus_core.Bar {
+            open_ts_ns: base_ts + i.to_i64() * vagus_core.NS_PER_DAY,
+            close_ts_ns: base_ts + (i + 1).to_i64() * vagus_core.NS_PER_DAY,
+            open: px,
+            high: px * 1.01,
+            low: px * 0.99,
+            close: px,
+            volume: 1000000.0,
+            funding_rate_bps: 0.0,
+        })
+    }
+    let ser = vagus_core.BarSeries { symbol: "BTC-PERP", asset_class: "crypto_perp", timeframe: "1d", bars: bars }
+    let list: Vec<vagus_core.BarSeries> = [ser]
+    let root = StrategyNode.IfElse {
+        node_id: "flip",
+        lhs: .Close { symbol: "BTC-PERP" },
+        op: .Gt,
+        rhs: .Sma { symbol: "BTC-PERP", period: 3 },
+        hysteresis_pct: 0.0,
+        true_label: "long",
+        false_label: "short",
+        then_branch: [.Asset { symbol: "BTC-PERP", is_perp: true, leverage: 1.0, side_sign: 1.0 }],
+        else_branch: [.Asset { symbol: "BTC-PERP", is_perp: true, leverage: 1.0, side_sign: -1.0 }],
+    }
+    let spec = mk_demo_spec()
+    spec.initial_equity = 10000.0
+    spec.rebalance_every_bars = 1
+    spec.root = encode_strategy_node(root)
+    let m = build_market_view(list.view_of())
+    let res = run_backtest_ast_mv(spec, root, m)
+    assert res.metrics.trade_count > 0
+    assert vagus_core.is_finite(res.metrics.avg_trade_return_bps)
+    assert vagus_core.abs_f64(res.metrics.avg_trade_return_bps) < 10000.0
+}
+
+test "permute_market_view_into and stationary_bootstrap_market_view_into co-permute ExternalSeries" {
+    let s1 = gen_synth_series("BTC-USD", "crypto_spot", 40000.0, 40, 314, 0.002, 0.03, 0.0)
+    let list: Vec<vagus_core.BarSeries> = [s1]
+    let m = build_market_view(list.view_of())
+    let ext_vals: Vec<f64> = Vec.filled(40, 1.0)
+    for t in 1u64..40 {
+        ext_vals[t] = m.closes[t] / m.closes[t - 1]
+    }
+    let exts: Vec<vagus_core.ExternalSeries> = [
+        vagus_core.ExternalSeries { name: "RET_RATIO", timestamps: m.timestamps.clone(), values: ext_vals }
+    ]
+    attach_external_series(mut m, exts.view_of())
+
+    let dst1 = market_view_clone_shape(m)
+    permute_market_view_into(m, mut dst1, 777, 4)
+    for t in 1u64..40 {
+        let r_ohlc = dst1.closes[t] / dst1.closes[t - 1]
+        assert vagus_core.approx_eq(dst1.ext_values[t], r_ohlc, 1e-9)
+    }
+
+    let dst2 = market_view_clone_shape(m)
+    stationary_bootstrap_market_view_into(m, mut dst2, 888, 6.0)
+    for t in 1u64..40 {
+        let r_ohlc = dst2.closes[t] / dst2.closes[t - 1]
+        assert vagus_core.approx_eq(dst2.ext_values[t], r_ohlc, 1e-9)
+    }
+}

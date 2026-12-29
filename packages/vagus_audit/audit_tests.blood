@@ -124,3 +124,44 @@ test "run_audit supports empty, custom passing, custom failing, and JSON default
     assert rep.results[3].passed
     assert !rep.results[4].passed
 }
+
+test "run_audit_mv handles ExternalSeries with ScaleCap AST root and co-permuted bootstrap" {
+    let ds: Vec<vagus_core.BarSeries> = [
+        mk_bar_series("BTC-PERP", 64, 301, 0.004, 0.02),
+    ]
+    let m0 = vagus_engine.build_market_view(ds.view_of())
+    let gate_vals: Vec<f64> = []
+    for t in 0u64..64 {
+        gate_vals.push(if (t < 32) { 1.0 } else { 0.0 })
+    }
+    let exts: Vec<vagus_core.ExternalSeries> = [
+        vagus_core.ExternalSeries { name: "MACRO_GATE", timestamps: m0.timestamps.clone(), values: gate_vals }
+    ]
+    let m = vagus_engine.build_market_view_with_externals(ds.view_of(), exts.view_of())
+    let root = vagus_engine.StrategyNode.ScaleCap {
+        node_id: "ext_scale",
+        indicator: .External { series: "MACRO_GATE", period: 1 },
+        bands: [
+            vagus_engine.ScaleBand { upper_bound: 0.5, scale_frac: 0.0 },
+            vagus_engine.ScaleBand { upper_bound: 1.5, scale_frac: 1.0 },
+        ],
+        active_branch: [.Asset { symbol: "BTC-PERP", is_perp: true, leverage: 1.0, side_sign: 1.0 }],
+        park_branch: [.Cash],
+    }
+    let spec = mk_audit_spec()
+    spec.sleeves = [
+        vagus_core.SleeveSpec {
+            id: "ext_s", name: "Ext", kind: "buy_and_hold", asset_class: "crypto_perp",
+            symbols: ["BTC-PERP"], weight_frac: 1.0, enabled: true, params: [],
+        }
+    ]
+    spec.root = vagus_engine.encode_strategy_node(root)
+    let checks: Vec<AuditCheckSpec> = [
+        AuditCheckSpec { kind: "prefix_invariance", label: "pi", tol: 1e-6, cuts: [0.25, 0.5, 0.75] },
+        AuditCheckSpec { kind: "permutation", label: "sb", method: "stationary_bootstrap", permutations: 6, mean_block_len: 6.0, max_value: 1.0 },
+        AuditCheckSpec { kind: "split_eval", label: "cv", splitter: "purged_embargo", param1: 4, param2: 2, param3: 2, min_value: -10.0 },
+        AuditCheckSpec { kind: "friction_stress", label: "fs", fee_mult: 2.0, slip_mult: 2.0, min_value: -10.0 },
+    ]
+    let rep = run_audit_mv(spec, m, checks.view_of())
+    assert rep.checks_run == 4 && rep.all_passed
+}
