@@ -196,13 +196,19 @@ pub fn plan_rebalance_with_vol(
     let halt_frac = vagus_core.effective_halt_frac(risk)
     let kill_active = risk.kill_switch
     let dd_halted = account.halted || (halt_frac > 0.0 && dd >= halt_frac - 1e-9)
-    let halted = kill_active || dd_halted
+    let session_pnl = vagus_core.finite_or(account.realized_pnl, 0.0) + vagus_core.finite_or(account.unrealized_pnl, 0.0)
+    let daily_loss_frac = if (eq > 0.0 && session_pnl < 0.0) { (-session_pnl) / eq } else { 0.0 }
+    let daily_loss_halted = risk.daily_loss_limit_frac > 0.0 && daily_loss_frac >= risk.daily_loss_limit_frac - 1e-9
+    let halted = kill_active || dd_halted || daily_loss_halted
 
     let governed: Vec<f64> = Vec.filled(n, 0.0)
     let scale_applied = 1.0
     let flatten_reason = if (kill_active) {
         notes.push("kill_switch_active: emitting reduce_only flatten intents only")
         "kill_switch_flatten"
+    } else if (daily_loss_halted) {
+        notes.push("daily_loss_limit_active: emitting reduce_only flatten intents only")
+        "daily_loss_limit_halt"
     } else if (dd_halted) {
         notes.push("drawdown_halt_active: emitting reduce_only flatten intents only")
         "drawdown_halt"
@@ -380,13 +386,34 @@ pub fn plan_rebalance_with_vol(
             } else {
                 "phase1_trim_reduce_only"
             }
+            let p1_order_type = if (halted) {
+                "market"
+            } else if (vr.default_order_type.is_empty()) {
+                "market"
+            } else {
+                vr.default_order_type.clone()
+            }
+            let p1_limit_px = if (!halted && p1_order_type == "limit") {
+                vagus_core.floor_to_step(px, vr.tick_size)
+            } else {
+                0.0
+            }
+            let p1_tif = if (halted) {
+                "IOC"
+            } else if (vr.default_time_in_force.is_empty()) {
+                "GTC"
+            } else {
+                vr.default_time_in_force.clone()
+            }
+            let p1_post_only = if (halted) { false } else { vr.default_post_only }
+            let p1_exec_algo = if (halted) { "" } else { vr.default_exec_algo.clone() }
             phase1.push(vagus_core.TradeIntent {
                 symbol: sym,
                 venue: vr.venue.clone(),
                 side: side,
-                order_type: "market",
+                order_type: p1_order_type,
                 qty: q_rounded,
-                limit_price: 0.0,
+                limit_price: p1_limit_px,
                 estimated_notional: est_not,
                 target_weight_frac: if (is_flip) { 0.0 } else { tw },
                 current_weight_frac: cw,
@@ -394,6 +421,14 @@ pub fn plan_rebalance_with_vol(
                 reason: reason,
                 phase: 1,
                 client_order_id: cid,
+                time_in_force: p1_tif,
+                post_only: p1_post_only,
+                stop_price: 0.0,
+                contingency: "",
+                contingency_group: "",
+                max_slippage_bps: vr.default_max_slippage_bps,
+                exec_algo: p1_exec_algo,
+                position_side: "BOTH",
             })
         }
     }
@@ -447,6 +482,11 @@ pub fn plan_rebalance_with_vol(
             let raw_qty = vagus_core.abs_f64((dw * eq) / px)
             let q_rounded = vagus_core.floor_to_step(raw_qty, lot)
             let est_not = q_rounded * px
+            if (risk.max_order_notional_usd > 0.0 && est_not > risk.max_order_notional_usd + 1e-9) {
+                q_rounded = vagus_core.floor_to_step(risk.max_order_notional_usd / px, lot)
+                est_not = q_rounded * px
+                notes.push("max_order_notional_clamped: ${sym}")
+            }
             if (q_rounded <= 0.0 || q_rounded < vr.min_qty || est_not < min_not) {
                 if (raw_qty * px > 1e-6) {
                     rejected.push(vagus_core.RejectedIntent {
@@ -465,13 +505,28 @@ pub fn plan_rebalance_with_vol(
             } else {
                 "phase3_resize"
             }
+            let p3_order_type = if (vr.default_order_type.is_empty()) {
+                "market"
+            } else {
+                vr.default_order_type.clone()
+            }
+            let p3_limit_px = if (p3_order_type == "limit") {
+                vagus_core.floor_to_step(px, vr.tick_size)
+            } else {
+                0.0
+            }
+            let p3_tif = if (vr.default_time_in_force.is_empty()) {
+                "GTC"
+            } else {
+                vr.default_time_in_force.clone()
+            }
             phase3.push(vagus_core.TradeIntent {
                 symbol: sym,
                 venue: vr.venue.clone(),
                 side: side,
-                order_type: "market",
+                order_type: p3_order_type,
                 qty: q_rounded,
-                limit_price: 0.0,
+                limit_price: p3_limit_px,
                 estimated_notional: est_not,
                 target_weight_frac: tw,
                 current_weight_frac: cur_w[i],
@@ -479,6 +534,14 @@ pub fn plan_rebalance_with_vol(
                 reason: reason,
                 phase: 3,
                 client_order_id: cid,
+                time_in_force: p3_tif,
+                post_only: vr.default_post_only,
+                stop_price: 0.0,
+                contingency: "",
+                contingency_group: "",
+                max_slippage_bps: vr.default_max_slippage_bps,
+                exec_algo: vr.default_exec_algo.clone(),
+                position_side: "BOTH",
             })
         }
     }

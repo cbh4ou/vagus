@@ -1298,6 +1298,49 @@ pub fn vagus_split_eval_json(input: [u8], mut out: [u8]) -> u64 {
     write_str_to_out(handle_split_eval_json(text), mut out)
 }
 
+pub fn handle_permute_bars_json(req_text: str) -> str {
+    let raw = std.bytes.of_str(req_text)
+    try {
+        let c = std.json.Cursor.new(raw.view_of())
+        let series_list: Vec<vagus_core.BarSeries> = match c.opt_field("dataset")? {
+            .Some(dc) => {
+                let mut_dc = dc
+                vagus_report.parse_dataset_cursor(mut mut_dc)?
+            },
+            .None => fail vagus_core.CoreError.BadJson { msg: "missing dataset field" },
+        }
+        let method = c.str_or("method", "bar_perm")?
+        let seed = c.u64_or("seed", 20260101)?
+        let block_size = c.u64_or("block_size", 5)?
+        let mean_block_len = c.f64_or("mean_block_len", 10.0)?
+        let out: Vec<vagus_core.BarSeries> = if (method == "bar_perm") {
+            vagus_stats.permute_series_synchronized(series_list.view_of(), seed, 1)
+        } else if (method == "block_perm") {
+            vagus_stats.permute_series_synchronized(series_list.view_of(), seed, block_size)
+        } else if (method == "stationary_bootstrap") {
+            vagus_stats.stationary_bootstrap_series(series_list.view_of(), seed, mean_block_len)
+        } else {
+            fail vagus_core.CoreError.BadJson { msg: "unknown method: ${method}" }
+        }
+        "{\"ok\":true,\"method\":\"${vagus_report.json_escape(method)}\",\"seed\":${seed},\"series\":${vagus_core.encode_bar_series_list(out)}}"
+    } catch {
+        std.json.Bad { .. } => json_err("invalid permute_bars JSON request"),
+        vagus_core.CoreError.BadJson { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidSpec { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidData { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidRisk { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidVenue { msg } => json_err(msg),
+    }
+}
+
+@export("vagus_permute_bars_json")
+pub fn vagus_permute_bars_json(input: [u8], mut out: [u8]) -> u64 {
+    let text = utf8_from_slice(input) catch {
+        e => return write_str_to_out(json_err(core_err_msg(e)), mut out),
+    }
+    write_str_to_out(handle_permute_bars_json(text), mut out)
+}
+
 test "abi ready" {
     assert abi_version() == 2u32 && vagus_engine.ready()
 }
@@ -1308,4 +1351,16 @@ test "handle_validate_json validates and rejects bad spec" {
     assert ok_out.contains("\"ok\":true")
     let bad_out = handle_validate_json("{\"schema_version\":\"9.9\",\"sleeves\":[]}")
     assert bad_out.contains("\"ok\":false")
+}
+
+test "handle_permute_bars_json supports bar_perm, block_perm, stationary_bootstrap, and rejects bad method" {
+    let ds = "[{\"symbol\":\"SPY\",\"asset_class\":\"etf\",\"timeframe\":\"1d\",\"bars\":[{\"open_ts_ns\":1,\"close_ts_ns\":2,\"open\":100.0,\"high\":102.0,\"low\":99.0,\"close\":101.0,\"volume\":1000.0,\"funding_rate_bps\":0.0},{\"open_ts_ns\":3,\"close_ts_ns\":4,\"open\":101.0,\"high\":104.0,\"low\":100.0,\"close\":103.0,\"volume\":1200.0,\"funding_rate_bps\":0.0},{\"open_ts_ns\":5,\"close_ts_ns\":6,\"open\":103.0,\"high\":105.0,\"low\":101.0,\"close\":102.0,\"volume\":900.0,\"funding_rate_bps\":0.0},{\"open_ts_ns\":7,\"close_ts_ns\":8,\"open\":102.0,\"high\":106.0,\"low\":101.5,\"close\":105.0,\"volume\":1100.0,\"funding_rate_bps\":0.0}]}]"
+    let r_bar = handle_permute_bars_json("{\"dataset\":${ds},\"method\":\"bar_perm\",\"seed\":42}")
+    assert r_bar.contains("\"ok\":true") && r_bar.contains("\"method\":\"bar_perm\"")
+    let r_blk = handle_permute_bars_json("{\"dataset\":${ds},\"method\":\"block_perm\",\"seed\":42,\"block_size\":2}")
+    assert r_blk.contains("\"ok\":true") && r_blk.contains("\"method\":\"block_perm\"")
+    let r_sb = handle_permute_bars_json("{\"dataset\":${ds},\"method\":\"stationary_bootstrap\",\"seed\":42,\"mean_block_len\":2.5}")
+    assert r_sb.contains("\"ok\":true") && r_sb.contains("\"method\":\"stationary_bootstrap\"")
+    let r_bad = handle_permute_bars_json("{\"dataset\":${ds},\"method\":\"bogus\"}")
+    assert r_bad.contains("\"ok\":false") && r_bad.contains("unknown method")
 }

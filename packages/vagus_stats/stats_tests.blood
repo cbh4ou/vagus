@@ -310,3 +310,46 @@ test "run_split_eval supports is_oos, rolling, expanding, and purged_embargo" {
     let s_pe = run_split_eval(spec, m, "purged_embargo", 4, 2, 2)
     assert s_pe.fold_count == 4 && s_pe.stitched_oos_equity.len() == 80
 }
+
+test "stationary_bootstrap_series is deterministic and preserves OHLC invariants" {
+    let list: Vec<vagus_core.BarSeries> = [
+        mk_series("BTC-PERP", "crypto_perp", 48, 41, 0.002, 0.03),
+        mk_series("ETH-PERP", "crypto_perp", 48, 42, 0.001, 0.035),
+    ]
+    let b1 = stationary_bootstrap_series(list.view_of(), 202609, 8.0)
+    let b2 = stationary_bootstrap_series(list.view_of(), 202609, 8.0)
+    let b3 = stationary_bootstrap_series(list.view_of(), 202610, 8.0)
+    assert b1.len() == 2 && b1[0].bars.len() == 48 && b1[1].bars.len() == 48
+    for s in b1 {
+        assert vagus_core.is_strictly_ascending(s.bars.view_of())
+        for b in s.bars {
+            assert b.open > 0.0 && b.close > 0.0 && b.low > 0.0
+            assert b.high + 1e-9 >= vagus_core.max_f64(b.open, b.close)
+            assert b.low - 1e-9 <= vagus_core.min_f64(b.open, b.close)
+        }
+    }
+    for i in 1u64..48 {
+        assert vagus_core.approx_eq(b1[0].bars[i].close, b2[0].bars[i].close, 1e-12)
+    }
+    let any_diff = for i in 1u64..48 {
+        if (!vagus_core.approx_eq(b1[0].bars[i].close, b3[0].bars[i].close, 1e-9)) {
+            break true
+        }
+    } else {
+        false
+    }
+    assert any_diff
+}
+
+test "compute_block_bootstrap_ci is deterministic, finite, and ordered" {
+    let rets: Vec<f64> = []
+    for i in 0u64..60 {
+        rets.push(0.001 + 0.015 * std.f64.sin(i.to_f64() * 0.4))
+    }
+    let (lo1, hi1) = compute_block_bootstrap_ci(rets.view_of(), 252.0, 120, 6.0, 8888, "sharpe")
+    let (lo2, hi2) = compute_block_bootstrap_ci(rets.view_of(), 252.0, 120, 6.0, 8888, "sharpe")
+    assert vagus_core.is_finite(lo1) && vagus_core.is_finite(hi1)
+    assert lo1 <= hi1
+    assert vagus_core.approx_eq(lo1, lo2, 1e-12)
+    assert vagus_core.approx_eq(hi1, hi2, 1e-12)
+}

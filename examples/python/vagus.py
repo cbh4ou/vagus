@@ -163,6 +163,7 @@ class VagusClient:
             "vagus_parse_csv_json",
             "vagus_csv_to_bin",
             "vagus_sweep_json",
+            "vagus_permute_bars_json",
         ):
             if hasattr(self._lib, fn_name):
                 fn = getattr(self._lib, fn_name)
@@ -331,6 +332,25 @@ class VagusClient:
             }
         ).encode("utf-8")
         return json.loads(self._call_bytes("vagus_sweep_json", raw, 131_072).decode("utf-8"))
+
+    def permute_bars(
+        self,
+        dataset: list[dict[str, Any]],
+        method: str = "bar_perm",
+        seed: int = 20260101,
+        block_size: int = 5,
+        mean_block_len: float = 10.0,
+    ) -> dict[str, Any]:
+        raw = json.dumps(
+            {
+                "dataset": dataset,
+                "method": method,
+                "seed": seed,
+                "block_size": block_size,
+                "mean_block_len": mean_block_len,
+            }
+        ).encode("utf-8")
+        return json.loads(self._call_bytes("vagus_permute_bars_json", raw, 2_097_152).decode("utf-8"))
 
     def plan_rebalance(
         self,
