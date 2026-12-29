@@ -210,9 +210,21 @@
 
         <section class="stage">
           <section class="panel" aria-labelledby="hero-heading">
-            <div class="panel-head">
-              <h2 id="hero-heading">Equity curve &amp; regime playback</h2>
-              <span id="hero-tag" class="panel-tag preview">Inspecting real bar history</span>
+            <div class="panel-head chart-head">
+              <div class="chart-title-group">
+                <h2 id="hero-heading">Equity curve &amp; regime playback</h2>
+                <span id="hero-tag" class="panel-tag preview">Inspecting real bar history</span>
+              </div>
+              <div class="chart-toolbar" role="toolbar" aria-label="Chart display controls">
+                <div class="seg-group" aria-label="Y-axis scale">
+                  <button id="btn-scale-linear" class="seg-btn active" type="button" data-scale="linear">Linear</button>
+                  <button id="btn-scale-log" class="seg-btn" type="button" data-scale="log">Log</button>
+                </div>
+                <div class="seg-group" aria-label="Value unit">
+                  <button id="btn-unit-usd" class="seg-btn active" type="button" data-unit="usd">$</button>
+                  <button id="btn-unit-pct" class="seg-btn" type="button" data-unit="pct">% Return</button>
+                </div>
+              </div>
             </div>
 
             <div class="equity-kpis">
@@ -238,8 +250,9 @@
               </div>
             </div>
 
-            <div class="chart-box">
-              <canvas id="equity-canvas" aria-label="Equity curve and benchmark chart"></canvas>
+            <div class="chart-box chart-box-dual">
+              <canvas id="equity-canvas" aria-label="Synchronized equity curve and underwater drawdown chart"></canvas>
+              <div id="chart-tooltip" class="chart-tooltip mono" hidden></div>
             </div>
             <div id="chart-legend" class="chart-legend"></div>
           </section>

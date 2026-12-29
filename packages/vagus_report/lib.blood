@@ -213,11 +213,11 @@ pub fn render_dashboard_svg(
 
     // Panel 2: Perp Sleeve Long / Short Diverging Bars
     svg.push("<text x=\"632\" y=\"128\" fill=\"#e2e8f0\" font-size=\"14\" font-weight=\"700\" font-family=\"ui-sans-serif, system-ui, sans-serif\">2. Perp Sleeve Long / Short Exposure</text>")
-    let center_x = 924.0
-    let half_w = 180.0
-    svg.push("<line x1=\"${fmt_fixed(center_x, 1)}\" y1=\"148\" x2=\"${fmt_fixed(center_x, 1)}\" y2=\"348\" stroke=\"#334155\" stroke-width=\"1.2\"/>")
-    svg.push("<text x=\"${fmt_fixed(center_x - 8.0, 1)}\" y=\"356\" fill=\"#f45866\" font-size=\"10\" text-anchor=\"end\" font-family=\"ui-monospace, monospace\">SHORT</text>")
-    svg.push("<text x=\"${fmt_fixed(center_x + 8.0, 1)}\" y=\"356\" fill=\"#22c55e\" font-size=\"10\" font-family=\"ui-monospace, monospace\">LONG</text>")
+    let center_x = 936.0
+    let half_w = 166.0
+    svg.push("<line x1=\"${fmt_fixed(center_x, 1)}\" y1=\"146\" x2=\"${fmt_fixed(center_x, 1)}\" y2=\"344\" stroke=\"#475569\" stroke-width=\"1.2\"/>")
+    svg.push("<text x=\"${fmt_fixed(center_x - 8.0, 1)}\" y=\"356\" fill=\"#f45866\" font-size=\"10\" font-weight=\"600\" text-anchor=\"end\" font-family=\"ui-monospace, monospace\">&lt;- SHORT</text>")
+    svg.push("<text x=\"${fmt_fixed(center_x + 8.0, 1)}\" y=\"356\" fill=\"#22c55e\" font-size=\"10\" font-weight=\"600\" font-family=\"ui-monospace, monospace\">LONG -&gt;</text>")
 
     if (perp_syms.is_empty()) {
         svg.push("<text x=\"894\" y=\"250\" fill=\"#64748b\" font-size=\"13\" text-anchor=\"middle\" font-family=\"ui-sans-serif, system-ui, sans-serif\">No open perpetual positions at terminal bar</text>")
@@ -227,22 +227,23 @@ pub fn render_dashboard_svg(
             let a = vagus_core.abs_f64(n)
             if (a > max_p_abs) { max_p_abs = a }
         }
-        let max_rows: u64 = if (perp_syms.len() > 7) { 7 } else { perp_syms.len() }
-        let row_step = 26.0
+        let max_rows: u64 = if (perp_syms.len() > 8) { 8 } else { perp_syms.len() }
+        let row_step: f64 = if (max_rows >= 8) { 23.0 } else { 26.0 }
+        let bar_h: f64 = if (max_rows >= 8) { 12.0 } else { 14.0 }
         for i in 0u64..max_rows {
             let sym = perp_syms.get_cloned(i) ?? ""
             let not_val = perp_nots.get_cloned(i) ?? 0.0
-            let ry = 166.0 + i.to_f64() * row_step
+            let ry = 162.0 + i.to_f64() * row_step
             let mag = vagus_core.clamp_f64(vagus_core.abs_f64(not_val) / max_p_abs, 0.0, 1.0)
-            let bw = half_w * mag
-            svg.push("<text x=\"632\" y=\"${fmt_fixed(ry + 4.0, 1)}\" fill=\"#cbd5e1\" font-size=\"11\" font-family=\"ui-monospace, monospace\">${xml_escape(sym)}</text>")
+            let bw = vagus_core.max_f64(half_w * mag, 2.0)
+            svg.push("<text x=\"632\" y=\"${fmt_fixed(ry + 4.0, 1)}\" fill=\"#cbd5e1\" font-size=\"10.5\" font-family=\"ui-monospace, monospace\">${xml_escape(sym)}</text>")
             if (not_val >= 0.0) {
-                svg.push("<rect x=\"${fmt_fixed(center_x, 1)}\" y=\"${fmt_fixed(ry - 8.0, 1)}\" width=\"${fmt_fixed(bw, 1)}\" height=\"14\" rx=\"3\" fill=\"#22c55e\"/>")
-                svg.push("<text x=\"${fmt_fixed(center_x + bw + 6.0, 1)}\" y=\"${fmt_fixed(ry + 4.0, 1)}\" fill=\"#86efac\" font-size=\"10\" font-family=\"ui-monospace, monospace\">+${xml_escape(fmt_usd_compact(not_val))}</text>")
+                svg.push("<rect x=\"${fmt_fixed(center_x, 1)}\" y=\"${fmt_fixed(ry - bar_h * 0.5, 1)}\" width=\"${fmt_fixed(bw, 1)}\" height=\"${fmt_fixed(bar_h, 1)}\" rx=\"3\" fill=\"#22c55e\"/>")
+                svg.push("<text x=\"${fmt_fixed(center_x + bw + 5.0, 1)}\" y=\"${fmt_fixed(ry + 3.5, 1)}\" fill=\"#86efac\" font-size=\"9.5\" font-family=\"ui-monospace, monospace\">+${xml_escape(fmt_usd_compact(not_val))}</text>")
             } else {
                 let bx = center_x - bw
-                svg.push("<rect x=\"${fmt_fixed(bx, 1)}\" y=\"${fmt_fixed(ry - 8.0, 1)}\" width=\"${fmt_fixed(bw, 1)}\" height=\"14\" rx=\"3\" fill=\"#f45866\"/>")
-                svg.push("<text x=\"${fmt_fixed(bx - 6.0, 1)}\" y=\"${fmt_fixed(ry + 4.0, 1)}\" fill=\"#fda4af\" font-size=\"10\" text-anchor=\"end\" font-family=\"ui-monospace, monospace\">${xml_escape(fmt_usd_compact(not_val))}</text>")
+                svg.push("<rect x=\"${fmt_fixed(bx, 1)}\" y=\"${fmt_fixed(ry - bar_h * 0.5, 1)}\" width=\"${fmt_fixed(bw, 1)}\" height=\"${fmt_fixed(bar_h, 1)}\" rx=\"3\" fill=\"#f45866\"/>")
+                svg.push("<text x=\"${fmt_fixed(bx - 5.0, 1)}\" y=\"${fmt_fixed(ry + 3.5, 1)}\" fill=\"#fda4af\" font-size=\"9.5\" text-anchor=\"end\" font-family=\"ui-monospace, monospace\">${xml_escape(fmt_usd_compact(not_val))}</text>")
             }
         }
     }
@@ -272,18 +273,31 @@ pub fn render_dashboard_svg(
     svg.push("<text x=\"110\" y=\"664\" fill=\"${pill_fg}\" font-size=\"10\" font-weight=\"700\" text-anchor=\"middle\" font-family=\"ui-monospace, monospace\">${xml_escape(pill_text)}</text>")
     svg.push("<text x=\"180\" y=\"664\" fill=\"#94a3b8\" font-size=\"11\" font-family=\"ui-monospace, monospace\">Trades: ${bt.metrics.trade_count}  |  MDD: ${fmt_pct(bt.metrics.max_drawdown_frac, 1)}  |  Plan Intents: ${intents_n}</text>")
 
-    // Panel 4: Live Equity Curve & MCPT Summary Strip
-    svg.push("<text x=\"632\" y=\"416\" fill=\"#e2e8f0\" font-size=\"14\" font-weight=\"700\" font-family=\"ui-sans-serif, system-ui, sans-serif\">4. Equity Curve &amp; Statistical Audit</text>")
-    let ret_txt = "Ret ${fmt_signed_pct(bt.metrics.total_return_frac, 1)}  |  Bench ${fmt_signed_pct(bt.benchmark_return_frac, 1)}"
-    svg.push("<text x=\"1156\" y=\"416\" fill=\"#8ea0b8\" font-size=\"11\" text-anchor=\"end\" font-family=\"ui-monospace, monospace\">${xml_escape(ret_txt)}</text>")
+    // Panel 4: Live Equity Curve (with Benchmark Overlays), Underwater Drawdown & MCPT Strip
+    svg.push("<text x=\"632\" y=\"414\" fill=\"#e2e8f0\" font-size=\"14\" font-weight=\"700\" font-family=\"ui-sans-serif, system-ui, sans-serif\">4. Equity, Benchmarks &amp; Drawdown</text>")
+    let ret_txt = "Ret ${fmt_signed_pct(bt.metrics.total_return_frac, 1)}  |  EW ${fmt_signed_pct(bt.benchmark_return_frac, 1)}"
+    svg.push("<text x=\"1156\" y=\"414\" fill=\"#8ea0b8\" font-size=\"10.5\" text-anchor=\"end\" font-family=\"ui-monospace, monospace\">${xml_escape(ret_txt)}</text>")
 
     let px0 = 640.0
-    let py0 = 436.0
+    let py0 = 438.0
     let pw = 508.0
-    let ph = 186.0
-    svg.push("<rect x=\"${fmt_fixed(px0, 1)}\" y=\"${fmt_fixed(py0, 1)}\" width=\"${fmt_fixed(pw, 1)}\" height=\"${fmt_fixed(ph, 1)}\" rx=\"4\" fill=\"#0d1420\" stroke=\"#1e293b\"/>")
+    let ph = 132.0
+    let dd_y0 = 580.0
+    let dd_h = 52.0
 
-    // Subtle horizontal gridlines
+    // Inline legend strip above equity pane
+    let prim_lbl = if (!bt.benchmark_primary_symbol.is_empty()) { "${bt.benchmark_primary_symbol} B&H" } else { "Primary B&H" }
+    svg.push("<line x1=\"642\" y1=\"428\" x2=\"656\" y2=\"428\" stroke=\"#38bdf8\" stroke-width=\"2.2\"/>")
+    svg.push("<text x=\"661\" y=\"431\" fill=\"#cbd5e1\" font-size=\"9.5\" font-family=\"ui-monospace, monospace\">Strategy</text>")
+    svg.push("<line x1=\"726\" y1=\"428\" x2=\"740\" y2=\"428\" stroke=\"#f59e0b\" stroke-width=\"1.8\" stroke-dasharray=\"4,2\"/>")
+    svg.push("<text x=\"745\" y=\"431\" fill=\"#fcd34d\" font-size=\"9.5\" font-family=\"ui-monospace, monospace\">${xml_escape(prim_lbl)}</text>")
+    svg.push("<line x1=\"846\" y1=\"428\" x2=\"860\" y2=\"428\" stroke=\"#93c5fd\" stroke-width=\"1.6\" stroke-dasharray=\"2,2\"/>")
+    svg.push("<text x=\"865\" y=\"431\" fill=\"#93c5fd\" font-size=\"9.5\" font-family=\"ui-monospace, monospace\">EW Universe</text>")
+
+    svg.push("<rect x=\"${fmt_fixed(px0, 1)}\" y=\"${fmt_fixed(py0, 1)}\" width=\"${fmt_fixed(pw, 1)}\" height=\"${fmt_fixed(ph, 1)}\" rx=\"4\" fill=\"#0d1420\" stroke=\"#1e293b\"/>")
+    svg.push("<rect x=\"${fmt_fixed(px0, 1)}\" y=\"${fmt_fixed(dd_y0, 1)}\" width=\"${fmt_fixed(pw, 1)}\" height=\"${fmt_fixed(dd_h, 1)}\" rx=\"4\" fill=\"#0d1420\" stroke=\"#1e293b\"/>")
+
+    // Subtle horizontal gridlines on equity pane
     for gi in 1u64..4 {
         let gy = py0 + ph * (gi.to_f64() / 4.0)
         svg.push("<line x1=\"${fmt_fixed(px0, 1)}\" y1=\"${fmt_fixed(gy, 1)}\" x2=\"${fmt_fixed(px0 + pw, 1)}\" y2=\"${fmt_fixed(gy, 1)}\" stroke=\"#192334\" stroke-width=\"1\"/>")
@@ -293,51 +307,120 @@ pub fn render_dashboard_svg(
     if (n_pts >= 2) {
         let min_eq = bt.initial_equity
         let max_eq = bt.initial_equity
+        let max_dd = 0.01
         for ep in bt.equity_curve {
             if (ep.equity < min_eq) { min_eq = ep.equity }
             if (ep.equity > max_eq) { max_eq = ep.equity }
+            if (ep.drawdown_frac > max_dd) { max_dd = ep.drawdown_frac }
+        }
+        let has_prim = bt.benchmark_primary_curve.len() >= 2
+        let has_ew = bt.benchmark_ew_curve.len() >= 2
+        if (has_prim) {
+            for v in bt.benchmark_primary_curve {
+                if (v < min_eq) { min_eq = v }
+                if (v > max_eq) { max_eq = v }
+            }
+        }
+        if (has_ew) {
+            for v in bt.benchmark_ew_curve {
+                if (v < min_eq) { min_eq = v }
+                if (v > max_eq) { max_eq = v }
+            }
         }
         let span = vagus_core.max_f64(max_eq - min_eq, bt.initial_equity * 0.02)
-        let lo = min_eq - span * 0.08
-        let hi = max_eq + span * 0.08
+        let lo = min_eq - span * 0.06
+        let hi = max_eq + span * 0.06
         let range = vagus_core.max_f64(hi - lo, 1.0)
+
+        let dd_ceil = vagus_core.max_f64(max_dd, halt_lim) * 1.12
+        let dd_denom = vagus_core.max_f64(dd_ceil, 0.05)
 
         let line_pts = ""
         let area_pts = "${fmt_fixed(px0, 1)},${fmt_fixed(py0 + ph, 1)} "
+        let prim_pts = ""
+        let ew_pts = ""
+        let dd_line_pts = ""
+        let dd_area_pts = "${fmt_fixed(px0, 1)},${fmt_fixed(dd_y0, 1)} "
+
         let stride: u64 = if (n_pts > 160) { n_pts / 160 } else { 1 }
         let idx: u64 = 0
         loop {
             if (idx >= n_pts) { break }
+            let fx = idx.to_f64() / (n_pts - 1).to_f64()
+            let cx = px0 + fx * pw
             match bt.equity_curve.get_view(idx) {
                 .Some(ep) => {
-                    let fx = idx.to_f64() / (n_pts - 1).to_f64()
                     let fy = vagus_core.clamp_f64((ep.equity - lo) / range, 0.0, 1.0)
-                    let cx = px0 + fx * pw
                     let cy = py0 + ph - fy * ph
                     let pair = "${fmt_fixed(cx, 1)},${fmt_fixed(cy, 1)} "
                     line_pts.push(pair)
                     area_pts.push(pair)
+                    let ddf = vagus_core.clamp_f64(ep.drawdown_frac / dd_denom, 0.0, 1.0)
+                    let dy = dd_y0 + ddf * dd_h
+                    let dpair = "${fmt_fixed(cx, 1)},${fmt_fixed(dy, 1)} "
+                    dd_line_pts.push(dpair)
+                    dd_area_pts.push(dpair)
                 },
                 .None => {},
+            }
+            if (has_prim && idx < bt.benchmark_primary_curve.len()) {
+                match bt.benchmark_primary_curve.get_view(idx) {
+                    .Some(pv) => {
+                        let pfy = vagus_core.clamp_f64((pv - lo) / range, 0.0, 1.0)
+                        let pcy = py0 + ph - pfy * ph
+                        prim_pts.push("${fmt_fixed(cx, 1)},${fmt_fixed(pcy, 1)} ")
+                    },
+                    .None => {},
+                }
+            }
+            if (has_ew && idx < bt.benchmark_ew_curve.len()) {
+                match bt.benchmark_ew_curve.get_view(idx) {
+                    .Some(ev) => {
+                        let efy = vagus_core.clamp_f64((ev - lo) / range, 0.0, 1.0)
+                        let ecy = py0 + ph - efy * ph
+                        ew_pts.push("${fmt_fixed(cx, 1)},${fmt_fixed(ecy, 1)} ")
+                    },
+                    .None => {},
+                }
             }
             if (idx == n_pts - 1) { break }
             let next_idx = idx + stride
             if (next_idx >= n_pts) { idx = n_pts - 1 } else { idx = next_idx }
         }
         area_pts.push("${fmt_fixed(px0 + pw, 1)},${fmt_fixed(py0 + ph, 1)}")
-        svg.push("<polygon points=\"${area_pts}\" fill=\"url(#eqFill)\"/>")
+        dd_area_pts.push("${fmt_fixed(px0 + pw, 1)},${fmt_fixed(dd_y0, 1)}")
 
         // Dashed initial equity baseline
         let base_fy = vagus_core.clamp_f64((bt.initial_equity - lo) / range, 0.0, 1.0)
         let base_y = py0 + ph - base_fy * ph
         svg.push("<line x1=\"${fmt_fixed(px0, 1)}\" y1=\"${fmt_fixed(base_y, 1)}\" x2=\"${fmt_fixed(px0 + pw, 1)}\" y2=\"${fmt_fixed(base_y, 1)}\" stroke=\"#475569\" stroke-width=\"1\" stroke-dasharray=\"4,4\"/>")
 
-        // Equity curve polyline
+        // Benchmarks behind strategy curve
+        if (has_ew && !ew_pts.is_empty()) {
+            svg.push("<polyline fill=\"none\" stroke=\"#93c5fd\" stroke-width=\"1.4\" stroke-dasharray=\"2,3\" stroke-opacity=\"0.9\" points=\"${ew_pts}\"/>")
+        }
+        if (has_prim && !prim_pts.is_empty()) {
+            svg.push("<polyline fill=\"none\" stroke=\"#f59e0b\" stroke-width=\"1.6\" stroke-dasharray=\"5,3\" stroke-opacity=\"0.9\" points=\"${prim_pts}\"/>")
+        }
+
+        // Strategy equity area + line
+        svg.push("<polygon points=\"${area_pts}\" fill=\"url(#eqFill)\"/>")
         svg.push("<polyline fill=\"none\" stroke=\"#38bdf8\" stroke-width=\"2.2\" points=\"${line_pts}\"/>")
 
-        // Axis min/max labels
-        svg.push("<text x=\"${fmt_fixed(px0 + 6.0, 1)}\" y=\"${fmt_fixed(py0 + 14.0, 1)}\" fill=\"#64748b\" font-size=\"10\" font-family=\"ui-monospace, monospace\">${xml_escape(fmt_usd_compact(max_eq))}</text>")
-        svg.push("<text x=\"${fmt_fixed(px0 + 6.0, 1)}\" y=\"${fmt_fixed(py0 + ph - 6.0, 1)}\" fill=\"#64748b\" font-size=\"10\" font-family=\"ui-monospace, monospace\">${xml_escape(fmt_usd_compact(min_eq))}</text>")
+        // Equity axis min/max labels
+        svg.push("<text x=\"${fmt_fixed(px0 + 6.0, 1)}\" y=\"${fmt_fixed(py0 + 13.0, 1)}\" fill=\"#64748b\" font-size=\"9.5\" font-family=\"ui-monospace, monospace\">${xml_escape(fmt_usd_compact(max_eq))}</text>")
+        svg.push("<text x=\"${fmt_fixed(px0 + 6.0, 1)}\" y=\"${fmt_fixed(py0 + ph - 5.0, 1)}\" fill=\"#64748b\" font-size=\"9.5\" font-family=\"ui-monospace, monospace\">${xml_escape(fmt_usd_compact(min_eq))}</text>")
+
+        // Underwater drawdown fill + line + HWM halt line
+        svg.push("<polygon points=\"${dd_area_pts}\" fill=\"#f45866\" fill-opacity=\"0.24\"/>")
+        svg.push("<polyline fill=\"none\" stroke=\"#f45866\" stroke-width=\"1.4\" points=\"${dd_line_pts}\"/>")
+        if (halt_lim > 0.0 && halt_lim <= dd_denom) {
+            let hy = dd_y0 + (halt_lim / dd_denom) * dd_h
+            svg.push("<line x1=\"${fmt_fixed(px0, 1)}\" y1=\"${fmt_fixed(hy, 1)}\" x2=\"${fmt_fixed(px0 + pw, 1)}\" y2=\"${fmt_fixed(hy, 1)}\" stroke=\"#fb7185\" stroke-width=\"1.1\" stroke-dasharray=\"4,3\"/>")
+            svg.push("<text x=\"${fmt_fixed(px0 + pw - 5.0, 1)}\" y=\"${fmt_fixed(hy - 2.5, 1)}\" fill=\"#fda4af\" font-size=\"8.5\" text-anchor=\"end\" font-family=\"ui-monospace, monospace\">HALT -${fmt_pct(halt_lim, 0)}</text>")
+        }
+        svg.push("<text x=\"${fmt_fixed(px0 + 6.0, 1)}\" y=\"${fmt_fixed(dd_y0 + 11.0, 1)}\" fill=\"#94a3b8\" font-size=\"8.5\" font-family=\"ui-monospace, monospace\">DD 0%</text>")
+        svg.push("<text x=\"${fmt_fixed(px0 + 6.0, 1)}\" y=\"${fmt_fixed(dd_y0 + dd_h - 4.0, 1)}\" fill=\"#fda4af\" font-size=\"8.5\" font-family=\"ui-monospace, monospace\">-${fmt_pct(max_dd, 1)}</text>")
     } else {
         svg.push("<text x=\"${fmt_fixed(px0 + pw * 0.5, 1)}\" y=\"${fmt_fixed(py0 + ph * 0.5, 1)}\" fill=\"#64748b\" font-size=\"12\" text-anchor=\"middle\" font-family=\"ui-sans-serif, system-ui, sans-serif\">Insufficient bars for equity curve</text>")
     }
@@ -599,7 +682,10 @@ test "render_dashboard_svg and tearsheet emit well-formed output" {
     assert svg.contains("1. Allocation")
     assert svg.contains("2. Perp Sleeve")
     assert svg.contains("3. Safety")
-    assert svg.contains("4. Equity Curve")
+    assert svg.contains("4. Equity, Benchmarks &amp; Drawdown")
+    assert svg.contains("EW Universe")
+    assert svg.contains("DD 0%")
+    assert svg.contains("HALT -")
     assert svg.contains("HEALTHY")
     assert !svg.contains("NaN")
     assert svg.trim().ends_with("</svg>")

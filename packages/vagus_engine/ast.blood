@@ -106,6 +106,9 @@ pub enum StrategyNode {
         weight_inertia: f64,
         lookback: u64,
         fallback_symbol: str,
+        bottom_k: u64 = 0,
+        net_bias_frac: f64 = 0.0,
+        inverse_vol: bool = false,
     },
     CapitalSplit {
         sleeves: Vec<SleeveEntry>,
@@ -133,13 +136,134 @@ pub fn decode_strategy_node(text: str) -> StrategyNode fails { vagus_core.CoreEr
     }
 }
 
+pub fn is_cash_symbol(sym: str) -> bool {
+    sym == "USDC" || sym == "USDT" || sym == "USD" || sym == "CASH" || sym == "DAI" || sym == "FDUSD"
+}
+
+fn param_alias(sl: vagus_core.SleeveSpec, key1: str, key2: str, fallback: f64) -> f64 {
+    let sentinel = -1e300
+    let v1 = vagus_core.sleeve_param(sl, key1, sentinel)
+    if (v1 > sentinel * 0.5) { return v1 }
+    vagus_core.sleeve_param(sl, key2, fallback)
+}
+
+fn is_perp_for_sleeve(sym: str, sl_asset_class: str, venues: [vagus_core.VenueRules]) -> bool {
+    if (sl_asset_class == "crypto_perp") { return true }
+    if (vagus_core.find_venue_rule(venues, sym) is .Some(vr)) {
+        return vagus_core.is_perp_venue(vr) || vr.allow_short || vr.maint_margin_rate > 0.0
+    }
+    sym.contains("PERP") || sym.starts_with("XYZ-")
+}
+
 // Helper to compile a canonical docs/schemas.md StrategySpec into a causal StrategyNode AST.
-fn compile_sleeve(sl: vagus_core.SleeveSpec) -> StrategyNode {
-    let is_perp = sl.asset_class == "crypto_perp"
+fn compile_sleeve(sl: vagus_core.SleeveSpec, venues: [vagus_core.VenueRules]) -> StrategyNode {
+    let top_k_long = vagus_core.sleeve_param(sl, "top_k_long", 0.0).to_u64()
+    let top_k_short = vagus_core.sleeve_param(sl, "top_k_short", 0.0).to_u64()
+    let top_k = vagus_core.sleeve_param(sl, "top_k", 0.0).to_u64()
+    let lb = param_alias(sl, "lookback_bars", "lookback", param_alias(sl, "entry_len", "slow_len", 20.0)).to_u64()
+    if (lb < 2) { lb = 2 }
+    let rbm = vagus_core.sleeve_param(sl, "rank_buffer_mult", 1.5)
+    let wi = vagus_core.sleeve_param(sl, "weight_inertia", 0.0)
+    let hyst = param_alias(sl, "hysteresis_frac", "hysteresis_pct", 0.005)
+    let inv_vol = vagus_core.sleeve_param(sl, "inverse_vol", 0.0) > 0.5
+    let gross_exp = vagus_core.sleeve_param(sl, "gross_exposure", 1.0)
+    let net_bias = vagus_core.sleeve_param(sl, "net_bias_frac", 0.0)
+
+    // 1. Explicit Long/Short Perp cross-sectional sleeve (e.g., h5 perp_crypto_ls).
+    if (top_k_short > 0) {
+        let kl = if (top_k_long > 0) { top_k_long } else if (top_k > 0) { top_k } else { 1 }
+        return .FilterRank {
+            node_id: "${sl.id}_ls_rank",
+            universe: sl.symbols.clone(),
+            filter_metric: no_filter(),
+            filter_min: 0.0,
+            rank_metric: "roc",
+            mode: .LongShort,
+            top_k: kl,
+            rank_buffer_mult: rbm,
+            gross_exposure: gross_exp,
+            max_asset_weight: 0.5,
+            weight_inertia: wi,
+            lookback: lb,
+            fallback_symbol: "",
+            bottom_k: top_k_short,
+            net_bias_frac: net_bias,
+            inverse_vol: inv_vol,
+        }
+    }
+
+    // 2. Explicit long-only Top-K rotation sleeve (e.g., tradfi risk_on_equities, macro state_2_topk_momentum).
+    if (top_k > 0 && sl.symbols.len() >= 2) {
+        let rank_lb = if (sl.kind == "breakout_donchian") {
+            let entry = vagus_core.sleeve_param(sl, "entry_len", lb.to_f64()).to_u64()
+            if (entry < 2) { 2 } else { entry }
+        } else {
+            let fast = vagus_core.sleeve_param(sl, "fast_len", 14.0).to_u64()
+            let slow = vagus_core.sleeve_param(sl, "slow_len", lb.to_f64()).to_u64()
+            if (fast >= 2 && slow > fast) { slow } else { lb }
+        }
+        let rank_node = StrategyNode.FilterRank {
+            node_id: "${sl.id}_topk",
+            universe: sl.symbols.clone(),
+            filter_metric: StringOrNone { metric: "roc", period: rank_lb, enabled: true },
+            filter_min: 0.0,
+            rank_metric: if (inv_vol) { "sharpe" } else { "roc" },
+            mode: .Top,
+            top_k: top_k,
+            rank_buffer_mult: rbm,
+            gross_exposure: gross_exp,
+            max_asset_weight: 0.65,
+            weight_inertia: wi,
+            lookback: rank_lb,
+            fallback_symbol: "",
+            bottom_k: 0,
+            net_bias_frac: 0.0,
+            inverse_vol: inv_vol,
+        }
+        let macro_ma = vagus_core.sleeve_param(sl, "macro_ma_len", 0.0).to_u64()
+        if (macro_ma >= 2) {
+            let anchor = sl.symbols[0].clone()
+            return .IfElse {
+                node_id: "${sl.id}_macro_gate",
+                lhs: .Close { symbol: anchor.clone() },
+                op: .Gt,
+                rhs: .Sma { symbol: anchor, period: macro_ma },
+                hysteresis_pct: hyst,
+                true_label: "risk_on",
+                false_label: "defensive",
+                then_branch: [rank_node],
+                else_branch: [.Cash],
+            }
+        }
+        let fast = vagus_core.sleeve_param(sl, "fast_len", 0.0).to_u64()
+        let slow = vagus_core.sleeve_param(sl, "slow_len", 0.0).to_u64()
+        if (fast >= 1 && slow > fast) {
+            let anchor = sl.symbols[0].clone()
+            return .IfElse {
+                node_id: "${sl.id}_trend_gate",
+                lhs: .Ema { symbol: anchor.clone(), period: fast },
+                op: .Gt,
+                rhs: .Ema { symbol: anchor, period: slow },
+                hysteresis_pct: hyst,
+                true_label: "expansion",
+                false_label: "cash_shield",
+                then_branch: [rank_node],
+                else_branch: [.Cash],
+            }
+        }
+        return rank_node
+    }
+
+    // 3. Buy & hold (maps cash/stablecoin tickers directly to .Cash).
     if (sl.kind == "buy_and_hold") {
         let children: Vec<StrategyNode> = []
         for sym in sl.symbols {
-            children.push(.Asset { symbol: sym.clone(), is_perp: is_perp, leverage: 1.0, side_sign: 1.0 })
+            if (is_cash_symbol(sym)) {
+                children.push(.Cash)
+            } else {
+                let is_p = is_perp_for_sleeve(sym, sl.asset_class, venues)
+                children.push(.Asset { symbol: sym.clone(), is_perp: is_p, leverage: 1.0, side_sign: 1.0 })
+            }
         }
         return .Group {
             id: sl.id.clone(),
@@ -149,16 +273,18 @@ fn compile_sleeve(sl: vagus_core.SleeveSpec) -> StrategyNode {
             vol_lookback: 20,
         }
     }
+
+    // 4. Per-symbol EMA trend (uses resolved venue rules so TradFi perps like XYZ-GOLD/SILVER allow short!).
     if (sl.kind == "trend_ema") {
         let fast = vagus_core.sleeve_param(sl, "fast_len", 12.0).to_u64()
         let slow = vagus_core.sleeve_param(sl, "slow_len", 48.0).to_u64()
-        let hyst = vagus_core.sleeve_param(sl, "hysteresis_pct", 0.005)
         if (fast < 1) { fast = 1 }
         if (slow < 2) { slow = 2 }
         let children: Vec<StrategyNode> = []
         for sym in sl.symbols {
-            let long_node = StrategyNode.Asset { symbol: sym.clone(), is_perp: is_perp, leverage: 1.0, side_sign: 1.0 }
-            let off_node = if (is_perp) {
+            let is_p = is_perp_for_sleeve(sym, sl.asset_class, venues)
+            let long_node = StrategyNode.Asset { symbol: sym.clone(), is_perp: is_p, leverage: 1.0, side_sign: 1.0 }
+            let off_node = if (is_p) {
                 StrategyNode.Asset { symbol: sym.clone(), is_perp: true, leverage: 1.0, side_sign: -1.0 }
             } else {
                 StrategyNode.Cash
@@ -177,54 +303,76 @@ fn compile_sleeve(sl: vagus_core.SleeveSpec) -> StrategyNode {
         }
         return .Group {
             id: sl.id.clone(),
-            weighting: .Equal,
+            weighting: if (inv_vol) { .InverseVol } else { .Equal },
             children: children,
             fixed_weights: [],
-            vol_lookback: 20,
+            vol_lookback: lb,
         }
     }
+
+    // 5. Donchian breakout.
     if (sl.kind == "breakout_donchian") {
         let entry = vagus_core.sleeve_param(sl, "entry_len", 20.0).to_u64()
         if (entry < 2) { entry = 2 }
         let children: Vec<StrategyNode> = []
         for sym in sl.symbols {
+            let is_p = is_perp_for_sleeve(sym, sl.asset_class, venues)
             children.push(.IfElse {
                 node_id: "${sl.id}_don_${sym}",
                 lhs: .DonchianPos { symbol: sym.clone(), period: entry },
                 op: .Gt,
                 rhs: .Constant { value: 0.7 },
-                hysteresis_pct: 0.15,
+                hysteresis_pct: if (hyst > 0.01) { hyst } else { 0.15 },
                 true_label: "breakout",
                 false_label: "neutral",
-                then_branch: [.Asset { symbol: sym.clone(), is_perp: is_perp, leverage: 1.0, side_sign: 1.0 }],
+                then_branch: [.Asset { symbol: sym.clone(), is_perp: is_p, leverage: 1.0, side_sign: 1.0 }],
                 else_branch: [.Cash],
             })
         }
         return .Group {
             id: sl.id.clone(),
-            weighting: .Equal,
+            weighting: if (inv_vol) { .InverseVol } else { .Equal },
             children: children,
             fixed_weights: [],
-            vol_lookback: 20,
+            vol_lookback: lb,
         }
     }
+
+    // 6. Mean-reversion RSI (supports entry_rsi alias & optional log_z_risk_max gate!).
     if (sl.kind == "mean_rev_rsi") {
         let period = vagus_core.sleeve_param(sl, "rsi_len", 14.0).to_u64()
-        let oversold = vagus_core.sleeve_param(sl, "oversold", 35.0)
+        let oversold = param_alias(sl, "entry_rsi", "oversold", 35.0)
+        let max_risk = vagus_core.sleeve_param(sl, "log_z_risk_max", 0.0)
         if (period < 2) { period = 2 }
         let children: Vec<StrategyNode> = []
         for sym in sl.symbols {
-            children.push(.IfElse {
+            let is_p = is_perp_for_sleeve(sym, sl.asset_class, venues)
+            let rsi_node = StrategyNode.IfElse {
                 node_id: "${sl.id}_rsi_${sym}",
                 lhs: .Rsi { symbol: sym.clone(), period: period },
                 op: .Lt,
                 rhs: .Constant { value: oversold },
                 hysteresis_pct: 0.05,
-                true_label: "mean_rev_long",
-                false_label: "flat",
-                then_branch: [.Asset { symbol: sym.clone(), is_perp: is_perp, leverage: 1.0, side_sign: 1.0 }],
+                true_label: "accumulation",
+                false_label: "neutral",
+                then_branch: [.Asset { symbol: sym.clone(), is_perp: is_p, leverage: 1.0, side_sign: 1.0 }],
                 else_branch: [.Cash],
-            })
+            }
+            if (max_risk > 0.0 && max_risk < 1.0) {
+                children.push(.IfElse {
+                    node_id: "${sl.id}_logz_${sym}",
+                    lhs: .LogZScoreRisk { symbol: sym.clone(), period: 30 },
+                    op: .Lte,
+                    rhs: .Constant { value: max_risk },
+                    hysteresis_pct: 0.05,
+                    true_label: "accumulation",
+                    false_label: "cash_shield",
+                    then_branch: [rsi_node],
+                    else_branch: [.Cash],
+                })
+            } else {
+                children.push(rsi_node)
+            }
         }
         return .Group {
             id: sl.id.clone(),
@@ -234,12 +382,13 @@ fn compile_sleeve(sl: vagus_core.SleeveSpec) -> StrategyNode {
             vol_lookback: 20,
         }
     }
+
+    // 7. Vol carry (inverse-vol long basket when no top_k_short/top_k given).
     if (sl.kind == "vol_carry") {
-        let lb = vagus_core.sleeve_param(sl, "lookback", 20.0).to_u64()
-        if (lb < 2) { lb = 2 }
         let children: Vec<StrategyNode> = []
         for sym in sl.symbols {
-            children.push(.Asset { symbol: sym.clone(), is_perp: is_perp, leverage: 1.0, side_sign: 1.0 })
+            let is_p = is_perp_for_sleeve(sym, sl.asset_class, venues)
+            children.push(.Asset { symbol: sym.clone(), is_perp: is_p, leverage: 1.0, side_sign: 1.0 })
         }
         return .Group {
             id: sl.id.clone(),
@@ -249,36 +398,47 @@ fn compile_sleeve(sl: vagus_core.SleeveSpec) -> StrategyNode {
             vol_lookback: lb,
         }
     }
-    // Fallback / custom: equal-weight cross-sectional momentum FilterRank or equal Group.
-    let top_k = vagus_core.sleeve_param(sl, "top_k", sl.symbols.len().to_f64()).to_u64()
-    if (top_k < 1) { top_k = 1 }
-    let lb = vagus_core.sleeve_param(sl, "lookback", 20.0).to_u64()
-    if (lb < 2) { lb = 2 }
+
+    // 8. Fallback / custom: cross-sectional momentum FilterRank.
+    let eff_k = if (top_k >= 1) { top_k } else if (sl.symbols.is_empty()) { 1 } else { sl.symbols.len() }
+    let any_perp = false
+    for sym in sl.symbols {
+        if (is_perp_for_sleeve(sym, sl.asset_class, venues)) { any_perp = true }
+    }
     .FilterRank {
         node_id: "${sl.id}_rank",
         universe: sl.symbols.clone(),
         filter_metric: no_filter(),
         filter_min: 0.0,
         rank_metric: "roc",
-        mode: if (is_perp && sl.symbols.len() >= 2) { .LongShort } else { .Top },
-        top_k: top_k,
-        rank_buffer_mult: 1.5,
-        gross_exposure: 1.0,
+        mode: if (any_perp && sl.symbols.len() >= 2) { .LongShort } else { .Top },
+        top_k: eff_k,
+        rank_buffer_mult: rbm,
+        gross_exposure: gross_exp,
         max_asset_weight: 0.5,
-        weight_inertia: 0.0,
+        weight_inertia: wi,
         lookback: lb,
         fallback_symbol: "",
+        bottom_k: 0,
+        net_bias_frac: net_bias,
+        inverse_vol: inv_vol,
     }
 }
 
 pub fn compile_strategy_spec(spec: vagus_core.StrategySpec) -> StrategyNode {
+    if (!spec.root.is_empty() && spec.root != "null") {
+        let decoded = try decode_strategy_node(spec.root)
+        if (decoded is .Ok(node)) {
+            return node
+        }
+    }
     let entries: Vec<SleeveEntry> = []
     for sl in spec.sleeves {
         if (!sl.enabled) { continue }
         entries.push(SleeveEntry {
             sleeve_id: sl.id.clone(),
             weight_frac: sl.weight_frac,
-            node: compile_sleeve(sl),
+            node: compile_sleeve(sl, spec.venues.view_of()),
         })
     }
     if (entries.is_empty()) {
