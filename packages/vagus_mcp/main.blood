@@ -103,7 +103,13 @@ fn tools_list_json() -> str {
     list.push("{\"name\":\"run_backtest\",\"description\":\"Run a causal, zero-lookahead backtest on a strategy and OHLCV dataset.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"strategy\":{},\"strategy_path\":{\"type\":\"string\"},\"dataset\":{},\"data_path\":{\"type\":\"string\"},\"permutations\":{\"type\":\"integer\"}}}},")
     list.push("{\"name\":\"run_mcpt\",\"description\":\"Run Monte Carlo Permutation Testing (IS-MCPT) with exact Phipson-Smyth p-value and Deflated Sharpe Ratio.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"strategy\":{},\"strategy_path\":{\"type\":\"string\"},\"dataset\":{},\"data_path\":{\"type\":\"string\"},\"permutations\":{\"type\":\"integer\"},\"seed\":{\"type\":\"integer\"},\"block_size\":{\"type\":\"integer\"},\"metric\":{\"type\":\"string\"},\"alpha\":{\"type\":\"number\"}}}},")
     list.push("{\"name\":\"plan_rebalance\",\"description\":\"Compute a sequenced, Vagal-Brake-guarded ExecutionPlan (supports kill_switch flatten).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"strategy\":{},\"strategy_path\":{\"type\":\"string\"},\"account\":{},\"account_path\":{\"type\":\"string\"},\"dataset\":{},\"data_path\":{\"type\":\"string\"},\"kill_switch\":{\"type\":\"boolean\"}}}},")
-    list.push("{\"name\":\"render_dashboard_svg\",\"description\":\"Render a crisp 4-panel dark-mode 1200x720 Portfolio Dashboard SVG with XML-escaped text labels.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"strategy\":{},\"strategy_path\":{\"type\":\"string\"},\"dataset\":{},\"data_path\":{\"type\":\"string\"},\"account\":{},\"account_path\":{\"type\":\"string\"},\"kill_switch\":{\"type\":\"boolean\"}}}}")
+    list.push("{\"name\":\"render_dashboard_svg\",\"description\":\"Render a crisp 4-panel dark-mode 1200x720 Portfolio Dashboard SVG with XML-escaped text labels.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"strategy\":{},\"strategy_path\":{\"type\":\"string\"},\"dataset\":{},\"data_path\":{\"type\":\"string\"},\"account\":{},\"account_path\":{\"type\":\"string\"},\"kill_switch\":{\"type\":\"boolean\"}}}},")
+    list.push("{\"name\":\"run_mcpt_curves\",\"description\":\"Run IS-MCPT (with per-bar percentile fan bands and sampled simulation paths) or WF-MCPT.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"strategy\":{},\"strategy_path\":{\"type\":\"string\"},\"dataset\":{},\"data_path\":{\"type\":\"string\"},\"method\":{\"type\":\"string\"},\"permutations\":{\"type\":\"integer\"},\"seed\":{\"type\":\"integer\"},\"block_size\":{\"type\":\"integer\"},\"metric\":{\"type\":\"string\"},\"alpha\":{\"type\":\"number\"},\"max_sample_curves\":{\"type\":\"integer\"},\"train_bars\":{\"type\":\"integer\"},\"test_bars\":{\"type\":\"integer\"},\"step_bars\":{\"type\":\"integer\"}}}},")
+    list.push("{\"name\":\"run_split_eval\",\"description\":\"Evaluate a strategy across CV split schemes (is_oos, rolling, expanding, purged_embargo) with stitched OOS equity.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"strategy\":{},\"strategy_path\":{\"type\":\"string\"},\"dataset\":{},\"data_path\":{\"type\":\"string\"},\"splitter\":{\"type\":\"string\"},\"param1\":{\"type\":\"integer\"},\"param2\":{\"type\":\"integer\"},\"param3\":{\"type\":\"integer\"}}}},")
+    list.push("{\"name\":\"run_analytics\",\"description\":\"Compute return analytics (Sharpe, Sortino, Omega, Ulcer Index, UPI, Tail Ratio, Kelly, VaR/CVaR, Alpha/Beta, monthly returns, rolling Sharpe).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"timestamps\":{\"type\":\"array\"},\"returns\":{\"type\":\"array\"},\"benchmark\":{\"type\":\"array\"},\"annualization_bars\":{\"type\":\"number\"},\"rolling_window\":{\"type\":\"integer\"}}}},")
+    list.push("{\"name\":\"run_audit\",\"description\":\"Run a user-configured AuditCheckSpec array (no hardcoded policy) covering prefix invariance, PSR, MinTRL, empirical DSR, permutation, split_eval, friction stress, tail concentration, and parameter sensitivity.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"strategy\":{},\"strategy_path\":{\"type\":\"string\"},\"dataset\":{},\"data_path\":{\"type\":\"string\"},\"checks\":{\"type\":\"array\"},\"checks_path\":{\"type\":\"string\"}}}},")
+    list.push("{\"name\":\"compute_cscv_pbo\",\"description\":\"Compute exact Combinatorially Symmetric Cross-Validation (CSCV) Probability of Backtest Overfitting (PBO) over a trials x bars return matrix.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"trial_returns\":{\"type\":\"array\"},\"n_blocks\":{\"type\":\"integer\"},\"annualization_bars\":{\"type\":\"number\"}}}},")
+    list.push("{\"name\":\"permute_bars\",\"description\":\"Generate synchronized multi-asset resampled bar paths (bar_perm, block_perm, or stationary_bootstrap).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"dataset\":{},\"data_path\":{\"type\":\"string\"},\"method\":{\"type\":\"string\"},\"seed\":{\"type\":\"integer\"},\"block_size\":{\"type\":\"integer\"},\"mean_block_len\":{\"type\":\"number\"}}}}")
     list.push("]}")
     list
 }
@@ -183,6 +189,9 @@ fn resolve_dataset_arg(args: std.json.Cursor, spec_id: str) -> Vec<vagus_core.Ba
         let path = args.str_or("data_path", "")?
         let final_path = if (!path.is_empty()) { path } else { default_dataset_for_strategy(spec_id) }
         let text = read_text_file(final_path)?
+        if (final_path.ends_with(".csv") || final_path.ends_with(".CSV")) {
+            return vagus_core.parse_ohlcv_csv(text, "ASSET", "1d")?
+        }
         vagus_report.parse_dataset_flex(text)?
     } catch {
         std.json.Bad { .. } => fail .BadJson { msg: "invalid dataset argument" },
@@ -379,7 +388,190 @@ fn call_tool(name: str, args: std.json.Cursor) -> str needs { std.sys.Fs, std.sy
             e => return tool_result_text(core_err_msg(e), true),
         }
     }
+    if (name == "run_mcpt_curves") {
+        try {
+            let (spec, raw_spec) = resolve_strategy_arg(args)?
+            let ds = resolve_dataset_arg(args, spec.id)?
+            let cfg = vagus_report.parse_mcpt_config_flex(raw_spec)
+            let method = args.str_or("method", "is_mcpt") catch { std.json.Bad { .. } => "is_mcpt" }
+            let perms = args.u64_or("permutations", cfg.permutations) catch { std.json.Bad { .. } => 100 }
+            let seed = args.u64_or("seed", cfg.seed) catch { std.json.Bad { .. } => cfg.seed }
+            let block_size = args.u64_or("block_size", cfg.block_size) catch { std.json.Bad { .. } => cfg.block_size }
+            let metric = args.str_or("metric", cfg.metric) catch { std.json.Bad { .. } => cfg.metric }
+            let alpha = args.f64_or("alpha", cfg.alpha) catch { std.json.Bad { .. } => cfg.alpha }
+            if (method == "wf_mcpt") {
+                let tr_b = args.u64_or("train_bars", 500) catch { std.json.Bad { .. } => 500 }
+                let te_b = args.u64_or("test_bars", 180) catch { std.json.Bad { .. } => 180 }
+                let st_b = args.u64_or("step_bars", 180) catch { std.json.Bad { .. } => 180 }
+                let mr = vagus_stats.run_wf_mcpt(spec, ds.view_of(), perms, seed, tr_b, te_b, st_b, metric, alpha)
+                return tool_result_text("{\"ok\":true,\"mcpt\":${vagus_core.encode_mcpt_result(mr)},\"bands\":null}", false)
+            }
+            let max_sc = args.u64_or("max_sample_curves", 50) catch { std.json.Bad { .. } => 50 }
+            let (mr, bands) = vagus_stats.run_is_mcpt_with_curves(spec, ds.view_of(), perms, seed, block_size, metric, alpha, max_sc)
+            return tool_result_text("{\"ok\":true,\"mcpt\":${vagus_core.encode_mcpt_result(mr)},\"bands\":${std.json.encode(bands)}}", false)
+        } catch {
+            e => return tool_result_text(core_err_msg(e), true),
+        }
+    }
+    if (name == "run_split_eval") {
+        try {
+            let (spec, _raw) = resolve_strategy_arg(args)?
+            let ds = resolve_dataset_arg(args, spec.id)?
+            let splitter = args.str_or("splitter", "is_oos") catch { std.json.Bad { .. } => "is_oos" }
+            let p1 = args.u64_or("param1", 0) catch { std.json.Bad { .. } => 0 }
+            let p2 = args.u64_or("param2", 0) catch { std.json.Bad { .. } => 0 }
+            let p3 = args.u64_or("param3", 0) catch { std.json.Bad { .. } => 0 }
+            let m = vagus_engine.build_market_view(ds.view_of())
+            let res = vagus_stats.run_split_eval(spec, m, splitter, p1, p2, p3)
+            return tool_result_text("{\"ok\":true,\"result\":${std.json.encode(res)}}", false)
+        } catch {
+            e => return tool_result_text(core_err_msg(e), true),
+        }
+    }
+    if (name == "run_analytics") {
+        try {
+            let timestamps: Vec<i64> = match args.opt_field("timestamps") catch { std.json.Bad { .. } => .None } {
+                .Some(tc) => {
+                    let arr = tc
+                    let out: Vec<i64> = []
+                    loop {
+                        match arr.next_elem() catch { std.json.Bad { .. } => .None } {
+                            .Some(item) => {
+                                let v = item.as_i64() catch { std.json.Bad { .. } => fail vagus_core.CoreError.BadJson { msg: "invalid timestamp in array" } }
+                                out.push(v)
+                            },
+                            .None => break,
+                        }
+                    }
+                    out
+                },
+                .None => [],
+            }
+            let returns: Vec<f64> = match args.opt_field("returns") catch { std.json.Bad { .. } => .None } {
+                .Some(rc) => {
+                    let arr = rc
+                    let out: Vec<f64> = []
+                    loop {
+                        match arr.next_elem() catch { std.json.Bad { .. } => .None } {
+                            .Some(item) => {
+                                let v = item.as_f64() catch { std.json.Bad { .. } => fail vagus_core.CoreError.BadJson { msg: "invalid return in array" } }
+                                out.push(v)
+                            },
+                            .None => break,
+                        }
+                    }
+                    out
+                },
+                .None => fail vagus_core.CoreError.BadJson { msg: "missing returns array" },
+            }
+            let benchmark: Vec<f64> = match args.opt_field("benchmark") catch { std.json.Bad { .. } => .None } {
+                .Some(bc) => {
+                    let arr = bc
+                    let out: Vec<f64> = []
+                    loop {
+                        match arr.next_elem() catch { std.json.Bad { .. } => .None } {
+                            .Some(item) => {
+                                let v = item.as_f64() catch { std.json.Bad { .. } => fail vagus_core.CoreError.BadJson { msg: "invalid benchmark return in array" } }
+                                out.push(v)
+                            },
+                            .None => break,
+                        }
+                    }
+                    out
+                },
+                .None => [],
+            }
+            let periods = args.f64_or("annualization_bars", 252.0) catch { std.json.Bad { .. } => 252.0 }
+            let rw = args.u64_or("rolling_window", 126) catch { std.json.Bad { .. } => 126 }
+            let rep = vagus_stats.compute_analytics_report(timestamps.view_of(), returns.view_of(), benchmark.view_of(), periods, rw)
+            return tool_result_text("{\"ok\":true,\"report\":${std.json.encode(rep)}}", false)
+        } catch {
+            e => return tool_result_text(core_err_msg(e), true),
+        }
+    }
+    if (name == "run_audit") {
+        try {
+            let (spec, _raw) = resolve_strategy_arg(args)?
+            let ds = resolve_dataset_arg(args, spec.id)?
+            let checks: Vec<vagus_audit.AuditCheckSpec> = match args.opt_field("checks") catch { std.json.Bad { .. } => .None } {
+                .Some(cc) => {
+                    let cb = cc.raw() catch { std.json.Bad { .. } => fail vagus_core.CoreError.BadJson { msg: "bad checks field" } }
+                    let raw_checks = std.text.from_utf8_slice(cb) catch {
+                        std.Malformed { .. } => fail vagus_core.CoreError.BadJson { msg: "checks is not UTF-8" }
+                    }
+                    std.json.decode<Vec<vagus_audit.AuditCheckSpec>>(raw_checks) catch {
+                        std.json.Bad { .. } => fail vagus_core.CoreError.BadJson { msg: "invalid checks JSON array" },
+                    }
+                },
+                .None => {
+                    let cp = args.str_or("checks_path", "") catch {
+                        std.json.Bad { .. } => fail vagus_core.CoreError.BadJson { msg: "invalid checks_path argument" }
+                    }
+                    if (cp.is_empty()) {
+                        []
+                    } else {
+                        let ctxt = read_text_file(cp)?
+                        std.json.decode<Vec<vagus_audit.AuditCheckSpec>>(ctxt) catch {
+                            std.json.Bad { .. } => fail vagus_core.CoreError.BadJson { msg: "invalid checks JSON file" },
+                        }
+                    }
+                },
+            }
+            let rep = vagus_audit.run_audit(spec, ds.view_of(), checks.view_of())
+            return tool_result_text("{\"ok\":true,\"report\":${std.json.encode(rep)}}", false)
+        } catch {
+            e => return tool_result_text(core_err_msg(e), true),
+        }
+    }
+    if (name == "compute_cscv_pbo") {
+        try {
+            let ab = args.raw() catch { std.json.Bad { .. } => fail vagus_core.CoreError.BadJson { msg: "bad arguments" } }
+            let raw_args = std.text.from_utf8_slice(ab) catch {
+                std.Malformed { .. } => fail vagus_core.CoreError.BadJson { msg: "arguments not UTF-8" }
+            }
+            let out = vagus_abi_less_cscv(raw_args)?
+            return tool_result_text("{\"ok\":true,\"result\":${out}}", false)
+        } catch {
+            e => return tool_result_text(core_err_msg(e), true),
+        }
+    }
+    if (name == "permute_bars") {
+        try {
+            let ds = resolve_dataset_arg(args, "crypto")?
+            let method = args.str_or("method", "bar_perm") catch { std.json.Bad { .. } => "bar_perm" }
+            let seed = args.u64_or("seed", 20260101) catch { std.json.Bad { .. } => 20260101 }
+            let block_size = args.u64_or("block_size", 5) catch { std.json.Bad { .. } => 5 }
+            let mean_block_len = args.f64_or("mean_block_len", 10.0) catch { std.json.Bad { .. } => 10.0 }
+            let out: Vec<vagus_core.BarSeries> = if (method == "bar_perm") {
+                vagus_stats.permute_series_synchronized(ds.view_of(), seed, 1)
+            } else if (method == "block_perm") {
+                vagus_stats.permute_series_synchronized(ds.view_of(), seed, block_size)
+            } else if (method == "stationary_bootstrap") {
+                vagus_stats.stationary_bootstrap_series(ds.view_of(), seed, mean_block_len)
+            } else {
+                fail vagus_core.CoreError.BadJson { msg: "unknown method: ${method}" }
+            }
+            return tool_result_text("{\"ok\":true,\"method\":\"${vagus_report.json_escape(method)}\",\"seed\":${seed},\"series\":${vagus_core.encode_bar_series_list(out)}}", false)
+        } catch {
+            e => return tool_result_text(core_err_msg(e), true),
+        }
+    }
     tool_result_text("unknown tool: ${name}", true)
+}
+
+@derive(std.Json)
+struct McpCscvReq {
+    pub trial_returns: Vec<Vec<f64>>,
+    pub n_blocks: u64 = 8,
+    pub annualization_bars: f64 = 252.0,
+}
+
+fn vagus_abi_less_cscv(raw_args: str) -> str fails { vagus_core.CoreError } {
+    let req = std.json.decode<McpCscvReq>(raw_args) catch {
+        std.json.Bad { .. } => fail .BadJson { msg: "invalid compute_cscv_pbo arguments" },
+    }
+    let res = vagus_stats.compute_cscv_pbo(req.trial_returns.view_of(), req.n_blocks, req.annualization_bars)
+    std.json.encode(res)
 }
 
 fn handle_request_line(line: str) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
@@ -403,7 +595,7 @@ fn handle_request_line(line: str) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio
             return
         }
         if (method == "initialize") {
-            let resp = "{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"vagus-mcp\",\"version\":\"0.1.0\"}}"
+            let resp = "{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"vagus-mcp\",\"version\":\"0.3.0\"}}"
             let _wrote = write_jsonrpc_line(jsonrpc_ok(id_raw, resp))
             return
         }
@@ -443,7 +635,7 @@ fn handle_request_line(line: str) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio
 }
 
 pub fn run_mcp_stdio() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
-    log_err("vagus-mcp 0.1.0 (schema ${vagus_core.SCHEMA_VERSION}) ready on stdio")
+    log_err("vagus-mcp 0.3.0 (schema ${vagus_core.SCHEMA_VERSION}) ready on stdio")
     let pending = ""
     let chunk = std.bytes.Bytes.with_capacity(65536)
     loop {

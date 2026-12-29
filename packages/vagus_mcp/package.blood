@@ -9,5 +9,6 @@ Package {
         Dep { name: "vagus_risk", source: .Path { path: "../vagus_risk" }, caps: [] }
         Dep { name: "vagus_stats", source: .Path { path: "../vagus_stats" }, caps: [] }
         Dep { name: "vagus_report", source: .Path { path: "../vagus_report" }, caps: [] }
+        Dep { name: "vagus_audit", source: .Path { path: "../vagus_audit" }, caps: [] }
     ]
 }

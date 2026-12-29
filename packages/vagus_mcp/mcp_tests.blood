@@ -1,0 +1,58 @@
+namespace vagus_mcp
+
+test "tools_list_json exposes all 12 Vagus MCP tools" {
+    let s = tools_list_json()
+    for name in [
+        "list_presets",
+        "validate_strategy",
+        "run_backtest",
+        "run_mcpt",
+        "plan_rebalance",
+        "render_dashboard_svg",
+        "run_mcpt_curves",
+        "run_split_eval",
+        "run_analytics",
+        "run_audit",
+        "compute_cscv_pbo",
+        "permute_bars",
+    ] {
+        assert s.contains("\"${name}\"")
+    }
+}
+
+test "new MCP research and audit tools execute cleanly on inline JSON" {
+    provide { std.sys.Fs.Empty, std.sys.Env.Test } {
+        let spec = "{\"schema_version\":\"1.0\",\"id\":\"m1\",\"name\":\"M1\",\"timeframe\":\"1d\",\"annualization_bars\":252.0,\"initial_equity\":100000.0,\"quote_currency\":\"USD\",\"rebalance_every_bars\":1,\"fill_timing\":\"next_open\",\"slippage_bps\":2.0,\"sleeves\":[{\"id\":\"s1\",\"name\":\"S1\",\"kind\":\"buy_and_hold\",\"asset_class\":\"etf\",\"symbols\":[\"SPY\"],\"weight_frac\":1.0,\"enabled\":true,\"params\":[]}],\"risk\":{\"max_gross_leverage\":1.0,\"max_net_leverage\":1.0,\"max_symbol_weight_frac\":1.0,\"max_sleeve_weight_frac\":1.0,\"target_annual_vol_frac\":0.0,\"vol_lookback_bars\":20,\"max_drawdown_halt_frac\":0.25,\"drawdown_throttle_start_frac\":0.1,\"drawdown_throttle_min_scale\":0.25,\"max_turnover_frac_per_bar\":1.0,\"min_trade_notional\":10.0},\"venues\":[]}"
+        let ds = "[{\"symbol\":\"SPY\",\"asset_class\":\"etf\",\"timeframe\":\"1d\",\"bars\":[{\"open_ts_ns\":1,\"close_ts_ns\":2,\"open\":100.0,\"high\":102.0,\"low\":99.0,\"close\":101.0,\"volume\":1000.0,\"funding_rate_bps\":0.0},{\"open_ts_ns\":3,\"close_ts_ns\":4,\"open\":101.0,\"high\":104.0,\"low\":100.0,\"close\":103.0,\"volume\":1200.0,\"funding_rate_bps\":0.0},{\"open_ts_ns\":5,\"close_ts_ns\":6,\"open\":103.0,\"high\":105.0,\"low\":101.0,\"close\":102.0,\"volume\":900.0,\"funding_rate_bps\":0.0},{\"open_ts_ns\":7,\"close_ts_ns\":8,\"open\":102.0,\"high\":106.0,\"low\":101.5,\"close\":105.0,\"volume\":1100.0,\"funding_rate_bps\":0.0},{\"open_ts_ns\":9,\"close_ts_ns\":10,\"open\":105.0,\"high\":107.0,\"low\":104.0,\"close\":106.0,\"volume\":1050.0,\"funding_rate_bps\":0.0}]}]"
+
+        let pbo_in = "{\"trial_returns\":[[0.01,0.02,0.015,0.005,0.012,0.018,0.009,0.011,0.014,0.008,0.016,0.013,0.01,0.012,0.015,0.009],[-0.01,-0.02,-0.01,-0.005,-0.012,-0.008,-0.009,-0.011,-0.014,-0.008,-0.016,-0.013,-0.01,-0.012,-0.015,-0.009]],\"n_blocks\":4,\"annualization_bars\":252.0}"
+        let b1 = std.bytes.of_str(pbo_in)
+        let r_pbo = call_tool("compute_cscv_pbo", std.json.Cursor.new(b1.view_of()))
+        assert r_pbo.contains("combinations") && !r_pbo.contains("\"isError\":true")
+
+        let perm_in = "{\"dataset\":${ds},\"method\":\"stationary_bootstrap\",\"seed\":42,\"mean_block_len\":2.0}"
+        let b2 = std.bytes.of_str(perm_in)
+        let r_perm = call_tool("permute_bars", std.json.Cursor.new(b2.view_of()))
+        assert r_perm.contains("stationary_bootstrap") && !r_perm.contains("\"isError\":true")
+
+        let aud_in = "{\"strategy\":${spec},\"dataset\":${ds},\"checks\":[{\"kind\":\"min_bars\",\"min_value\":2.0}]}"
+        let b3 = std.bytes.of_str(aud_in)
+        let r_aud = call_tool("run_audit", std.json.Cursor.new(b3.view_of()))
+        assert r_aud.contains("all_passed") && !r_aud.contains("\"isError\":true")
+
+        let an_in = "{\"timestamps\":[1704067200000000000,1704153600000000000,1704240000000000000,1704326400000000000],\"returns\":[0.01,-0.005,0.02,0.004],\"annualization_bars\":252.0,\"rolling_window\":2}"
+        let b4 = std.bytes.of_str(an_in)
+        let r_an = call_tool("run_analytics", std.json.Cursor.new(b4.view_of()))
+        assert r_an.contains("monthly_returns") && !r_an.contains("\"isError\":true")
+
+        let sp_in = "{\"strategy\":${spec},\"dataset\":${ds},\"splitter\":\"is_oos\",\"param1\":3}"
+        let b5 = std.bytes.of_str(sp_in)
+        let r_sp = call_tool("run_split_eval", std.json.Cursor.new(b5.view_of()))
+        assert r_sp.contains("fold_count") && !r_sp.contains("\"isError\":true")
+
+        let mc_in = "{\"strategy\":${spec},\"dataset\":${ds},\"permutations\":4,\"max_sample_curves\":3,\"seed\":7}"
+        let b6 = std.bytes.of_str(mc_in)
+        let r_mc = call_tool("run_mcpt_curves", std.json.Cursor.new(b6.view_of()))
+        assert r_mc.contains("sample_curves") && !r_mc.contains("\"isError\":true")
+    }
+}

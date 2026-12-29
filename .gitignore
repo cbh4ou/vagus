@@ -33,6 +33,7 @@
 *.db-wal
 *.db-shm
 /data/local/
+/research/
 
 # Python cache
 __pycache__/
