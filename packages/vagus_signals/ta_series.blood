@@ -1,6 +1,6 @@
 namespace vagus_signals
 
-// Batch causal TA-Lib-parity indicator kernels with explicit valid masks
+// Batch causal technical indicator kernels with explicit valid masks
 // so nested Expr compositions preserve exact warmup/begIdx semantics.
 
 pub struct SignalSeries {
@@ -95,13 +95,13 @@ pub fn series_sum(s: SignalSeries, period: u64) -> SignalSeries {
     out
 }
 
-pub fn series_ema(s: SignalSeries, period: u64, talib_compat: bool) -> SignalSeries {
+pub fn series_ema(s: SignalSeries, period: u64, sma_seeded: bool) -> SignalSeries {
     let n = s.values.len()
     let out = signal_series_empty(n)
     let p = if (period < 1) { 1 } else { period }
     let .Some(start) = first_valid_idx(s.valid.view_of()) else { return out }
     let alpha = 2.0 / (p.to_f64() + 1.0)
-    if (talib_compat) {
+    if (sma_seeded) {
         if (start + p > n) { return out }
         let seed = exact_window_mean(s.values.view_of(), start, start + p)
         let prev = seed
@@ -392,7 +392,7 @@ pub fn series_rocp(s: SignalSeries, period: u64) -> SignalSeries {
     out
 }
 
-// Exact TA-Lib TA_MACD alignment: both fast and slow EMAs seed at start + slow - 1.
+// Simultaneous slow-window MACD alignment: both fast and slow EMAs seed at start + slow - 1.
 pub fn series_macd(s: SignalSeries, fast_in: u64, slow_in: u64, signal_in: u64) -> (SignalSeries, SignalSeries, SignalSeries) {
     let n = s.values.len()
     let macd_out = signal_series_empty(n)
@@ -482,13 +482,13 @@ pub fn ohlcv_trange(highs: [f64], lows: [f64], closes: [f64], valid: [bool]) -> 
     out
 }
 
-pub fn ohlcv_atr(highs: [f64], lows: [f64], closes: [f64], valid: [bool], period: u64, talib_compat: bool) -> SignalSeries {
+pub fn ohlcv_atr(highs: [f64], lows: [f64], closes: [f64], valid: [bool], period: u64, skip_first_bar: bool) -> SignalSeries {
     let n = closes.len()
     let out = signal_series_empty(n)
     let p = if (period < 1) { 1 } else { period }
     let .Some(start) = first_valid_idx(valid) else { return out }
     let pf = p.to_f64()
-    if (talib_compat) {
+    if (skip_first_bar) {
         let tr = ohlcv_trange(highs, lows, closes, valid)
         if (start + p >= n) { return out }
         let beg = start + p
@@ -563,7 +563,7 @@ pub fn ohlcv_stoch(
     (sk_out, sd_out)
 }
 
-// Exact TA-Lib Wilder ADX / PLUS_DI / MINUS_DI.
+// Wilder ADX / PLUS_DI / MINUS_DI.
 pub fn ohlcv_adx(
     highs: [f64],
     lows: [f64],
@@ -585,8 +585,8 @@ pub fn ohlcv_adx(
     let prev_mdm = 0.0
     let beg_di = start + p
 
-    // TA-Lib initializes sums over p - 1 bars (start+1 .. start+p-1), then
-    // applies the first Wilder smoothing step at beg_di = start + p.
+    // Initialize sums over p - 1 bars (start+1 .. start+p-1), then
+    // apply the first Wilder smoothing step at beg_di = start + p.
     for t in (start + 1)..beg_di {
         let up_move = highs[t] - highs[t - 1]
         let dn_move = lows[t - 1] - lows[t]

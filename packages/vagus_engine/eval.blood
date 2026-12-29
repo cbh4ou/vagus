@@ -777,11 +777,11 @@ fn eval_expr_memo(m: MarketView, expr: vagus_signals.Expr, mut memo: Map<str, va
         },
         .Rolling { func, x, period, compat } => {
             let xs = eval_expr_memo(m, x, mut memo)
-            let talib_c = vagus_signals.norm_compat(compat) == "talib"
+            let std_mode = vagus_signals.norm_compat(compat) == "standard"
             if (func == "sma") {
                 vagus_signals.series_sma(xs, period)
             } else if (func == "ema") {
-                vagus_signals.series_ema(xs, period, talib_c)
+                vagus_signals.series_ema(xs, period, std_mode)
             } else if (func == "wma") {
                 vagus_signals.series_wma(xs, period)
             } else if (func == "hma") {
@@ -789,9 +789,9 @@ fn eval_expr_memo(m: MarketView, expr: vagus_signals.Expr, mut memo: Map<str, va
             } else if (func == "rsi") {
                 vagus_signals.series_rsi(xs, period)
             } else if (func == "stddev") {
-                vagus_signals.series_stddev(xs, period, talib_c)
+                vagus_signals.series_stddev(xs, period, std_mode)
             } else if (func == "var") {
-                vagus_signals.series_var(xs, period, talib_c)
+                vagus_signals.series_var(xs, period, std_mode)
             } else if (func == "zscore") {
                 vagus_signals.series_zscore(xs, period)
             } else if (func == "pct_rank") {
@@ -831,11 +831,11 @@ fn eval_expr_memo(m: MarketView, expr: vagus_signals.Expr, mut memo: Map<str, va
             let cs = m.closes[base..(base + n)]
             let vs = m.volumes[base..(base + n)]
             let valid = market_ohlcv_valid(m, si)
-            let talib_c = vagus_signals.norm_compat(compat) == "talib"
+            let std_mode = vagus_signals.norm_compat(compat) == "standard"
             if (func == "trange") {
                 vagus_signals.ohlcv_trange(hs, ls, cs, valid.view_of())
             } else if (func == "atr") {
-                vagus_signals.ohlcv_atr(hs, ls, cs, valid.view_of(), period, talib_c)
+                vagus_signals.ohlcv_atr(hs, ls, cs, valid.view_of(), period, std_mode)
             } else if (func == "stoch") {
                 let (sk, sd) = vagus_signals.ohlcv_stoch(hs, ls, cs, valid.view_of(), period, param2, param3)
                 if (output == "slowd") { sd } else { sk }

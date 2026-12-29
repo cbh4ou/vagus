@@ -53,7 +53,7 @@ fn expr_json_escape(s: str) -> str {
 }
 
 pub fn norm_compat(compat: str) -> str {
-    if (compat == "tradingview" || compat == "tv") { "tradingview" } else { "talib" }
+    if (compat == "first") { "first" } else { "standard" }
 }
 
 pub fn expr_key(e: Expr) -> str {
@@ -173,7 +173,7 @@ pub fn decode_expr_cursor(c: std.json.Cursor) -> Expr fails { SignalsError } {
             op == "rolling_min" || op == "rolling_max" || op == "roc" || op == "rocp" || op == "sum") {
             let x = require_child(c, "x")?
             let period = c.u64_or("period", 14)?
-            let compat = norm_compat(c.str_or("compat", "talib")?)
+            let compat = norm_compat(c.str_or("compat", "standard")?)
             return .Rolling { func: op, x: x, period: period, compat: compat }
         }
         if (op == "macd") {
@@ -202,7 +202,7 @@ pub fn decode_expr_cursor(c: std.json.Cursor) -> Expr fails { SignalsError } {
             let mult = c.f64_or("mult", 3.0)?
             let default_out = if (op == "stoch") { "slowk" } else if (op == "supertrend") { "line" } else { "value" }
             let output = c.str_or("output", default_out)?
-            let compat = norm_compat(c.str_or("compat", "talib")?)
+            let compat = norm_compat(c.str_or("compat", "standard")?)
             return .Ohlcv { func: op, symbol: sym, period: period, param2: param2, param3: param3, mult: mult, output: output, compat: compat }
         }
         fail .InvalidInput { msg: "unknown Expr op: ${op}" }

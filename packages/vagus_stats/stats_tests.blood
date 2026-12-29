@@ -201,7 +201,7 @@ test "utc_year_month_day handles epoch and leap years accurately" {
     assert y3 == 2026 && m3 == 12 && d3 == 29
 }
 
-test "golden QuantStats 0.0.86 core math invariants (compiler drift guard)" {
+test "golden return-analytics core math invariants (compiler drift guard)" {
     let n: u64 = 60
     let ts: Vec<i64> = []
     let rets: Vec<f64> = []
@@ -213,7 +213,7 @@ test "golden QuantStats 0.0.86 core math invariants (compiler drift guard)" {
         rets.push(0.002 + 0.018 * std.f64.sin(fi * 0.45) + 0.005 * std.f64.cos(fi * 1.1))
         bench.push(0.001 + 0.012 * std.f64.sin(fi * 0.45 + 0.2))
     }
-    let rep = compute_quantstats_report(ts.view_of(), rets.view_of(), bench.view_of(), 252.0, 20)
+    let rep = compute_analytics_report(ts.view_of(), rets.view_of(), bench.view_of(), 252.0, 20)
     assert rep.n_obs == 60 && rep.has_benchmark
     assert vagus_core.approx_eq(rep.total_return, 0.175493233117009, 1e-10)
     assert vagus_core.approx_eq(rep.sharpe, 3.330093371991811, 1e-10)

@@ -1,8 +1,7 @@
 namespace vagus_stats
 
-// Pure-Blood (caps: [], zero unsafe) QuantStats 0.0.86 parity analytics.
-// Formulas match quantstats.stats exactly, including sign conventions
-// (max_drawdown, var_95, cvar_95 are negative).
+// Pure-Blood (caps: [], zero unsafe) institutional return analytics.
+// Sign convention: max_drawdown, var_95, and cvar_95 are negative.
 
 @derive(std.Json)
 pub struct MonthlyReturnRow {
@@ -13,7 +12,7 @@ pub struct MonthlyReturnRow {
 }
 
 @derive(std.Json)
-pub struct QuantStatsReport {
+pub struct AnalyticsReport {
     pub n_obs: u64,
     pub annualization_bars: f64,
     pub total_return: f64,
@@ -67,7 +66,7 @@ pub fn utc_year_month(ts_ns: i64) -> (i64, u64) {
     (y, m)
 }
 
-pub fn qs_comp(returns: [f64]) -> f64 {
+pub fn stat_comp(returns: [f64]) -> f64 {
     let prod = 1.0
     for r in returns {
         prod = prod * (1.0 + vagus_core.finite_or(r, 0.0))
@@ -75,8 +74,8 @@ pub fn qs_comp(returns: [f64]) -> f64 {
     prod - 1.0
 }
 
-// Builds drawdown series matching quantstats.stats.to_drawdown_series (values <= 0).
-fn qs_drawdown_series(returns: [f64]) -> Vec<f64> {
+// Builds cumulative drawdown series relative to running peak (values <= 0).
+fn stat_drawdown_series(returns: [f64]) -> Vec<f64> {
     let n = returns.len()
     let dd: Vec<f64> = Vec.with_capacity(n)
     let eq = 1.0
@@ -93,8 +92,8 @@ fn qs_drawdown_series(returns: [f64]) -> Vec<f64> {
     dd
 }
 
-pub fn qs_max_drawdown(returns: [f64]) -> f64 {
-    let dd = qs_drawdown_series(returns)
+pub fn stat_max_drawdown(returns: [f64]) -> f64 {
+    let dd = stat_drawdown_series(returns)
     let worst = 0.0
     for v in dd {
         if (v < worst) { worst = v }
@@ -102,7 +101,7 @@ pub fn qs_max_drawdown(returns: [f64]) -> f64 {
     worst
 }
 
-pub fn qs_omega(returns: [f64], required_return: f64, periods: f64) -> f64 {
+pub fn stat_omega(returns: [f64], required_return: f64, periods: f64) -> f64 {
     if (returns.len() < 2 || required_return <= -1.0) { return 0.0 }
     let thresh = if (periods == 1.0 || periods <= 0.0) {
         required_return
@@ -123,10 +122,10 @@ pub fn qs_omega(returns: [f64], required_return: f64, periods: f64) -> f64 {
     numer / denom
 }
 
-pub fn qs_ulcer_index(returns: [f64]) -> f64 {
+pub fn stat_ulcer_index(returns: [f64]) -> f64 {
     let n = returns.len()
     if (n < 2) { return 0.0 }
-    let dd = qs_drawdown_series(returns)
+    let dd = stat_drawdown_series(returns)
     let sum_sq = 0.0
     for v in dd {
         sum_sq += v * v
@@ -134,14 +133,14 @@ pub fn qs_ulcer_index(returns: [f64]) -> f64 {
     std.f64.sqrt(sum_sq / (n - 1).to_f64())
 }
 
-pub fn qs_ulcer_performance_index(returns: [f64], rf: f64) -> f64 {
-    let ui = qs_ulcer_index(returns)
+pub fn stat_ulcer_performance_index(returns: [f64], rf: f64) -> f64 {
+    let ui = stat_ulcer_index(returns)
     if (ui <= 1e-15) { return 0.0 }
-    (qs_comp(returns) - rf) / ui
+    (stat_comp(returns) - rf) / ui
 }
 
-// Linear-interpolated quantile matching pandas.Series.quantile / np.percentile.
-pub fn qs_quantile(xs: [f64], q: f64) -> f64 {
+// Linear-interpolated quantile over sorted observations.
+pub fn stat_quantile(xs: [f64], q: f64) -> f64 {
     let n = xs.len()
     if (n == 0) { return 0.0 }
     let sorted = sort_f64_asc(xs)
@@ -154,15 +153,15 @@ pub fn qs_quantile(xs: [f64], q: f64) -> f64 {
     sorted[lo] + frac * (sorted[hi] - sorted[lo])
 }
 
-pub fn qs_tail_ratio(returns: [f64], cutoff: f64) -> f64 {
+pub fn stat_tail_ratio(returns: [f64], cutoff: f64) -> f64 {
     if (returns.is_empty()) { return 0.0 }
-    let hi = qs_quantile(returns, cutoff)
-    let lo = qs_quantile(returns, 1.0 - cutoff)
+    let hi = stat_quantile(returns, cutoff)
+    let lo = stat_quantile(returns, 1.0 - cutoff)
     if (vagus_core.abs_f64(lo) <= 1e-15) { return 0.0 }
     vagus_core.abs_f64(hi / lo)
 }
 
-pub fn qs_kelly_criterion(returns: [f64]) -> f64 {
+pub fn stat_kelly_criterion(returns: [f64]) -> f64 {
     let wins: u64 = 0
     let losses: u64 = 0
     let win_sum = 0.0
@@ -189,7 +188,7 @@ pub fn qs_kelly_criterion(returns: [f64]) -> f64 {
     ((payoff * p_win) - p_lose) / payoff
 }
 
-pub fn qs_var(returns: [f64], sigma: f64, confidence: f64) -> f64 {
+pub fn stat_var(returns: [f64], sigma: f64, confidence: f64) -> f64 {
     if (returns.len() < 2) { return 0.0 }
     let conf = if (confidence > 1.0) { confidence / 100.0 } else { confidence }
     let mu = vagus_signals.mean(returns)
@@ -198,7 +197,7 @@ pub fn qs_var(returns: [f64], sigma: f64, confidence: f64) -> f64 {
     mu + sd * z
 }
 
-pub fn qs_cvar(returns: [f64], sigma: f64, confidence: f64) -> f64 {
+pub fn stat_cvar(returns: [f64], sigma: f64, confidence: f64) -> f64 {
     if (returns.len() < 2) { return 0.0 }
     let conf = if (confidence > 1.0) { confidence / 100.0 } else { confidence }
     let alpha = 1.0 - conf
@@ -210,8 +209,8 @@ pub fn qs_cvar(returns: [f64], sigma: f64, confidence: f64) -> f64 {
     mu - sd * vagus_signals.normal_pdf(z) / alpha
 }
 
-pub fn qs_recovery_factor(returns: [f64], rf: f64) -> f64 {
-    let mdd = qs_max_drawdown(returns)
+pub fn stat_recovery_factor(returns: [f64], rf: f64) -> f64 {
+    let mdd = stat_max_drawdown(returns)
     if (vagus_core.abs_f64(mdd) <= 1e-15) { return 0.0 }
     let sum_r = 0.0
     for r in returns {
@@ -220,7 +219,7 @@ pub fn qs_recovery_factor(returns: [f64], rf: f64) -> f64 {
     vagus_core.abs_f64(sum_r - rf) / vagus_core.abs_f64(mdd)
 }
 
-pub fn qs_alpha_beta(returns: [f64], benchmark: [f64], periods: f64) -> (f64, f64) {
+pub fn stat_alpha_beta(returns: [f64], benchmark: [f64], periods: f64) -> (f64, f64) {
     let n = if (returns.len() < benchmark.len()) { returns.len() } else { benchmark.len() }
     if (n < 2) { return (0.0, 0.0) }
     let mr = 0.0
@@ -245,7 +244,7 @@ pub fn qs_alpha_beta(returns: [f64], benchmark: [f64], periods: f64) -> (f64, f6
     (alpha, beta)
 }
 
-pub fn qs_monthly_returns(timestamps_ns: [i64], returns: [f64]) -> Vec<MonthlyReturnRow> {
+pub fn stat_monthly_returns(timestamps_ns: [i64], returns: [f64]) -> Vec<MonthlyReturnRow> {
     let n = if (timestamps_ns.len() < returns.len()) { timestamps_ns.len() } else { returns.len() }
     let rows: Vec<MonthlyReturnRow> = []
     for i in 0u64..n {
@@ -286,7 +285,7 @@ pub fn qs_monthly_returns(timestamps_ns: [i64], returns: [f64]) -> Vec<MonthlyRe
     rows
 }
 
-pub fn qs_rolling_sharpe(returns: [f64], window: u64, periods: f64) -> (Vec<f64>, Vec<bool>) {
+pub fn stat_rolling_sharpe(returns: [f64], window: u64, periods: f64) -> (Vec<f64>, Vec<bool>) {
     let n = returns.len()
     let w = if (window < 2) { 2 } else { window }
     let vals: Vec<f64> = Vec.filled(n, 0.0)
@@ -306,30 +305,30 @@ pub fn qs_rolling_sharpe(returns: [f64], window: u64, periods: f64) -> (Vec<f64>
     (vals, ok)
 }
 
-pub fn compute_quantstats_report(
+pub fn compute_analytics_report(
     timestamps_ns: [i64],
     returns: [f64],
     benchmark: [f64],
     periods: f64,
     rolling_window: u64,
-) -> QuantStatsReport {
+) -> AnalyticsReport {
     let n = returns.len()
     let p = if (periods > 0.0) { periods } else { 252.0 }
-    let comp = qs_comp(returns)
+    let comp = stat_comp(returns)
     let final_eq = 1.0 + comp
     let cg = if (n > 0 && final_eq > 0.0) { vagus_signals.cagr(1.0, final_eq, n, p) } else { 0.0 }
     let av = vagus_signals.annual_vol(returns, p)
     let sr = vagus_signals.sharpe(returns, p, 0.0)
     let so = vagus_signals.sortino(returns, p, 0.0)
-    let mdd_neg = qs_max_drawdown(returns)
+    let mdd_neg = stat_max_drawdown(returns)
     let cal = vagus_signals.calmar(cg, vagus_core.abs_f64(mdd_neg))
     let has_bm = benchmark.len() >= 2 && n >= 2
-    let (alpha, beta): (f64, f64) = if (has_bm) { qs_alpha_beta(returns, benchmark, p) } else { (0.0, 0.0) }
-    let monthly = if (timestamps_ns.len() > 0) { qs_monthly_returns(timestamps_ns, returns) } else { [] }
+    let (alpha, beta): (f64, f64) = if (has_bm) { stat_alpha_beta(returns, benchmark, p) } else { (0.0, 0.0) }
+    let monthly = if (timestamps_ns.len() > 0) { stat_monthly_returns(timestamps_ns, returns) } else { [] }
     let rw = if (rolling_window < 2) { 126u64 } else { rolling_window }
-    let (r_sr, r_ok) = qs_rolling_sharpe(returns, rw, p)
+    let (r_sr, r_ok) = stat_rolling_sharpe(returns, rw, p)
 
-    QuantStatsReport {
+    AnalyticsReport {
         n_obs: n,
         annualization_bars: p,
         total_return: comp,
@@ -339,14 +338,14 @@ pub fn compute_quantstats_report(
         sortino: so,
         calmar: cal,
         max_drawdown: mdd_neg,
-        omega: qs_omega(returns, 0.0, p),
-        ulcer_index: qs_ulcer_index(returns),
-        ulcer_performance_index: qs_ulcer_performance_index(returns, 0.0),
-        tail_ratio: qs_tail_ratio(returns, 0.95),
-        kelly_criterion: qs_kelly_criterion(returns),
-        var_95: qs_var(returns, 1.0, 0.95),
-        cvar_95: qs_cvar(returns, 1.0, 0.95),
-        recovery_factor: qs_recovery_factor(returns, 0.0),
+        omega: stat_omega(returns, 0.0, p),
+        ulcer_index: stat_ulcer_index(returns),
+        ulcer_performance_index: stat_ulcer_performance_index(returns, 0.0),
+        tail_ratio: stat_tail_ratio(returns, 0.95),
+        kelly_criterion: stat_kelly_criterion(returns),
+        var_95: stat_var(returns, 1.0, 0.95),
+        cvar_95: stat_cvar(returns, 1.0, 0.95),
+        recovery_factor: stat_recovery_factor(returns, 0.0),
         skew: vagus_signals.skewness(returns),
         kurtosis: vagus_signals.excess_kurtosis(returns),
         has_benchmark: has_bm,
