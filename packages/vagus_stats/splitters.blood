@@ -1,0 +1,111 @@
+namespace vagus_stats
+
+// Time-series cross-validation splitters (VectorBT Splitters + Purged/Embargo CV).
+// Pure Blood, caps: [], zero unsafe. All spans are half-open [start, end).
+
+@derive(std.Json, Copy)
+pub struct SplitSpan {
+    pub start: u64,
+    pub end: u64,
+}
+
+@derive(std.Json)
+pub struct CvFold {
+    pub fold_index: u64,
+    pub train_spans: Vec<SplitSpan>,
+    pub test_start: u64,
+    pub test_end: u64,
+}
+
+pub fn split_rolling(n_bars: u64, train_len: u64, test_len: u64, step: u64) -> Vec<CvFold> {
+    let folds: Vec<CvFold> = []
+    if (train_len == 0 || test_len == 0 || n_bars < train_len + test_len) { return folds }
+    let st = if (step < 1) { test_len } else { step }
+    let tr_start: u64 = 0
+    let idx: u64 = 0
+    while (tr_start + train_len + test_len <= n_bars) {
+        let tr_end = tr_start + train_len
+        let te_end = tr_end + test_len
+        folds.push(CvFold {
+            fold_index: idx,
+            train_spans: [SplitSpan { start: tr_start, end: tr_end }],
+            test_start: tr_end,
+            test_end: te_end,
+        })
+        tr_start += st
+        idx += 1
+    }
+    folds
+}
+
+pub fn split_expanding(n_bars: u64, min_train_len: u64, test_len: u64, step: u64) -> Vec<CvFold> {
+    let folds: Vec<CvFold> = []
+    if (min_train_len == 0 || test_len == 0 || n_bars < min_train_len + test_len) { return folds }
+    let st = if (step < 1) { test_len } else { step }
+    let te_start = min_train_len
+    let idx: u64 = 0
+    while (te_start + test_len <= n_bars) {
+        folds.push(CvFold {
+            fold_index: idx,
+            train_spans: [SplitSpan { start: 0, end: te_start }],
+            test_start: te_start,
+            test_end: te_start + test_len,
+        })
+        te_start += st
+        idx += 1
+    }
+    folds
+}
+
+// Explicit (train_start, train_end, test_start, test_end) range folds clamped to n_bars.
+pub fn split_ranges(n_bars: u64, specs: [(u64, u64, u64, u64)]) -> Vec<CvFold> {
+    let folds: Vec<CvFold> = []
+    for i in 0u64..specs.len() {
+        let (tr0, tr1, te0, te1) = specs[i]
+        let c_tr0 = if (tr0 > n_bars) { n_bars } else { tr0 }
+        let c_tr1 = if (tr1 > n_bars) { n_bars } else { tr1 }
+        let c_te0 = if (te0 > n_bars) { n_bars } else { te0 }
+        let c_te1 = if (te1 > n_bars) { n_bars } else { te1 }
+        if (c_tr1 > c_tr0 && c_te1 > c_te0) {
+            folds.push(CvFold {
+                fold_index: folds.len(),
+                train_spans: [SplitSpan { start: c_tr0, end: c_tr1 }],
+                test_start: c_te0,
+                test_end: c_te1,
+            })
+        }
+    }
+    folds
+}
+
+// K-fold purged + embargoed CV: excludes [test_start - purge, test_end + embargo) from train.
+pub fn split_purged_embargo(n_bars: u64, n_folds: u64, purge_bars: u64, embargo_bars: u64) -> Vec<CvFold> {
+    let folds: Vec<CvFold> = []
+    if (n_folds < 2 || n_bars < n_folds) { return folds }
+    let base_len = n_bars / n_folds
+    let rem = n_bars % n_folds
+    let cursor: u64 = 0
+    for k in 0u64..n_folds {
+        let flen = base_len + (if (k < rem) { 1u64 } else { 0u64 })
+        let te_start = cursor
+        let te_end = cursor + flen
+        cursor = te_end
+
+        let spans: Vec<SplitSpan> = []
+        let pre_end = if (te_start > purge_bars) { te_start - purge_bars } else { 0u64 }
+        if (pre_end > 0) {
+            spans.push(SplitSpan { start: 0, end: pre_end })
+        }
+        let post_start = if (te_end + embargo_bars < n_bars) { te_end + embargo_bars } else { n_bars }
+        if (post_start < n_bars) {
+            spans.push(SplitSpan { start: post_start, end: n_bars })
+        }
+        folds.push(CvFold {
+            fold_index: k,
+            train_spans: spans,
+            test_start: te_start,
+            test_end: te_end,
+        })
+    }
+    folds
+}
