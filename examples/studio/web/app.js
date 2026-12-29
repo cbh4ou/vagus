@@ -3,7 +3,7 @@
  * Vanilla ES module + Canvas 2D + SVG, zero build step / zero npm deps.
  */
 
-import { VagusEngineClient, nsToIsoDate, parseJsonLossless } from "./engine_client.js";
+import { VagusEngineClient, nsToIsoDate, parseJsonLossless, parseJsonlLossless } from "./engine_client.js";
 
 const REQUIRED_STRATEGY_KEYS = [
   "schema_version",
@@ -89,6 +89,12 @@ const state = {
   hiddenSeries: new Set(),
   mcptPerms: 200,
   lastRunMs: null,
+  lastFastPath: null,
+  comparePresetId: "",
+  compareRun: null,
+  vgbnBytes: null,
+  customDatasetLabel: null,
+  builderTab: "visual", // "visual" | "json"
 };
 
 const el = {};
@@ -96,6 +102,26 @@ const el = {};
 function bindElements() {
   const ids = [
     "preset-select",
+    "compare-select",
+    "compare-strip",
+    "btn-upload-data",
+    "file-upload-input",
+    "drop-overlay",
+    "btn-tab-visual",
+    "btn-tab-json",
+    "visual-builder",
+    "json-builder",
+    "vb-rebal",
+    "vb-slip",
+    "vb-sleeves",
+    "vb-msg",
+    "btn-vb-apply",
+    "inst-exp-bm",
+    "inst-vol-bm",
+    "inst-after-tax",
+    "inst-tax-paid",
+    "dd-episodes-tbody",
+    "dd-episodes-empty",
     "mode-pill",
     "mode-text",
     "health-badge",
@@ -731,6 +757,21 @@ function getChartSeriesList() {
         raw: ewCurve.map((v) => Number(v)),
       });
     }
+
+    const cmpBt = state.compareRun?.backtest;
+    if (cmpBt && Array.isArray(cmpBt.equity_curve) && cmpBt.equity_curve.length === total) {
+      const cmpPreset = state.presets.find((p) => p.id === state.comparePresetId);
+      const cmpLabel = cmpPreset ? `B: ${cmpPreset.name.replace(/^(Classic|Fail Case)\s*·\s*/, "")}` : "Strategy B";
+      lines.push({
+        id: "compare_b",
+        name: cmpLabel,
+        color: "#a78bfa",
+        width: 1.9,
+        style: "solid",
+        raw: cmpBt.equity_curve.map((p) => Number(p.equity)),
+        ddRaw: cmpBt.equity_curve.map((p) => Number(p.drawdown_frac || 0)),
+      });
+    }
   } else {
     const seriesList = state.dataset?.series || [];
     if (!seriesList.length) return { lines: [], ddSeries: [], dates: [], total: 0, initialEq: 100, isEngine: false };
@@ -831,6 +872,12 @@ function updateTooltip(hi, xPx, width, data) {
     const alpha = retFrac - bmRet;
     const aColor = alpha >= 0 ? "var(--vagal)" : "var(--coral)";
     alphaHtml = `<div class="tt-row"><span class="tt-label">Alpha vs ${primLine.name.replace(" B&H", "")}</span><span style="color:${aColor}">${fmtSignedPct(alpha, 1)}</span></div>`;
+  }
+  const cmpLine = data.lines.find((l) => l.id === "compare_b");
+  if (cmpLine && !state.hiddenSeries.has("compare_b")) {
+    const bVal = cmpLine.raw[hi];
+    const bRet = data.initialEq > 0 ? bVal / data.initialEq - 1 : 0;
+    alphaHtml += `<div class="tt-row"><span class="tt-label" style="color:#c4b5fd">${cmpLine.name}</span><span style="color:#c4b5fd">${fmtUsd(bVal)} (${fmtSignedPct(bRet, 1)})</span></div>`;
   }
 
   let extraRows = "";
@@ -1055,10 +1102,11 @@ function renderEquityChart() {
   }
 
   // ── Bottom Pane: Dedicated Underwater Drawdown (%) ──
+  const cmpLineForDd = data.lines.find((l) => l.id === "compare_b" && !state.hiddenSeries.has("compare_b"));
   const haltFrac = Number.isFinite(state.strategy?.risk?.max_drawdown_halt_frac)
     ? state.strategy.risk.max_drawdown_halt_frac
     : 0.25;
-  const maxDd = Math.max(0.05, ...data.ddSeries);
+  const maxDd = Math.max(0.05, ...data.ddSeries, ...(cmpLineForDd?.ddRaw || []));
   const ddCeil = Math.min(1.0, Math.max(maxDd * 1.15, haltFrac * 1.16));
   const yOfBot = (dd) => botTop + (Math.min(ddCeil, Math.max(0, dd)) / ddCeil) * botH;
 
@@ -1128,6 +1176,23 @@ function renderEquityChart() {
     else ctx.lineTo(x, y);
   }
   ctx.stroke();
+
+  // Optional Strategy B Underwater Drawdown overlay (#a78bfa)
+  if (cmpLineForDd && Array.isArray(cmpLineForDd.ddRaw)) {
+    ctx.save();
+    ctx.strokeStyle = "#a78bfa";
+    ctx.lineWidth = 1.4;
+    ctx.globalAlpha = 0.92;
+    ctx.beginPath();
+    for (let i = 0; i <= cursor; i += 1) {
+      const x = xOf(i);
+      const y = yOfBot(cmpLineForDd.ddRaw[i] || 0);
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
 
   // Dashed HWM Halt threshold line
   if (haltFrac <= ddCeil) {
@@ -1453,9 +1518,199 @@ function renderFrame() {
   renderGauges(m);
   renderKpis(m);
   renderEquityChart();
+  renderCompareStrip();
+  renderInstitutionalPanel();
   renderAllocationAndPerps(m);
   renderMcpt();
   renderExecutionTape(m.plan);
+}
+
+function renderCompareStrip() {
+  const strip = el["compare-strip"];
+  if (!strip) return;
+  const aBt = state.engineRun?.backtest;
+  const bBt = state.compareRun?.backtest;
+  if (!aBt || !bBt || !state.comparePresetId) {
+    strip.hidden = true;
+    strip.innerHTML = "";
+    return;
+  }
+  const aRet = aBt.metrics?.total_return_frac ?? 0;
+  const bRet = bBt.metrics?.total_return_frac ?? 0;
+  const aSr = aBt.metrics?.sharpe ?? 0;
+  const bSr = bBt.metrics?.sharpe ?? 0;
+  const aDd = aBt.metrics?.max_drawdown_frac ?? 0;
+  const bDd = bBt.metrics?.max_drawdown_frac ?? 0;
+  const aP = state.engineRun?.mcpt?.p_value;
+  const bP = state.compareRun?.mcpt?.p_value;
+  const pTxt = (v) => (Number.isFinite(v) ? v.toFixed(4) : "—");
+  strip.innerHTML = `
+    <span><strong>A vs B:</strong></span>
+    <span>ΔReturn <strong style="color:${aRet - bRet >= 0 ? "var(--vagal)" : "var(--coral)"}">${fmtSignedPct(aRet - bRet, 1)}</strong></span>
+    <span>ΔSharpe <strong style="color:${aSr - bSr >= 0 ? "var(--vagal)" : "var(--coral)"}">${aSr - bSr >= 0 ? "+" : ""}${(aSr - bSr).toFixed(2)}</strong></span>
+    <span>ΔMDD <strong style="color:${aDd - bDd <= 0 ? "var(--vagal)" : "var(--coral)"}">${fmtSignedPct(aDd - bDd, 1)}</strong></span>
+    <span>p-val: <strong>${pTxt(aP)}</strong> vs <strong>${pTxt(bP)}</strong></span>
+  `;
+  strip.hidden = false;
+}
+
+function renderInstitutionalPanel() {
+  const bt = state.engineRun?.backtest;
+  if (!bt) {
+    if (el["inst-exp-bm"]) el["inst-exp-bm"].textContent = "—";
+    if (el["inst-vol-bm"]) el["inst-vol-bm"].textContent = "—";
+    if (el["inst-after-tax"]) el["inst-after-tax"].textContent = "—";
+    if (el["inst-tax-paid"]) el["inst-tax-paid"].textContent = "—";
+    if (el["dd-episodes-tbody"]) el["dd-episodes-tbody"].innerHTML = "";
+    if (el["dd-episodes-empty"]) el["dd-episodes-empty"].hidden = false;
+    return;
+  }
+  el["inst-exp-bm"].textContent = Number.isFinite(bt.benchmark_exp_matched_return_frac)
+    ? fmtSignedPct(bt.benchmark_exp_matched_return_frac, 1)
+    : "—";
+  el["inst-vol-bm"].textContent = Number.isFinite(bt.benchmark_vol_matched_return_frac)
+    ? fmtSignedPct(bt.benchmark_vol_matched_return_frac, 1)
+    : "—";
+  el["inst-after-tax"].textContent = Number.isFinite(bt.after_tax_return_frac)
+    ? fmtSignedPct(bt.after_tax_return_frac, 1)
+    : "—";
+  el["inst-tax-paid"].textContent = Number.isFinite(bt.est_short_term_tax_paid)
+    ? fmtUsd(bt.est_short_term_tax_paid)
+    : "—";
+
+  const eps = Array.isArray(bt.top_drawdowns) ? bt.top_drawdowns : [];
+  if (!eps.length) {
+    el["dd-episodes-tbody"].innerHTML = "";
+    el["dd-episodes-empty"].hidden = false;
+    return;
+  }
+  el["dd-episodes-empty"].hidden = true;
+  el["dd-episodes-tbody"].innerHTML = eps
+    .slice(0, 5)
+    .map((ep, idx) => {
+      const rec = ep.recovery_ts_ns && String(ep.recovery_ts_ns) !== "0" ? nsToIsoDate(ep.recovery_ts_ns) : "open";
+      return `<tr>
+        <td class="mono">${idx + 1}</td>
+        <td class="mono">${nsToIsoDate(ep.peak_ts_ns)} → ${nsToIsoDate(ep.trough_ts_ns)}</td>
+        <td class="mono" style="color:${rec === "open" ? "var(--amber)" : "var(--ink-secondary)"}">${rec}</td>
+        <td class="num mono" style="color:var(--coral)">-${fmtPct(ep.depth_frac, 1)}</td>
+        <td class="num mono">${ep.duration_bars ?? 0}</td>
+      </tr>`;
+    })
+    .join("");
+}
+
+const VB_EDITABLE_KEYS = [
+  "gate_sma_len",
+  "macro_ma_len",
+  "lookback_bars",
+  "entry_len",
+  "top_k",
+  "rank_buffer_mult",
+  "hysteresis_frac",
+  "rsi_len",
+  "oversold",
+  "fast_len",
+  "slow_len",
+];
+
+function renderVisualBuilder() {
+  const s = state.strategy;
+  if (!s || !el["vb-sleeves"]) return;
+  el["vb-rebal"].value = String(s.rebalance_every_bars ?? 1);
+  el["vb-slip"].value = String(s.slippage_bps ?? 0);
+
+  const frag = document.createDocumentFragment();
+  (s.sleeves || []).forEach((sl, idx) => {
+    const card = document.createElement("div");
+    card.className = `vb-sleeve${sl.enabled === false ? " disabled" : ""}`;
+    const symsStr = (sl.symbols || []).join(", ");
+    const params = Array.isArray(sl.params) ? sl.params : [];
+    const shownParams = params.filter((p) => VB_EDITABLE_KEYS.includes(p.key));
+    const paramsHtml = shownParams
+      .map(
+        (p, pi) => `<label class="vb-field">
+          <span>${p.key}</span>
+          <input type="number" step="any" class="mono" data-sidx="${idx}" data-pkey="${p.key}" data-pidx="${pi}" value="${p.value}" />
+        </label>`
+      )
+      .join("");
+    card.innerHTML = `
+      <div class="vb-sleeve-top">
+        <label><input type="checkbox" data-vb-enable="${idx}" ${sl.enabled === false ? "" : "checked"} /><span>${sl.name || sl.id}</span></label>
+        <select data-vb-kind="${idx}" style="font-size:10.5px;padding:2px 5px">
+          ${["breakout_donchian", "trend_ema", "mean_rev_rsi", "vol_carry", "buy_and_hold"]
+            .map((k) => `<option value="${k}" ${sl.kind === k ? "selected" : ""}>${k}</option>`)
+            .join("")}
+        </select>
+      </div>
+      <div class="vb-params">
+        <label class="vb-field">
+          <span>weight_frac</span>
+          <input type="number" min="0" max="2" step="0.05" class="mono" data-vb-weight="${idx}" value="${sl.weight_frac ?? 1}" />
+        </label>
+        <label class="vb-field">
+          <span>symbols</span>
+          <input type="text" class="mono" data-vb-syms="${idx}" value="${symsStr}" />
+        </label>
+        ${paramsHtml}
+      </div>
+    `;
+    frag.appendChild(card);
+  });
+  el["vb-sleeves"].innerHTML = "";
+  el["vb-sleeves"].appendChild(frag);
+}
+
+function readVisualBuilderIntoStrategy() {
+  const s = state.strategy;
+  if (!s) return;
+  const reb = Math.max(1, Math.round(Number(el["vb-rebal"].value) || 1));
+  const slip = Math.max(0, Number(el["vb-slip"].value) || 0);
+  s.rebalance_every_bars = reb;
+  s.slippage_bps = slip;
+
+  el["vb-sleeves"].querySelectorAll("[data-vb-enable]").forEach((inp) => {
+    const i = Number(inp.dataset.vbEnable);
+    if (s.sleeves[i]) s.sleeves[i].enabled = Boolean(inp.checked);
+  });
+  el["vb-sleeves"].querySelectorAll("[data-vb-kind]").forEach((sel) => {
+    const i = Number(sel.dataset.vbKind);
+    if (s.sleeves[i]) s.sleeves[i].kind = sel.value;
+  });
+  el["vb-sleeves"].querySelectorAll("[data-vb-weight]").forEach((inp) => {
+    const i = Number(inp.dataset.vbWeight);
+    if (s.sleeves[i]) s.sleeves[i].weight_frac = Math.max(0, Number(inp.value) || 0);
+  });
+  el["vb-sleeves"].querySelectorAll("[data-vb-syms]").forEach((inp) => {
+    const i = Number(inp.dataset.vbSyms);
+    if (s.sleeves[i]) {
+      const syms = inp.value
+        .split(",")
+        .map((x) => x.trim())
+        .filter(Boolean);
+      if (syms.length) s.sleeves[i].symbols = syms;
+    }
+  });
+  el["vb-sleeves"].querySelectorAll("[data-pkey]").forEach((inp) => {
+    const i = Number(inp.dataset.sidx);
+    const key = inp.dataset.pkey;
+    const val = Number(inp.value);
+    if (!Number.isFinite(val) || !s.sleeves[i]) return;
+    const kv = (s.sleeves[i].params || []).find((p) => p.key === key);
+    if (kv) kv.value = val;
+  });
+  el["strategy-editor"].value = JSON.stringify(s, null, 2);
+}
+
+function setBuilderTab(tab) {
+  state.builderTab = tab === "json" ? "json" : "visual";
+  const isVis = state.builderTab === "visual";
+  el["btn-tab-visual"].classList.toggle("active", isVis);
+  el["btn-tab-json"].classList.toggle("active", !isVis);
+  el["visual-builder"].hidden = !isVis;
+  el["json-builder"].hidden = isVis;
+  if (isVis) renderVisualBuilder();
 }
 
 function stopPlayback() {
@@ -1523,6 +1778,7 @@ async function runActiveStrategy() {
   const res = await state.client.runStrategy({
     strategy: state.strategy,
     dataset: state.dataset.series,
+    vgbnBytes: state.vgbnBytes,
     ...(acct ? { account: acct } : {}),
     mcpt: mcptCfg,
     kill_switch: Boolean(state.strategy.risk?.kill_switch),
@@ -1531,6 +1787,7 @@ async function runActiveStrategy() {
   if (res.result && !res.result.error && res.result.ok !== false) {
     state.engineRun = res.result;
     state.lastRunMs = elapsedMs;
+    state.lastFastPath = res.fastPath || null;
     const bt = res.result.backtest;
     if (bt?.equity_curve?.length) {
       state.totalBars = bt.equity_curve.length;
@@ -1541,9 +1798,18 @@ async function runActiveStrategy() {
       state.engineRegimes = [];
       state.positionsByBar = [];
     }
-    const modeLabel = res.source === "wasm" ? "Blood Wasm" : res.source;
+    const modeLabel =
+      res.source === "wasm"
+        ? res.fastPath === "vgbn"
+          ? "Blood Wasm · VGBN"
+          : "Blood Wasm"
+        : res.source;
     el["editor-msg"].className = "editor-msg ok";
     el["editor-msg"].textContent = `${modeLabel} · ${perms} perms in ${elapsedMs} ms`;
+    if (el["vb-msg"]) {
+      el["vb-msg"].className = "editor-msg ok";
+      el["vb-msg"].textContent = `${modeLabel} · ${elapsedMs} ms`;
+    }
     if (el["mcpt-time-badge"]) {
       el["mcpt-time-badge"].textContent = `${modeLabel} · ${perms} perms in ${elapsedMs} ms`;
     }
@@ -1552,12 +1818,78 @@ async function runActiveStrategy() {
     state.engineRegimes = [];
     state.positionsByBar = [];
     state.lastRunMs = null;
+    state.lastFastPath = null;
     el["editor-msg"].className = "editor-msg err";
     el["editor-msg"].textContent = res.result?.error || res.error || "Engine run failed";
+    if (el["vb-msg"]) {
+      el["vb-msg"].className = "editor-msg err";
+      el["vb-msg"].textContent = res.result?.error || res.error || "Run failed";
+    }
     if (el["mcpt-time-badge"]) el["mcpt-time-badge"].textContent = "";
   }
+  await runCompareStrategy();
   renderRegimeStrip();
   renderFrame();
+}
+
+async function runCompareStrategy() {
+  if (!state.comparePresetId || !state.dataset || state.client.mode === "inspector") {
+    state.compareRun = null;
+    return;
+  }
+  const cmpPreset = state.presets.find((p) => p.id === state.comparePresetId);
+  if (!cmpPreset) {
+    state.compareRun = null;
+    return;
+  }
+  const perms = Math.min(state.mcptPerms || 200, 200);
+  const mcptCfg = cmpPreset.mcpt
+    ? { ...cmpPreset.mcpt, permutations: perms }
+    : { method: "bar_return_perm", metric: "sharpe", seed: 20260509, permutations: perms, block_size: 5, alpha: 0.05 };
+  const res = await state.client.runStrategy({
+    strategy: cmpPreset,
+    dataset: state.dataset.series,
+    vgbnBytes: state.vgbnBytes,
+    mcpt: mcptCfg,
+  });
+  state.compareRun = res.result && !res.result.error && res.result.ok !== false ? res.result : null;
+}
+
+async function handleDataFile(file) {
+  if (!file) return;
+  const text = await file.text();
+  const lower = file.name.toLowerCase();
+  let series = null;
+  if (lower.endsWith(".csv")) {
+    const parsed = state.client.parseCsvWasm(text);
+    if (parsed.error || !parsed.series) {
+      if (el["vb-msg"]) {
+        el["vb-msg"].className = "editor-msg err";
+        el["vb-msg"].textContent = parsed.error || "CSV parse error";
+      }
+      el["footer-source"].textContent = `CSV error: ${parsed.error || "invalid file"}`;
+      return;
+    }
+    series = parsed.series;
+  } else {
+    try {
+      series = lower.endsWith(".jsonl") ? parseJsonlLossless(text) : [parseJsonLossless(text)].flat();
+    } catch (err) {
+      el["footer-source"].textContent = `Upload JSON error: ${err.message}`;
+      return;
+    }
+  }
+  if (!series || !series.length || !series[0].bars?.length) {
+    el["footer-source"].textContent = `Upload error: no valid bars in ${file.name}`;
+    return;
+  }
+  state.dataset = { name: file.name, sourceUrl: file.name, series };
+  state.customDatasetLabel = `${lower.endsWith(".csv") ? "Custom CSV" : "Custom JSONL"} · ${series[0].bars.length} bars × ${series.length} syms`;
+  state.vgbnBytes = state.client.getOrEncodeVgbn(series);
+  state.totalBars = series[0].bars.length;
+  state.barIndex = Math.max(0, state.totalBars - 1);
+  el["footer-source"].textContent = state.customDatasetLabel;
+  await runActiveStrategy();
 }
 
 async function refreshPlanOnly() {
@@ -1631,14 +1963,31 @@ async function selectPreset(presetId) {
   const dsName = datasetKeyForPreset(preset.id);
   const ds = await state.client.loadDataset(dsName);
   state.dataset = ds;
+  state.customDatasetLabel = null;
+  state.vgbnBytes = state.client.getOrEncodeVgbn(ds.series);
   const info = computeBarSeriesIndex();
   state.totalBars = info.length;
   state.barIndex = Math.max(0, state.totalBars - 1);
   state.engineRun = null;
+  state.compareRun = null;
   state.positionsByBar = [];
   state.engineRegimes = [];
 
+  // Populate Compare options compatible with same dataset (or allow any)
+  if (el["compare-select"]) {
+    const opts = [`<option value="">None</option>`].concat(
+      state.presets
+        .filter((p) => p.id !== preset.id && datasetKeyForPreset(p.id) === dsName)
+        .map((p) => `<option value="${p.id}" ${p.id === state.comparePresetId ? "selected" : ""}>${p.name}</option>`)
+    );
+    if (!state.presets.some((p) => p.id === state.comparePresetId && p.id !== preset.id && datasetKeyForPreset(p.id) === dsName)) {
+      state.comparePresetId = "";
+    }
+    el["compare-select"].innerHTML = opts.join("");
+  }
+
   syncControlsFromStrategy();
+  renderVisualBuilder();
   renderRegimeStrip();
   el["footer-source"].textContent = `Preset: ${preset.id} · Data: ${ds.sourceUrl}`;
   await runActiveStrategy();
@@ -1660,6 +2009,44 @@ function setUnitMode(unit) {
 
 function attachEvents() {
   el["preset-select"].addEventListener("change", (e) => selectPreset(e.target.value));
+  el["compare-select"].addEventListener("change", async (e) => {
+    state.comparePresetId = e.target.value || "";
+    await runCompareStrategy();
+    renderFrame();
+  });
+  el["btn-upload-data"].addEventListener("click", () => el["file-upload-input"].click());
+  el["file-upload-input"].addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (file) await handleDataFile(file);
+    e.target.value = "";
+  });
+  el["btn-tab-visual"].addEventListener("click", () => setBuilderTab("visual"));
+  el["btn-tab-json"].addEventListener("click", () => setBuilderTab("json"));
+  el["btn-vb-apply"].addEventListener("click", () => {
+    readVisualBuilderIntoStrategy();
+    runActiveStrategy();
+  });
+
+  // Global drag-and-drop CSV/JSONL upload
+  let dragDepth = 0;
+  window.addEventListener("dragenter", (e) => {
+    e.preventDefault();
+    dragDepth += 1;
+    if (el["drop-overlay"]) el["drop-overlay"].hidden = false;
+  });
+  window.addEventListener("dragover", (e) => e.preventDefault());
+  window.addEventListener("dragleave", () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0 && el["drop-overlay"]) el["drop-overlay"].hidden = true;
+  });
+  window.addEventListener("drop", async (e) => {
+    e.preventDefault();
+    dragDepth = 0;
+    if (el["drop-overlay"]) el["drop-overlay"].hidden = true;
+    const file = e.dataTransfer?.files?.[0];
+    if (file) await handleDataFile(file);
+  });
+
   el["mcpt-perms-select"].addEventListener("change", (e) => {
     state.mcptPerms = Number(e.target.value) || 200;
     runActiveStrategy();
@@ -1777,6 +2164,7 @@ function attachEvents() {
       }
       state.strategy = parsed;
       syncControlsFromStrategy();
+      renderVisualBuilder();
       el["editor-msg"].className = "editor-msg ok";
       el["editor-msg"].textContent = "Applied JSON";
       runActiveStrategy();

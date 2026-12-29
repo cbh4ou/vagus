@@ -145,6 +145,14 @@ pub fn run_backtest_ast(
     series_list: [vagus_core.BarSeries],
 ) -> vagus_core.BacktestResult {
     let m = build_market_view(series_list)
+    run_backtest_ast_mv(spec, root_node, m)
+}
+
+pub fn run_backtest_ast_mv(
+    spec: vagus_core.StrategySpec,
+    root_node: StrategyNode,
+    m: MarketView,
+) -> vagus_core.BacktestResult {
     let warnings: Vec<str> = []
     let n_bars = m.n_bars
     let n_syms = m.n_syms
@@ -571,6 +579,105 @@ pub fn run_backtest_ast(
 
     let (bm_ret, bm_sr, bm_ew_curve) = compute_benchmark_ew(m, spec.annualization_bars, init_eq)
     let (bm_prim_sym, bm_prim_curve) = compute_benchmark_primary(m, init_eq)
+
+    // Institutional benchmarks: exposure-matched and vol-matched primary return.
+    let bm_rets: Vec<f64> = []
+    for t in 1u64..bm_prim_curve.len() {
+        let p0 = bm_prim_curve[t - 1]
+        let p1 = bm_prim_curve[t]
+        bm_rets.push(if (p0 > 0.0 && p1 > 0.0) { (p1 - p0) / p0 } else { 0.0 })
+    }
+    let mean_gross = 0.0
+    for pt in equity_curve { mean_gross += pt.gross_leverage }
+    if (!equity_curve.is_empty()) { mean_gross = mean_gross / equity_curve.len().to_f64() }
+    let bm_exp_eq = 1.0
+    for br in bm_rets {
+        bm_exp_eq = bm_exp_eq * (1.0 + mean_gross * br)
+        if (bm_exp_eq < 1e-9) { bm_exp_eq = 1e-9 }
+    }
+    let bm_exp_matched = bm_exp_eq - 1.0
+
+    let bm_ann_vol = vagus_signals.annual_vol(bm_rets.view_of(), spec.annualization_bars)
+    let vol_ratio = if (bm_ann_vol > 1e-9) { ann_vol / bm_ann_vol } else { 0.0 }
+    let bm_vol_eq = 1.0
+    for br in bm_rets {
+        bm_vol_eq = bm_vol_eq * (1.0 + vol_ratio * br)
+        if (bm_vol_eq < 1e-9) { bm_vol_eq = 1e-9 }
+    }
+    let bm_vol_matched = bm_vol_eq - 1.0
+
+    // After-tax sensitivity (30% annual net positive realized PnL; does NOT alter pre-tax equity_curve).
+    let est_tax: f64 = 0.0
+    let year_pnl: f64 = 0.0
+    let year_ns: i64 = vagus_core.NS_PER_DAY * 365
+    let year_start_ts = m.timestamps[0]
+    for tr in trades {
+        if (tr.ts_ns - year_start_ts >= year_ns) {
+            if (year_pnl > 0.0) { est_tax += year_pnl * 0.30 }
+            year_pnl = 0.0
+            year_start_ts = tr.ts_ns
+        }
+        year_pnl += tr.realized_pnl - tr.fee
+    }
+    if (year_pnl > 0.0) { est_tax += year_pnl * 0.30 }
+    let after_tax_ret = if (init_eq > 0.0) { ((final_eq - est_tax) / init_eq) - 1.0 } else { 0.0 }
+
+    // Top 5 distinct drawdown episodes sorted deepest-first.
+    let episodes: Vec<vagus_core.DrawdownEpisode> = []
+    let ep_peak_eq = eq_vals[0]
+    let ep_peak_ts = m.timestamps[0]
+    let ep_peak_idx: u64 = 0
+    let ep_trough_ts = m.timestamps[0]
+    let ep_max_dd: f64 = 0.0
+    let in_dd = false
+    for t in 1u64..n_bars {
+        let eq_t = eq_vals[t]
+        let ts_t = m.timestamps[t]
+        if (eq_t >= ep_peak_eq) {
+            if (in_dd && ep_max_dd > 1e-6) {
+                episodes.push(vagus_core.DrawdownEpisode {
+                    peak_ts_ns: ep_peak_ts,
+                    trough_ts_ns: ep_trough_ts,
+                    recovery_ts_ns: ts_t,
+                    depth_frac: ep_max_dd,
+                    duration_bars: t - ep_peak_idx,
+                })
+            }
+            ep_peak_eq = eq_t
+            ep_peak_ts = ts_t
+            ep_peak_idx = t
+            ep_trough_ts = ts_t
+            ep_max_dd = 0.0
+            in_dd = false
+        } else {
+            in_dd = true
+            let dd = if (ep_peak_eq > 0.0) { vagus_core.clamp_f64((ep_peak_eq - eq_t) / ep_peak_eq, 0.0, 1.0) } else { 0.0 }
+            if (dd > ep_max_dd) {
+                ep_max_dd = dd
+                ep_trough_ts = ts_t
+            }
+        }
+    }
+    if (in_dd && ep_max_dd > 1e-6) {
+        episodes.push(vagus_core.DrawdownEpisode {
+            peak_ts_ns: ep_peak_ts,
+            trough_ts_ns: ep_trough_ts,
+            recovery_ts_ns: 0,
+            depth_frac: ep_max_dd,
+            duration_bars: (n_bars - 1) - ep_peak_idx,
+        })
+    }
+    episodes.sort_by({ a, b =>
+        if (a.depth_frac > b.depth_frac) { .Less }
+        else if (a.depth_frac < b.depth_frac) { .Greater }
+        else { .Equal }
+    })
+    let top_dd: Vec<vagus_core.DrawdownEpisode> = []
+    let take_dd = if (episodes.len() < 5) { episodes.len() } else { 5 }
+    for i in 0u64..take_dd {
+        top_dd.push(episodes[i])
+    }
+
     let final_gauges = vagus_risk.compute_risk_gauges(final_acct, spec.venues.view_of(), spec.risk)
 
     vagus_core.BacktestResult {
@@ -593,6 +700,11 @@ pub fn run_backtest_ast(
         benchmark_ew_curve: bm_ew_curve,
         benchmark_primary_symbol: bm_prim_sym,
         benchmark_primary_curve: bm_prim_curve,
+        benchmark_exp_matched_return_frac: bm_exp_matched,
+        benchmark_vol_matched_return_frac: bm_vol_matched,
+        after_tax_return_frac: after_tax_ret,
+        est_short_term_tax_paid: est_tax,
+        top_drawdowns: top_dd,
         risk_gauges: .Some(final_gauges),
     }
 }

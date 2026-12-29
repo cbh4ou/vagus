@@ -19,6 +19,7 @@ pub enum IndicatorSpec {
     DonchianPos { symbol: str, period: u64 },
     RelStrength { symbol: str, benchmark: str, period: u64 },
     Breadth { symbols: Vec<str>, period: u64, threshold: f64 },
+    External { series: str, period: u64 },
     Constant { value: f64 },
 }
 

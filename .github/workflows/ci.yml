@@ -66,7 +66,10 @@ jobs:
             const { instance } = await WebAssembly.instantiate(bytes, { env: {} });
             const e = instance.exports;
             const abi = e.vagus_abi_version();
-            if (abi !== 1) throw new Error(`unexpected ABI version: ${abi}`);
+            if (abi !== 2) throw new Error(`unexpected ABI version: ${abi}`);
+            for (const sym of ["vagus_run_bin", "vagus_parse_csv_json", "vagus_csv_to_bin"]) {
+              if (typeof e[sym] !== "function") throw new Error(`missing export: ${sym}`);
+            }
             const cap = 64;
             const ptr = e.blood_alloc(cap, 16) >>> 0;
             try {

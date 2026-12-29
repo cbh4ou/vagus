@@ -1,0 +1,329 @@
+namespace vagus_core
+
+// Pure-Blood OHLCV CSV parser powered by first-party `pkg/csv` (caps: []).
+// Supports single- and multi-symbol CSV with YYYY-MM-DD, ISO-8601, or epoch s/ms/ns timestamps.
+
+fn ascii_lower(s: str) -> str {
+    let b = std.bytes.of_str(s)
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    for i in 0u64..b.len() {
+        let ch = b[i]
+        if (ch >= 65 && ch <= 90) {
+            out.push_byte(ch + 32)
+        } else {
+            out.push_byte(ch)
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+fn is_leap_year(y: i64) -> bool {
+    (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)
+}
+
+// Howard Hinnant civil-from-date days since Unix epoch 1970-01-01.
+fn days_from_civil(y_in: i64, m: i64, d: i64) -> i64 {
+    let y = if (m <= 2) { y_in - 1 } else { y_in }
+    let era = if (y >= 0) { y / 400 } else { (y - 399) / 400 }
+    let yoe = y - era * 400
+    let mp = if (m > 2) { m - 3 } else { m + 9 }
+    let doy = (153 * mp + 2) / 5 + d - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+fn parse_two_digits(s: str, off: u64) -> i64 fails { CoreError } {
+    if (off + 2 > s.len()) { fail .InvalidData { msg: "truncated date/time field" } }
+    let d0 = s.byte(off)
+    let d1 = s.byte(off + 1)
+    if (d0 < 48 || d0 > 57 || d1 < 48 || d1 > 57) {
+        fail .InvalidData { msg: "non-digit in date/time" }
+    }
+    ((d0 - 48).to_i64() * 10) + (d1 - 48).to_i64()
+}
+
+fn parse_four_digits(s: str, off: u64) -> i64 fails { CoreError } {
+    let hi = parse_two_digits(s, off)?
+    let lo = parse_two_digits(s, off + 2)?
+    hi * 100 + lo
+}
+
+// Parse date/timestamp string to UTC epoch nanoseconds.
+pub fn parse_timestamp_to_ns(raw: str) -> i64 fails { CoreError } {
+    let s = raw.trim()
+    if (s.is_empty()) { fail .InvalidData { msg: "empty timestamp" } }
+
+    // 1. Check integer epoch (seconds / milliseconds / nanoseconds).
+    let is_int = true
+    let start_idx: u64 = if (s.byte(0) == 45) { 1 } else { 0 }
+    if (start_idx >= s.len()) { is_int = false }
+    for i in start_idx..s.len() {
+        let ch = s.byte(i)
+        if (ch < 48 || ch > 57) {
+            is_int = false
+            break
+        }
+    }
+    if (is_int) {
+        let v = std.num.parse_i64(s) catch {
+            std.Malformed { .. } => fail .InvalidData { msg: "malformed epoch integer" },
+            std.Overflow { .. } => fail .InvalidData { msg: "epoch integer overflow" },
+        }
+        let abs_v = if (v < 0) { -v } else { v }
+        if (abs_v < 100000000000) {
+            // Epoch seconds -> ns
+            return std.i64.checked_mul(v, NS_PER_SEC) catch {
+                std.Overflow { .. } => fail .InvalidData { msg: "epoch seconds overflow" }
+            }
+        }
+        if (abs_v < 100000000000000) {
+            // Epoch milliseconds -> ns
+            return std.i64.checked_mul(v, 1000000) catch {
+                std.Overflow { .. } => fail .InvalidData { msg: "epoch ms overflow" }
+            }
+        }
+        return v
+    }
+
+    // 2. YYYY-MM-DD or YYYY-MM-DD[T ]HH:MM[:SS][Z]
+    if (s.len() < 10 || s.byte(4) != 45 || s.byte(7) != 45) {
+        fail .InvalidData { msg: "unsupported timestamp format: ${s}" }
+    }
+    let y = parse_four_digits(s, 0)?
+    let mo = parse_two_digits(s, 5)?
+    let d = parse_two_digits(s, 8)?
+    if (mo < 1 || mo > 12 || d < 1 || d > 31) {
+        fail .InvalidData { msg: "invalid calendar date: ${s}" }
+    }
+    let max_day: i64 = match mo {
+        2 => if (is_leap_year(y)) { 29 } else { 28 },
+        4 => 30, 6 => 30, 9 => 30, 11 => 30,
+        _ => 31,
+    }
+    if (d > max_day) { fail .InvalidData { msg: "day out of range for month: ${s}" } }
+
+    let hh: i64 = 0
+    let mm: i64 = 0
+    let ss: i64 = 0
+    if (s.len() >= 16 && (s.byte(10) == 84 || s.byte(10) == 116 || s.byte(10) == 32) && s.byte(13) == 58) {
+        hh = parse_two_digits(s, 11)?
+        mm = parse_two_digits(s, 14)?
+        if (s.len() >= 19 && s.byte(16) == 58) {
+            ss = parse_two_digits(s, 17)?
+        }
+        if (hh > 23 || mm > 59 || ss > 59) {
+            fail .InvalidData { msg: "invalid time-of-day: ${s}" }
+        }
+    }
+    let days = days_from_civil(y, mo, d)
+    let secs = days * 86400 + hh * 3600 + mm * 60 + ss
+    std.i64.checked_mul(secs, NS_PER_SEC) catch {
+        std.Overflow { .. } => fail .InvalidData { msg: "timestamp ns overflow" }
+    }
+}
+
+fn parse_csv_f64(raw: str, label: str) -> f64 fails { CoreError } {
+    let s = raw.trim()
+    if (s.is_empty()) { fail .InvalidData { msg: "empty numeric CSV field: ${label}" } }
+    let v = std.num.parse_f64(s) catch {
+        std.Malformed { .. } => fail .InvalidData { msg: "invalid float in CSV field ${label}: ${s}" }
+    }
+    if (!is_finite(v)) {
+        fail .InvalidData { msg: "non-finite float in CSV field ${label}" }
+    }
+    v
+}
+
+fn record_field_str(rec: csv.OwnedRecord, idx: u64) -> str fails { CoreError } {
+    let raw = rec.field(idx)
+    std.text.from_utf8_slice(raw) catch {
+        std.Malformed { .. } => fail .InvalidData { msg: "invalid UTF-8 in CSV field" }
+    }
+}
+
+fn sort_bars_by_close_ts(mut bars: Vec<Bar>) {
+    bars.sort_by({ a, b =>
+        if (a.close_ts_ns < b.close_ts_ns) { .Less }
+        else if (a.close_ts_ns > b.close_ts_ns) { .Greater }
+        else { .Equal }
+    })
+}
+
+pub fn parse_ohlcv_csv(
+    csv_text: str,
+    default_symbol: str,
+    timeframe: str,
+) -> Vec<BarSeries> fails { CoreError } {
+    let data = std.bytes.of_str(csv_text)
+    let bom = csv.bom_len(data.view_of())
+    let slice = data.view_of()[bom..data.len()]
+    if (slice.len() == 0) {
+        fail .InvalidData { msg: "empty CSV input" }
+    }
+
+    let tf_ns = timeframe_to_ns(timeframe) catch {
+        CoreError.InvalidData { .. } => NS_PER_DAY,
+        CoreError.BadJson { .. } => NS_PER_DAY,
+        CoreError.InvalidSpec { .. } => NS_PER_DAY,
+        CoreError.InvalidRisk { .. } => NS_PER_DAY,
+        CoreError.InvalidVenue { .. } => NS_PER_DAY,
+    }
+
+    let opts = csv.Options.rfc4180()
+    let cur = csv.Cursor.new(0, 1)
+    let rec = csv.OwnedRecord.new()
+
+    // Parse header row.
+    let hdr_opt = cur.next_record(slice, opts, mut rec) catch {
+        csv.Error.UnclosedQuote { .. } | csv.Error.BareQuote { .. } | csv.Error.TrailingAfterQuote { .. } | csv.Error.FieldTooLarge { .. } | csv.Error.TooManyFields { .. } => fail .InvalidData { msg: "malformed CSV header" }
+    }
+    if (hdr_opt.is_none() || rec.len() == 0) {
+        fail .InvalidData { msg: "missing CSV header row" }
+    }
+
+    let col_ts: Option<u64> = .None
+    let col_open: Option<u64> = .None
+    let col_high: Option<u64> = .None
+    let col_low: Option<u64> = .None
+    let col_close: Option<u64> = .None
+    let col_adj_close: Option<u64> = .None
+    let col_vol: Option<u64> = .None
+    let col_sym: Option<u64> = .None
+    let col_funding: Option<u64> = .None
+
+    for i in 0u64..rec.len() {
+        let name = ascii_lower(record_field_str(rec, i)?.trim())
+        if (name == "date" || name == "timestamp" || name == "time" || name == "ts_ns" || name == "close_ts_ns" || name == "datetime") {
+            col_ts = .Some(i)
+        } else if (name == "open") {
+            col_open = .Some(i)
+        } else if (name == "high") {
+            col_high = .Some(i)
+        } else if (name == "low") {
+            col_low = .Some(i)
+        } else if (name == "close") {
+            col_close = .Some(i)
+        } else if (name == "adj close" || name == "adj_close" || name == "adjclose") {
+            col_adj_close = .Some(i)
+        } else if (name == "volume" || name == "vol") {
+            col_vol = .Some(i)
+        } else if (name == "symbol" || name == "ticker") {
+            col_sym = .Some(i)
+        } else if (name == "funding_rate_bps" || name == "funding") {
+            col_funding = .Some(i)
+        }
+    }
+
+    let .Some(i_ts) = col_ts else { fail .InvalidData { msg: "CSV missing date/timestamp column" } }
+    let .Some(i_close) = (if (col_close.is_some()) { col_close } else { col_adj_close }) else {
+        fail .InvalidData { msg: "CSV missing close column" }
+    }
+
+    let sym_names: Vec<str> = []
+    let sym_bars: Vec<Vec<Bar>> = []
+
+    loop () {
+        let row_opt = cur.next_record(slice, opts, mut rec) catch {
+            csv.Error.UnclosedQuote { .. } | csv.Error.BareQuote { .. } | csv.Error.TrailingAfterQuote { .. } | csv.Error.FieldTooLarge { .. } | csv.Error.TooManyFields { .. } => fail .InvalidData { msg: "malformed CSV data row" }
+        }
+        if (row_opt.is_none()) { break }
+        if (rec.len() == 0) { continue }
+        if (rec.len() == 1 && record_field_str(rec, 0)?.trim().is_empty()) { continue }
+        if (i_ts >= rec.len() || i_close >= rec.len()) {
+            fail .InvalidData { msg: "CSV row missing required columns" }
+        }
+
+        let ts_raw = record_field_str(rec, i_ts)?
+        let ts_ns = parse_timestamp_to_ns(ts_raw)?
+        let close = parse_csv_f64(record_field_str(rec, i_close)?, "close")?
+        if (close <= 0.0) { fail .InvalidData { msg: "CSV close must be > 0" } }
+
+        let open = if (col_open is .Some(io)) {
+            if (io < rec.len()) { parse_csv_f64(record_field_str(rec, io)?, "open")? } else { close }
+        } else { close }
+        let high = if (col_high is .Some(ih)) {
+            if (ih < rec.len()) { parse_csv_f64(record_field_str(rec, ih)?, "high")? } else { max_f64(open, close) }
+        } else { max_f64(open, close) }
+        let low = if (col_low is .Some(il)) {
+            if (il < rec.len()) { parse_csv_f64(record_field_str(rec, il)?, "low")? } else { min_f64(open, close) }
+        } else { min_f64(open, close) }
+        let vol = if (col_vol is .Some(iv)) {
+            if (iv < rec.len()) { parse_csv_f64(record_field_str(rec, iv)?, "volume")? } else { 0.0 }
+        } else { 0.0 }
+        let funding = if (col_funding is .Some(ifb)) {
+            if (ifb < rec.len()) { parse_csv_f64(record_field_str(rec, ifb)?, "funding_rate_bps")? } else { 0.0 }
+        } else { 0.0 }
+
+        if (open <= 0.0 || low <= 0.0 || vol < 0.0) {
+            fail .InvalidData { msg: "CSV row has non-positive price or negative volume" }
+        }
+        let hi_oc = max_f64(open, close)
+        let lo_oc = min_f64(open, close)
+        if (high < hi_oc) { high = hi_oc }
+        if (low > lo_oc) { low = lo_oc }
+
+        let sym = if (col_sym is .Some(isym)) {
+            if (isym < rec.len()) {
+                let s = record_field_str(rec, isym)?.trim()
+                if (s.is_empty()) { default_symbol.clone() } else { s }
+            } else { default_symbol.clone() }
+        } else { default_symbol.clone() }
+        if (sym.is_empty()) { sym = "ASSET" }
+
+        let found_idx: Option<u64> = .None
+        for k in 0u64..sym_names.len() {
+            if (sym_names[k] == sym) {
+                found_idx = .Some(k)
+                break
+            }
+        }
+        let bar = Bar {
+            open_ts_ns: ts_ns - tf_ns,
+            close_ts_ns: ts_ns,
+            open: open,
+            high: high,
+            low: low,
+            close: close,
+            volume: vol,
+            funding_rate_bps: funding,
+        }
+        if (found_idx is .Some(k)) {
+            sym_bars[k].push(bar)
+        } else {
+            sym_names.push(sym)
+            let bv: Vec<Bar> = [bar]
+            sym_bars.push(bv)
+        }
+    }
+
+    if (sym_names.is_empty()) {
+        fail .InvalidData { msg: "CSV contained zero data rows" }
+    }
+
+    let out: Vec<BarSeries> = Vec.with_capacity(sym_names.len())
+    for k in 0u64..sym_names.len() {
+        let bv = sym_bars[k]
+        sort_bars_by_close_ts(mut bv)
+        // Deduplicate exact duplicate close_ts_ns keeping last row.
+        let dedup: Vec<Bar> = Vec.with_capacity(bv.len())
+        for b in bv {
+            let dl = dedup.len()
+            if (dl > 0 && dedup[dl - 1].close_ts_ns == b.close_ts_ns) {
+                dedup[dl - 1] = b
+            } else {
+                dedup.push(b)
+            }
+        }
+        let sname = sym_names[k].clone()
+        let ac = if (sname.contains("PERP")) { "crypto_perp" }
+            else if (sname.contains("-USD")) { "crypto_spot" }
+            else { "etf" }
+        out.push(BarSeries {
+            symbol: sname,
+            asset_class: ac,
+            timeframe: timeframe.clone(),
+            bars: dedup,
+        })
+    }
+    out
+}

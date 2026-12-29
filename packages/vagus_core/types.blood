@@ -302,6 +302,22 @@ pub struct Attribution {
 }
 
 @derive(std.Json)
+pub struct ExternalSeries {
+    pub name: str,
+    pub timestamps: Vec<i64>,
+    pub values: Vec<f64>,
+}
+
+@derive(std.Json, Copy)
+pub struct DrawdownEpisode {
+    pub peak_ts_ns: i64,
+    pub trough_ts_ns: i64,
+    pub recovery_ts_ns: i64,
+    pub depth_frac: f64,
+    pub duration_bars: u64,
+}
+
+@derive(std.Json)
 pub struct BacktestResult {
     pub schema_version: str,
     pub strategy_id: str,
@@ -322,6 +338,11 @@ pub struct BacktestResult {
     pub benchmark_ew_curve: Vec<f64> = [],
     pub benchmark_primary_symbol: str = "",
     pub benchmark_primary_curve: Vec<f64> = [],
+    pub benchmark_exp_matched_return_frac: f64 = 0.0,
+    pub benchmark_vol_matched_return_frac: f64 = 0.0,
+    pub after_tax_return_frac: f64 = 0.0,
+    pub est_short_term_tax_paid: f64 = 0.0,
+    pub top_drawdowns: Vec<DrawdownEpisode> = [],
     pub risk_gauges: Option<RiskGauges>,
 }
 

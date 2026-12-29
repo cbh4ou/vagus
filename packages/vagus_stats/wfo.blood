@@ -1,0 +1,410 @@
+namespace vagus_stats
+
+// Sharded pure parallel MCPT helpers, Parameter-Grid Sweep, and Walk-Forward Optimization.
+// Strictly caps: [] — outer shells (vagus_cli) parallelize shards via std.tasks.run_workers
+// with bitwise 0.0 difference between 1 core and N cores.
+
+@derive(std.Json)
+pub struct ParamOverride {
+    pub key: str,
+    pub value: f64,
+}
+
+@derive(std.Json)
+pub struct GridRow {
+    pub overrides: Vec<ParamOverride>,
+    pub score: f64,
+}
+
+@derive(std.Json)
+pub struct GridResult {
+    pub schema_version: str,
+    pub strategy_id: str,
+    pub param_key: str,
+    pub metric: str,
+    pub best_value: f64,
+    pub best_score: f64,
+    pub rows: Vec<GridRow>,
+}
+
+@derive(std.Json, Copy)
+pub struct WfoFold {
+    pub fold_index: u64,
+    pub train_start: u64,
+    pub train_end: u64,
+    pub test_start: u64,
+    pub test_end: u64,
+    pub chosen_param: f64,
+    pub train_score: f64,
+    pub oos_score: f64,
+}
+
+@derive(std.Json)
+pub struct WfoResult {
+    pub schema_version: str,
+    pub strategy_id: str,
+    pub param_key: str,
+    pub metric: str,
+    pub fold_count: u64,
+    pub mean_oos_score: f64,
+    pub positive_fold_frac: f64,
+    pub stitched_oos_equity: Vec<f64>,
+    pub stitched_oos_return_frac: f64,
+    pub stitched_oos_sharpe: f64,
+    pub stitched_oos_max_dd_frac: f64,
+    pub folds: Vec<WfoFold>,
+}
+
+// Pure deterministic MCPT shard: executes permutations [start_idx .. start_idx + count).
+// Guarantees bitwise identical null_scores whether executed sequentially or across N workers.
+pub fn run_is_mcpt_shard_mv(
+    spec: vagus_core.StrategySpec,
+    root: vagus_engine.StrategyNode,
+    m: vagus_engine.MarketView,
+    start_idx: u64,
+    count: u64,
+    base_seed: u64,
+    block_size: u64,
+    metric: str,
+) -> Vec<f64> {
+    let bs = if (block_size < 1) { 1 } else { block_size }
+    let dst_m = vagus_engine.market_view_clone_shape(m)
+    let scores: Vec<f64> = Vec.with_capacity(count)
+    for k in 0u64..count {
+        let trial_seed = mix_trial_seed(base_seed, start_idx + k)
+        vagus_engine.permute_market_view_into(m, mut dst_m, trial_seed, bs)
+        let sc = vagus_engine.run_backtest_score_only(spec, root, dst_m, metric)
+        scores.push(sc)
+    }
+    scores
+}
+
+pub fn finalize_is_mcpt(
+    strategy_id: str,
+    obs_score: f64,
+    obs_rets: [f64],
+    annualization_bars: f64,
+    obs_sharpe: f64,
+    move null_scores: Vec<f64>,
+    permutations: u64,
+    seed: u64,
+    block_size: u64,
+    metric: str,
+    alpha: f64,
+    move wf_summary: Option<vagus_core.WalkForwardSummary>,
+) -> vagus_core.McptResult {
+    let n_perms = if (permutations < 1) { 1 } else { permutations }
+    let bs = if (block_size < 1) { 1 } else { block_size }
+    let a = if (alpha > 0.0 && alpha < 1.0) { alpha } else { 0.05 }
+
+    let exceed: u64 = 0
+    for sc in null_scores {
+        if (sc >= obs_score) { exceed += 1 }
+    }
+    let obs_sr_per_bar = if (annualization_bars > 0.0) {
+        obs_sharpe / std.f64.sqrt(annualization_bars)
+    } else {
+        0.0
+    }
+    let sk = vagus_signals.skewness(obs_rets)
+    let ek = vagus_signals.excess_kurtosis(obs_rets)
+    let dsr = vagus_signals.deflated_sharpe(obs_sr_per_bar, n_perms + 1, obs_rets.len(), sk, ek)
+    let (ci_lo, ci_hi) = compute_bootstrap_ci(obs_rets, annualization_bars, 200, seed ^ 0x5bd1e995, metric)
+
+    let sorted = sort_f64_asc(null_scores.view_of())
+    let p_val = (exceed + 1).to_f64() / (n_perms + 1).to_f64()
+    let hist = build_histogram(null_scores.view_of(), 12)
+
+    vagus_core.McptResult {
+        schema_version: vagus_core.SCHEMA_VERSION,
+        strategy_id: strategy_id.clone(),
+        method: if (bs > 1) { "block_bootstrap" } else { "bar_return_perm" },
+        metric: metric.clone(),
+        seed: seed,
+        permutations: n_perms,
+        block_size: bs,
+        observed_score: obs_score,
+        null_mean: vagus_signals.mean(null_scores.view_of()),
+        null_std: vagus_signals.stddev(null_scores.view_of(), true),
+        null_p50: percentile_sorted(sorted.view_of(), 0.50),
+        null_p95: percentile_sorted(sorted.view_of(), 0.95),
+        null_p99: percentile_sorted(sorted.view_of(), 0.99),
+        exceed_count: exceed,
+        p_value: p_val,
+        deflated_sharpe: dsr,
+        ci_lower_95: ci_lo,
+        ci_upper_95: ci_hi,
+        passed: p_val < a,
+        alpha: a,
+        null_scores_sample: null_scores,
+        histogram: hist,
+        wf_summary: wf_summary,
+    }
+}
+
+pub fn run_is_mcpt_mv(
+    spec: vagus_core.StrategySpec,
+    root: vagus_engine.StrategyNode,
+    m: vagus_engine.MarketView,
+    permutations: u64,
+    seed: u64,
+    block_size: u64,
+    metric: str,
+    alpha: f64,
+) -> vagus_core.McptResult {
+    let n_perms = if (permutations < 1) { 1 } else { permutations }
+    let obs_res = vagus_engine.run_backtest_ast_mv(spec, root, m)
+    let obs_score = extract_metric(obs_res, metric)
+    let obs_rets = bar_returns_from_result(obs_res)
+    let null_scores = run_is_mcpt_shard_mv(spec, root, m, 0, n_perms, seed, block_size, metric)
+    finalize_is_mcpt(
+        spec.id, obs_score, obs_rets.view_of(), spec.annualization_bars,
+        obs_res.metrics.sharpe, move null_scores, n_perms, seed, block_size,
+        metric, alpha, .None,
+    )
+}
+
+// Apply parameter overrides across all sleeves (top-level or matching key in SleeveSpec.params).
+pub fn apply_param_overrides(
+    spec: vagus_core.StrategySpec,
+    overrides: [ParamOverride],
+) -> vagus_core.StrategySpec {
+    let out = spec.clone()
+    for ov in overrides {
+        if (ov.key == "rebalance_every_bars") {
+            let rv = std.f64.round(ov.value).to_u64()
+            out.rebalance_every_bars = if (rv < 1) { 1 } else { rv }
+            continue
+        }
+        if (ov.key == "slippage_bps") {
+            out.slippage_bps = vagus_core.max_f64(ov.value, 0.0)
+            continue
+        }
+        if (ov.key == "max_gross_leverage") {
+            out.risk.max_gross_leverage = vagus_core.max_f64(ov.value, 0.1)
+            continue
+        }
+        if (ov.key == "target_annual_vol_frac") {
+            out.risk.target_annual_vol_frac = vagus_core.max_f64(ov.value, 0.0)
+            continue
+        }
+        for sl_i in 0u64..out.sleeves.len() {
+            let updated = false
+            for pi in 0u64..out.sleeves[sl_i].params.len() {
+                if (out.sleeves[sl_i].params[pi].key == ov.key) {
+                    out.sleeves[sl_i].params[pi].value = ov.value
+                    updated = true
+                }
+            }
+            if (!updated) {
+                out.sleeves[sl_i].params.push(vagus_core.ParamKV { key: ov.key.clone(), value: ov.value })
+            }
+        }
+    }
+    out
+}
+
+pub fn run_param_grid_row(
+    spec: vagus_core.StrategySpec,
+    m: vagus_engine.MarketView,
+    overrides: [ParamOverride],
+    metric: str,
+) -> GridRow {
+    let mod_spec = apply_param_overrides(spec, overrides)
+    let root = vagus_engine.compile_strategy_spec(mod_spec)
+    let score = vagus_engine.run_backtest_score_only(mod_spec, root, m, metric)
+    let copy: Vec<ParamOverride> = Vec.with_capacity(overrides.len())
+    for ov in overrides { copy.push(ov.clone()) }
+    GridRow { overrides: copy, score: score }
+}
+
+pub fn run_param_grid(
+    spec: vagus_core.StrategySpec,
+    m: vagus_engine.MarketView,
+    param_key: str,
+    values: [f64],
+    metric: str,
+) -> GridResult {
+    let rows: Vec<GridRow> = Vec.with_capacity(values.len())
+    let best_val = 0.0
+    let best_sc = -1e300
+    for v in values {
+        let ovs: Vec<ParamOverride> = [ParamOverride { key: param_key.clone(), value: v }]
+        let row = run_param_grid_row(spec, m, ovs.view_of(), metric)
+        if (row.score > best_sc) {
+            best_sc = row.score
+            best_val = v
+        }
+        rows.push(row)
+    }
+    if (values.is_empty()) { best_sc = 0.0 }
+    GridResult {
+        schema_version: vagus_core.SCHEMA_VERSION,
+        strategy_id: spec.id.clone(),
+        param_key: param_key.clone(),
+        metric: metric.clone(),
+        best_value: best_val,
+        best_score: best_sc,
+        rows: rows,
+    }
+}
+
+fn slice_market_view(src: vagus_engine.MarketView, start_idx: u64, end_idx: u64) -> vagus_engine.MarketView {
+    let hi = if (end_idx < src.n_bars) { end_idx } else { src.n_bars }
+    let lo = if (start_idx < hi) { start_idx } else { hi }
+    let len = hi - lo
+    let n_syms = src.n_syms
+    let total = n_syms * len
+    let syms: Vec<str> = Vec.with_capacity(n_syms)
+    for s in src.symbols { syms.push(s.clone()) }
+    let ts: Vec<i64> = Vec.with_capacity(len)
+    for t in lo..hi { ts.push(src.timestamps[t]) }
+    let opens: Vec<f64> = Vec.with_capacity(total)
+    let highs: Vec<f64> = Vec.with_capacity(total)
+    let lows: Vec<f64> = Vec.with_capacity(total)
+    let closes: Vec<f64> = Vec.with_capacity(total)
+    let volumes: Vec<f64> = Vec.with_capacity(total)
+    let fundings: Vec<f64> = Vec.with_capacity(total)
+    for s in 0u64..n_syms {
+        let base = s * src.n_bars
+        for t in lo..hi {
+            let idx = base + t
+            opens.push(src.opens[idx])
+            highs.push(src.highs[idx])
+            lows.push(src.lows[idx])
+            closes.push(src.closes[idx])
+            volumes.push(src.volumes[idx])
+            fundings.push(src.fundings[idx])
+        }
+    }
+    let enames: Vec<str> = Vec.with_capacity(src.n_ext)
+    for en in src.ext_names { enames.push(en.clone()) }
+    let evals: Vec<f64> = Vec.with_capacity(src.n_ext * len)
+    for e in 0u64..src.n_ext {
+        let base = e * src.n_bars
+        for t in lo..hi {
+            evals.push(src.ext_values[base + t])
+        }
+    }
+    vagus_engine.MarketView {
+        symbols: syms,
+        timestamps: ts,
+        opens: opens,
+        highs: highs,
+        lows: lows,
+        closes: closes,
+        volumes: volumes,
+        fundings: fundings,
+        n_syms: n_syms,
+        n_bars: len,
+        ext_names: enames,
+        ext_values: evals,
+        n_ext: src.n_ext,
+    }
+}
+
+// Strict Walk-Forward Optimization: selects best param value strictly on train [cursor..cursor+train],
+// evaluates strictly out-of-sample on test [cursor+train..cursor+train+test], stitches OOS equity.
+pub fn run_wfo(
+    spec: vagus_core.StrategySpec,
+    m: vagus_engine.MarketView,
+    param_key: str,
+    values: [f64],
+    train_bars: u64,
+    test_bars: u64,
+    step_bars: u64,
+    metric: str,
+) -> WfoResult {
+    let init_eq = vagus_core.max_f64(spec.initial_equity, 1.0)
+    if (values.is_empty() || train_bars < 5 || test_bars < 2 || m.n_bars < train_bars + test_bars) {
+        return WfoResult {
+            schema_version: vagus_core.SCHEMA_VERSION,
+            strategy_id: spec.id.clone(),
+            param_key: param_key.clone(),
+            metric: metric.clone(),
+            fold_count: 0,
+            mean_oos_score: 0.0,
+            positive_fold_frac: 0.0,
+            stitched_oos_equity: [],
+            stitched_oos_return_frac: 0.0,
+            stitched_oos_sharpe: 0.0,
+            stitched_oos_max_dd_frac: 0.0,
+            folds: [],
+        }
+    }
+    let step = if (step_bars < 1) { test_bars } else { step_bars }
+    let folds: Vec<WfoFold> = []
+    let stitched_eq: Vec<f64> = []
+    let stitched_rets: Vec<f64> = []
+    let eq_cursor = init_eq
+    let sum_oos = 0.0
+    let pos_count: u64 = 0
+    let cursor: u64 = 0
+    let fold_idx: u64 = 0
+
+    while (cursor + train_bars + test_bars <= m.n_bars) {
+        let tr_start = cursor
+        let tr_end = cursor + train_bars
+        let te_start = tr_end
+        let te_end = te_start + test_bars
+
+        let tr_m = slice_market_view(m, tr_start, tr_end)
+        let best_v = values[0]
+        let best_tr = -1e300
+        for v in values {
+            let ovs: Vec<ParamOverride> = [ParamOverride { key: param_key.clone(), value: v }]
+            let mod_spec = apply_param_overrides(spec, ovs.view_of())
+            let root = vagus_engine.compile_strategy_spec(mod_spec)
+            let sc = vagus_engine.run_backtest_score_only(mod_spec, root, tr_m, metric)
+            if (sc > best_tr) {
+                best_tr = sc
+                best_v = v
+            }
+        }
+
+        let te_m = slice_market_view(m, te_start, te_end)
+        let chosen_ov: Vec<ParamOverride> = [ParamOverride { key: param_key.clone(), value: best_v }]
+        let chosen_spec = apply_param_overrides(spec, chosen_ov.view_of())
+        let chosen_root = vagus_engine.compile_strategy_spec(chosen_spec)
+        let oos_res = vagus_engine.run_backtest_ast_mv(chosen_spec, chosen_root, te_m)
+        let oos_sc = extract_metric(oos_res, metric)
+        if (oos_sc > 0.0) { pos_count += 1 }
+        sum_oos += oos_sc
+
+        for pt in oos_res.equity_curve {
+            let r = pt.bar_return_frac
+            eq_cursor = eq_cursor * (1.0 + r)
+            stitched_eq.push(eq_cursor)
+            stitched_rets.push(r)
+        }
+        folds.push(WfoFold {
+            fold_index: fold_idx,
+            train_start: tr_start,
+            train_end: tr_end,
+            test_start: te_start,
+            test_end: te_end,
+            chosen_param: best_v,
+            train_score: best_tr,
+            oos_score: oos_sc,
+        })
+        fold_idx += 1
+        cursor += step
+    }
+
+    let nf = folds.len()
+    let (mdd, _uw) = vagus_signals.max_drawdown(stitched_eq.view_of())
+    WfoResult {
+        schema_version: vagus_core.SCHEMA_VERSION,
+        strategy_id: spec.id.clone(),
+        param_key: param_key.clone(),
+        metric: metric.clone(),
+        fold_count: nf,
+        mean_oos_score: if (nf > 0) { sum_oos / nf.to_f64() } else { 0.0 },
+        positive_fold_frac: if (nf > 0) { pos_count.to_f64() / nf.to_f64() } else { 0.0 },
+        stitched_oos_equity: stitched_eq,
+        stitched_oos_return_frac: if (init_eq > 0.0) { (eq_cursor / init_eq) - 1.0 } else { 0.0 },
+        stitched_oos_sharpe: vagus_signals.sharpe(stitched_rets.view_of(), spec.annualization_bars, 0.0),
+        stitched_oos_max_dd_frac: mdd,
+        folds: folds,
+    }
+}

@@ -7,4 +7,5 @@ Package {
         Dep { name: "vagus_signals", source: .Path { path: "../vagus_signals" }, caps: [] }
         Dep { name: "vagus_risk", source: .Path { path: "../vagus_risk" }, caps: [] }
     ]
+    test_deps: [Dep { name: "verify", source: .Blood }]
 }
