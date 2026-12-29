@@ -233,6 +233,92 @@ pub fn permute_series_synchronized(
     out
 }
 
+// Synchronized multi-asset Politis-Romano (1994) stationary bootstrap.
+// Preserves both contemporaneous cross-asset correlations and volatility
+// clustering / serial dependence via geometric block lengths (mean = mean_block_len).
+pub fn stationary_bootstrap_series(
+    series_list: [vagus_core.BarSeries],
+    seed: u64,
+    mean_block_len: f64,
+) -> Vec<vagus_core.BarSeries> {
+    let n_syms = series_list.len()
+    if (n_syms == 0) { return [] }
+    let min_len = series_list[0].bars.len()
+    for i in 1u64..n_syms {
+        if (series_list[i].bars.len() < min_len) {
+            min_len = series_list[i].bars.len()
+        }
+    }
+    if (min_len <= 2) {
+        let copy: Vec<vagus_core.BarSeries> = []
+        for s in series_list {
+            copy.push(s.clone())
+        }
+        return copy
+    }
+
+    let n_steps = min_len - 1
+    let p = vagus_core.clamp_f64(1.0 / vagus_core.max_f64(mean_block_len, 1.0), 1e-6, 1.0)
+    let rng = vagus_core.rng_seeded(seed)
+    let idx_seq: Vec<u64> = Vec.with_capacity(n_steps)
+    let cur = rng.below(n_steps)
+    for _step in 0u64..n_steps {
+        idx_seq.push(cur)
+        if (rng.next_f64() < p) {
+            cur = rng.below(n_steps)
+        } else {
+            cur = (cur + 1) % n_steps
+        }
+    }
+
+    let out: Vec<vagus_core.BarSeries> = Vec.with_capacity(n_syms)
+    for si in 0u64..n_syms {
+        let src = series_list[si]
+        let bars: Vec<vagus_core.Bar> = Vec.with_capacity(min_len)
+        bars.push(src.bars[0])
+        let prev_close = src.bars[0].close
+
+        for step in 0u64..n_steps {
+            let src_idx = idx_seq[step] + 1
+            let orig_prev = src.bars[src_idx - 1]
+            let orig = src.bars[src_idx]
+            let ts_bar = src.bars[step + 1]
+
+            let r_oc = if (orig_prev.close > 0.0) { orig.open / orig_prev.close } else { 1.0 }
+            let r_cc = if (orig_prev.close > 0.0) { orig.close / orig_prev.close } else { 1.0 }
+            let r_hi = if (orig.close > 0.0) { orig.high / orig.close } else { 1.0 }
+            let r_lo = if (orig.close > 0.0) { orig.low / orig.close } else { 1.0 }
+
+            let new_open = vagus_core.max_f64(prev_close * r_oc, 1e-6)
+            let new_close = vagus_core.max_f64(prev_close * r_cc, 1e-6)
+            let hi_cand = new_close * r_hi
+            let lo_cand = new_close * r_lo
+            let new_high = vagus_core.max_f64(hi_cand, vagus_core.max_f64(new_open, new_close))
+            let new_low = vagus_core.max_f64(vagus_core.min_f64(lo_cand, vagus_core.min_f64(new_open, new_close)), 1e-6)
+
+            bars.push(vagus_core.Bar {
+                open_ts_ns: ts_bar.open_ts_ns,
+                close_ts_ns: ts_bar.close_ts_ns,
+                open: new_open,
+                high: new_high,
+                low: new_low,
+                close: new_close,
+                volume: orig.volume,
+                funding_rate_bps: orig.funding_rate_bps,
+            })
+            prev_close = new_close
+        }
+
+        out.push(vagus_core.BarSeries {
+            symbol: src.symbol.clone(),
+            asset_class: src.asset_class.clone(),
+            timeframe: src.timeframe.clone(),
+            bars: bars,
+        })
+    }
+    out
+}
+
 fn slice_series_range(series_list: [vagus_core.BarSeries], start_idx: u64, end_idx: u64) -> Vec<vagus_core.BarSeries> {
     let out: Vec<vagus_core.BarSeries> = Vec.with_capacity(series_list.len())
     for s in series_list {
@@ -268,6 +354,38 @@ pub fn compute_bootstrap_ci(
         for i in 0u64..n {
             let idx = rng.below(n)
             sample[i] = bar_returns[idx]
+        }
+        draws.push(score_from_returns(sample.view_of(), annualization_bars, metric))
+    }
+    let sorted = sort_f64_asc(draws.view_of())
+    (percentile_sorted(sorted.view_of(), 0.025), percentile_sorted(sorted.view_of(), 0.975))
+}
+
+// Politis-Romano stationary block bootstrap confidence interval (95%: p025, p975)
+// preserving serial autocorrelation and volatility clustering in bar returns.
+pub fn compute_block_bootstrap_ci(
+    bar_returns: [f64],
+    annualization_bars: f64,
+    n_boot: u64,
+    mean_block_len: f64,
+    seed: u64,
+    metric: str,
+) -> (f64, f64) {
+    let n = bar_returns.len()
+    if (n < 3 || n_boot == 0) { return (0.0, 0.0) }
+    let p = vagus_core.clamp_f64(1.0 / vagus_core.max_f64(mean_block_len, 1.0), 1e-6, 1.0)
+    let rng = vagus_core.rng_seeded(seed)
+    let draws: Vec<f64> = Vec.with_capacity(n_boot)
+    let sample: Vec<f64> = Vec.filled(n, 0.0)
+    for _b in 0u64..n_boot {
+        let cur = rng.below(n)
+        for i in 0u64..n {
+            sample[i] = bar_returns[cur]
+            if (rng.next_f64() < p) {
+                cur = rng.below(n)
+            } else {
+                cur = (cur + 1) % n
+            }
         }
         draws.push(score_from_returns(sample.view_of(), annualization_bars, metric))
     }

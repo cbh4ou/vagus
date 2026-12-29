@@ -94,7 +94,10 @@ pub fn compute_risk_gauges(
     }
     let gross_lev = if (eq > 0.0) { gross_notional / eq } else { 0.0 }
     let net_exp = if (eq > 0.0) { net_notional / eq } else { 0.0 }
-    let status = classify_health(mr, liq_buf, dd, gross_lev, account.halted, risk)
+    let session_pnl = vagus_core.finite_or(account.realized_pnl, 0.0) + vagus_core.finite_or(account.unrealized_pnl, 0.0)
+    let daily_loss_frac = if (eq > 0.0 && session_pnl < 0.0) { (-session_pnl) / eq } else { 0.0 }
+    let daily_halted = risk.daily_loss_limit_frac > 0.0 && daily_loss_frac >= risk.daily_loss_limit_frac - 1e-9
+    let status = classify_health(mr, liq_buf, dd, gross_lev, account.halted || daily_halted, risk)
 
     vagus_core.RiskGauges {
         margin_ratio: mr,
@@ -174,5 +177,55 @@ pub fn compute_projected_gauges(
         used_margin: used_margin,
         free_collateral: free_col,
         health_status: status,
+    }
+}
+
+// Opt-in general risk preset for unlevered long-only spot/ETF portfolios.
+pub fn risk_preset_spot_long_only() -> vagus_core.RiskConfig {
+    vagus_core.RiskConfig {
+        max_gross_leverage: 1.0,
+        max_net_leverage: 1.0,
+        max_symbol_weight_frac: 0.35,
+        max_sleeve_weight_frac: 0.65,
+        target_annual_vol_frac: 0.0,
+        vol_lookback_bars: 20,
+        max_drawdown_halt_frac: 0.25,
+        drawdown_throttle_start_frac: 0.10,
+        drawdown_throttle_min_scale: 0.25,
+        max_turnover_frac_per_bar: 1.0,
+        min_trade_notional: 10.0,
+        margin_ratio_floor: 0.0,
+        min_liq_buffer_pct: 0.0,
+        max_drawdown_halt_pct: 0.0,
+        kill_switch: false,
+        drift_deadband_pct: 0.0,
+        min_notional_usd: 0.0,
+        max_order_notional_usd: 0.0,
+        daily_loss_limit_frac: 0.0,
+    }
+}
+
+// Opt-in risk preset for margined perpetual-futures portfolios.
+pub fn risk_preset_perp_margin() -> vagus_core.RiskConfig {
+    vagus_core.RiskConfig {
+        max_gross_leverage: 2.0,
+        max_net_leverage: 1.0,
+        max_symbol_weight_frac: 0.50,
+        max_sleeve_weight_frac: 0.65,
+        target_annual_vol_frac: 0.0,
+        vol_lookback_bars: 20,
+        max_drawdown_halt_frac: 0.25,
+        drawdown_throttle_start_frac: 0.10,
+        drawdown_throttle_min_scale: 0.25,
+        max_turnover_frac_per_bar: 1.0,
+        min_trade_notional: 10.0,
+        margin_ratio_floor: 0.50,
+        min_liq_buffer_pct: 0.25,
+        max_drawdown_halt_pct: 0.0,
+        kill_switch: false,
+        drift_deadband_pct: 0.0,
+        min_notional_usd: 0.0,
+        max_order_notional_usd: 0.0,
+        daily_loss_limit_frac: 0.0,
     }
 }

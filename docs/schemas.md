@@ -220,6 +220,14 @@ Per-symbol execution, sizing, fee, and leverage constraints.
 | `taker_fee_bps` | `f64` | yes | Taker fee rate in bps (`>= 0`) |
 | `max_leverage` | `f64` | yes | Symbol-level max abs notional / equity (`> 0`) |
 | `funding_interval_hours` | `u64` | yes | `0` for spot/TradFi, e.g. `8` or `1` for perpetuals |
+| `maint_margin_rate` | `f64` | no | Maintenance margin rate (default `0.05`) |
+| `lot_step` | `f64` | no | Optional lot step alias overriding `lot_size` when `> 0` |
+| `min_notional_usd` | `f64` | no | Optional min notional override when `> min_notional` |
+| `default_order_type` | `str` | no | Default order type for normal rebalance intents (default `"market"`) |
+| `default_time_in_force` | `str` | no | Default TIF for normal rebalance intents (default `"GTC"`) |
+| `default_post_only` | `bool` | no | Default maker-only flag for normal rebalance intents (default `false`) |
+| `default_max_slippage_bps` | `f64` | no | Default max slippage guard in bps (default `0.0`) |
+| `default_exec_algo` | `str` | no | Optional default slicing hint (`"TWAP"`, `"VWAP"`, `"ICEBERG"`, default `""`) |
 
 ---
 
@@ -240,6 +248,14 @@ Portfolio-level risk governor parameters.
 | `drawdown_throttle_min_scale` | `f64` | yes | Floor multiplier applied before halt in `[0, 1]` |
 | `max_turnover_frac_per_bar` | `f64` | yes | Max one-way turnover (`sum(|delta_w|)`) per rebalance bar |
 | `min_trade_notional` | `f64` | yes | Suppress trades smaller than this quote value |
+| `margin_ratio_floor` | `f64` | no | Optional perp margin-ratio floor (`0.0` disables; e.g. `0.50`) |
+| `min_liq_buffer_pct` | `f64` | no | Optional perp liquidation-buffer floor (`0.0` disables) |
+| `max_drawdown_halt_pct` | `f64` | no | Optional drawdown halt alias (`0.0` disables) |
+| `kill_switch` | `bool` | no | Forces Phase 1 `reduce_only` market `IOC` flatten intents only |
+| `drift_deadband_pct` | `f64` | no | Suppress rebalances smaller than this weight drift |
+| `min_notional_usd` | `f64` | no | Optional min notional floor override (`0.0` disables) |
+| `max_order_notional_usd` | `f64` | no | Optional Phase 3 per-order notional cap (`0.0` disables; never clips Phase 1 flattens) |
+| `daily_loss_limit_frac` | `f64` | no | Optional session loss halt fraction (`0.0` disables; triggers `reduce_only` flatten) |
 
 ---
 
@@ -277,7 +293,17 @@ Output of `vagus_risk`: validated, rounded, venue-legal order intents ready for 
 | `target_weight_frac` | `f64` | yes | Post-governor signed target weight |
 | `current_weight_frac` | `f64` | yes | Pre-trade signed weight |
 | `reduce_only` | `bool` | yes | `true` when strictly reducing existing exposure |
-| `reason` | `str` | yes | e.g. `"rebalance"`, `"drawdown_halt"`, `"sleeve_signal"` |
+| `reason` | `str` | yes | e.g. `"rebalance"`, `"drawdown_halt"`, `"daily_loss_limit_halt"`, `"kill_switch_flatten"` |
+| `phase` | `u64` | no | Execution stage (`1` = `reduce_only` trims/closes strictly before `3` = opens/resizes; default `3`) |
+| `client_order_id` | `str` | no | Deterministic idempotency key (`vg_<hex16>`, default `""`) |
+| `time_in_force` | `str` | no | `"GTC"`, `"IOC"`, `"FOK"`, `"DAY"`, `"GTD"` (default `"GTC"`; `"IOC"` on emergency halts) |
+| `post_only` | `bool` | no | Maker-only flag (default `false`; forced `false` on emergency halts) |
+| `stop_price` | `f64` | no | Trigger price for stop/stop-limit intents (default `0.0`) |
+| `contingency` | `str` | no | Optional order relation (`"OCO"`, `"OTO"`, or `""`) |
+| `contingency_group` | `str` | no | Optional group ID linking contingent orders (default `""`) |
+| `max_slippage_bps` | `f64` | no | Optional slippage guard in bps (default `0.0`) |
+| `exec_algo` | `str` | no | Optional slicing hint (`"TWAP"`, `"VWAP"`, `"ICEBERG"`, or `""`) |
+| `position_side` | `str` | no | `"BOTH"` (one-way netting), `"LONG"`, or `"SHORT"` (default `"BOTH"`) |
 
 ---
 
@@ -386,3 +412,31 @@ Statistical anti-overfitting verification result from `vagus_stats`.
 | `passed` | `bool` | yes | `p_value < alpha` (default `alpha = 0.05`) |
 | `alpha` | `f64` | yes | Significance threshold used |
 | `null_scores_sample` | `Vec<f64>` | yes | Optional sample/full null distribution for histogram rendering |
+
+---
+
+## 8. Composable Validation Primitive: `vagus_permute_bars_json`
+
+Generates synchronized multi-asset resampled bar paths directly from `vagus_stats` so researchers can compose custom null-hypothesis tests, Monte Carlo pipelines, or block-bootstrap checks outside Vagus's one-call MCPT wrappers.
+
+Request JSON:
+```json
+{
+  "dataset": [ /* BarSeries[] */ ],
+  "method": "stationary_bootstrap",
+  "seed": 20260101,
+  "block_size": 5,
+  "mean_block_len": 10.0
+}
+```
+- `method`: `"bar_perm"` (default, i.i.d. synchronized bar return permutation), `"block_perm"` (fixed block permutation of length `block_size`), or `"stationary_bootstrap"` (Politis–Romano geometric block bootstrap with mean length `mean_block_len`).
+
+Response JSON:
+```json
+{
+  "ok": true,
+  "method": "stationary_bootstrap",
+  "seed": 20260101,
+  "series": [ /* BarSeries[] */ ]
+}
+```

@@ -242,6 +242,11 @@ pub fn parse_venue_cursor(c: std.json.Cursor) -> vagus_core.VenueRules fails { v
         }
         let lot_step = c.f64_or("lot_step", 0.0)?
         let min_notional_usd = c.f64_or("min_notional_usd", 0.0)?
+        let default_order_type = c.str_or("default_order_type", "market")?
+        let default_time_in_force = c.str_or("default_time_in_force", "GTC")?
+        let default_post_only = c.bool_or("default_post_only", false)?
+        let default_max_slippage_bps = c.f64_or("default_max_slippage_bps", 0.0)?
+        let default_exec_algo = c.str_or("default_exec_algo", "")?
         vagus_core.VenueRules {
             symbol: sym,
             venue: venue,
@@ -258,6 +263,11 @@ pub fn parse_venue_cursor(c: std.json.Cursor) -> vagus_core.VenueRules fails { v
             maint_margin_rate: maint,
             lot_step: lot_step,
             min_notional_usd: min_notional_usd,
+            default_order_type: default_order_type,
+            default_time_in_force: default_time_in_force,
+            default_post_only: default_post_only,
+            default_max_slippage_bps: default_max_slippage_bps,
+            default_exec_algo: default_exec_algo,
         }
     } catch {
         std.json.Bad { .. } => fail .BadJson { msg: "invalid VenueRules JSON" }
@@ -320,6 +330,8 @@ pub fn parse_risk_cursor(c: std.json.Cursor) -> vagus_core.RiskConfig fails { va
             kill_switch: c.bool_or("kill_switch", false)?,
             drift_deadband_pct: deadband,
             min_notional_usd: c.f64_or("min_notional_usd", 0.0)?,
+            max_order_notional_usd: c.f64_or("max_order_notional_usd", 0.0)?,
+            daily_loss_limit_frac: c.f64_or("daily_loss_limit_frac", 0.0)?,
         }
     } catch {
         std.json.Bad { .. } => fail .BadJson { msg: "invalid RiskConfig JSON" }
