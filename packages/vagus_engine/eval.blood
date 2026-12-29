@@ -1,7 +1,7 @@
 namespace vagus_engine
 
-// Strictly causal market view & AST evaluator.
-// Every indicator/decision at bar index t reads ONLY bars[0..=t].
+// Strictly causal market view, O(T) IndicatorCache, and AST evaluator.
+// Every indicator/decision at bar index t depends ONLY on bars[0..=t].
 
 pub struct MarketView {
     pub symbols: Vec<str>,
@@ -13,6 +13,19 @@ pub struct MarketView {
     pub closes: Vec<f64>,
     pub volumes: Vec<f64>,
     pub fundings: Vec<f64>,
+    pub n_syms: u64,
+    pub n_bars: u64,
+}
+
+pub struct CachedSeries {
+    pub values: Vec<f64>,
+    pub valid: Vec<bool>,
+}
+
+pub struct IndicatorCache {
+    pub sym_index: Map<str, u64>,
+    pub series: Map<str, CachedSeries>,
+    pub ret_vols: Map<str, CachedSeries>,
     pub n_syms: u64,
     pub n_bars: u64,
 }
@@ -81,6 +94,26 @@ pub fn build_market_view(series_list: [vagus_core.BarSeries]) -> MarketView {
     }
 }
 
+pub fn market_view_clone_shape(src: MarketView) -> MarketView {
+    let total = src.n_syms * src.n_bars
+    let syms: Vec<str> = Vec.with_capacity(src.n_syms)
+    for s in src.symbols { syms.push(s.clone()) }
+    let ts: Vec<i64> = Vec.with_capacity(src.n_bars)
+    for x in src.timestamps { ts.push(x) }
+    MarketView {
+        symbols: syms,
+        timestamps: ts,
+        opens: Vec.filled(total, 0.0),
+        highs: Vec.filled(total, 0.0),
+        lows: Vec.filled(total, 0.0),
+        closes: Vec.filled(total, 0.0),
+        volumes: Vec.filled(total, 0.0),
+        fundings: Vec.filled(total, 0.0),
+        n_syms: src.n_syms,
+        n_bars: src.n_bars,
+    }
+}
+
 pub fn market_find_sym(m: MarketView, symbol: str) -> Option<u64> {
     for i in 0u64..m.n_syms {
         if (m.symbols[i] == symbol) { return .Some(i) }
@@ -88,29 +121,12 @@ pub fn market_find_sym(m: MarketView, symbol: str) -> Option<u64> {
     .None
 }
 
-pub fn market_close(m: MarketView, s: u64, t: u64) -> f64 {
-    m.closes[s * m.n_bars + t]
-}
-
-pub fn market_open(m: MarketView, s: u64, t: u64) -> f64 {
-    m.opens[s * m.n_bars + t]
-}
-
-pub fn market_high(m: MarketView, s: u64, t: u64) -> f64 {
-    m.highs[s * m.n_bars + t]
-}
-
-pub fn market_low(m: MarketView, s: u64, t: u64) -> f64 {
-    m.lows[s * m.n_bars + t]
-}
-
-pub fn market_volume(m: MarketView, s: u64, t: u64) -> f64 {
-    m.volumes[s * m.n_bars + t]
-}
-
-pub fn market_funding_bps(m: MarketView, s: u64, t: u64) -> f64 {
-    m.fundings[s * m.n_bars + t]
-}
+pub fn market_close(m: MarketView, s: u64, t: u64) -> f64 { m.closes[s * m.n_bars + t] }
+pub fn market_open(m: MarketView, s: u64, t: u64) -> f64 { m.opens[s * m.n_bars + t] }
+pub fn market_high(m: MarketView, s: u64, t: u64) -> f64 { m.highs[s * m.n_bars + t] }
+pub fn market_low(m: MarketView, s: u64, t: u64) -> f64 { m.lows[s * m.n_bars + t] }
+pub fn market_volume(m: MarketView, s: u64, t: u64) -> f64 { m.volumes[s * m.n_bars + t] }
+pub fn market_funding_bps(m: MarketView, s: u64, t: u64) -> f64 { m.fundings[s * m.n_bars + t] }
 
 // Compute rolling volatility of simple returns ending at bar t (strictly causal 0..=t).
 pub fn causal_return_vol(m: MarketView, s: u64, t: u64, period: u64) -> Option<f64> {
@@ -130,185 +146,438 @@ pub fn causal_return_vol(m: MarketView, s: u64, t: u64, period: u64) -> Option<f
     .Some(vagus_signals.stddev(rets.view_of(), true))
 }
 
-fn causal_downside_vol(m: MarketView, s: u64, t: u64, period: u64) -> Option<f64> {
-    let p = if (period < 2) { 2 } else { period }
-    if (t < p) { return .None }
-    let start = t - p + 1
-    let dv = vagus_signals.downside_vol_new(p, 0.0)
-    let out: Option<f64> = .None
-    for k in start..=t {
-        let prev = market_close(m, s, k - 1)
-        let cur = market_close(m, s, k)
-        let r = if (prev > 0.0 && cur > 0.0) { (cur - prev) / prev } else { 0.0 }
-        out = dv.update(r)
-    }
-    out
+fn empty_cached_series(n_bars: u64) -> CachedSeries {
+    CachedSeries { values: Vec.filled(n_bars, 0.0), valid: Vec.filled(n_bars, false) }
 }
 
-pub fn eval_indicator_at(m: MarketView, ind: IndicatorSpec, t: u64) -> Option<f64> {
+// Single O(T) streaming pass computing rolling sample stddev of simple returns.
+// Uses exact ring-buffer window recompute-free variance with periodic drift clamp.
+pub fn precompute_ret_vol_series(m: MarketView, s: u64, period: u64) -> CachedSeries {
+    let n = m.n_bars
+    let p = if (period < 2) { 2 } else { period }
+    let cs = empty_cached_series(n)
+    if (n <= p) { return cs }
+
+    let buf: Vec<f64> = Vec.filled(p, 0.0)
+    let head: u64 = 0
+    let count: u64 = 0
+    let sum = 0.0
+    let sum_sq = 0.0
+    let base = s * n
+
+    for t in 1u64..n {
+        let prev = m.closes[base + t - 1]
+        let cur = m.closes[base + t]
+        let r = if (prev > 0.0 && cur > 0.0) { (cur - prev) / prev } else { 0.0 }
+        if (count < p) {
+            buf[head] = r
+            sum += r
+            sum_sq += r * r
+            count += 1
+        } else {
+            let old = buf[head]
+            buf[head] = r
+            sum = sum - old + r
+            sum_sq = sum_sq - old * old + r * r
+        }
+        head = (head + 1) % p
+        if (count >= p) {
+            let pf = p.to_f64()
+            let mean_r = sum / pf
+            let num = sum_sq - sum * mean_r
+            let v = if (num <= 0.0) { 0.0 } else { num / (pf - 1.0) }
+            cs.values[t] = std.f64.sqrt(v)
+            cs.valid[t] = true
+        }
+    }
+    cs
+}
+
+pub fn indicator_key(ind: IndicatorSpec) -> str {
     match ind {
-        .Constant { value } => .Some(value),
+        .Constant { value } => "c:${value}",
+        .Close { symbol } => "cl:${symbol}",
+        .Sma { symbol, period } => "sma:${symbol}:${period}",
+        .Ema { symbol, period } => "ema:${symbol}:${period}",
+        .Hma { symbol, period } => "hma:${symbol}:${period}",
+        .Rsi { symbol, period } => "rsi:${symbol}:${period}",
+        .Atr { symbol, period } => "atr:${symbol}:${period}",
+        .RollingVol { symbol, period } => "rv:${symbol}:${period}",
+        .DownsideVol { symbol, period } => "dv:${symbol}:${period}",
+        .Roc { symbol, period } => "roc:${symbol}:${period}",
+        .ZScore { symbol, period } => "zs:${symbol}:${period}",
+        .PercentileRank { symbol, period } => "pr:${symbol}:${period}",
+        .LogZScoreRisk { symbol, period } => "lz:${symbol}:${period}",
+        .DonchianPos { symbol, period } => "dp:${symbol}:${period}",
+        .RelStrength { symbol, benchmark, period } => "rs:${symbol}:${benchmark}:${period}",
+        .Breadth { symbols, period, threshold } => "br:${symbols.len()}:${period}:${threshold}",
+    }
+}
+
+fn cache_sym_lookup(cache: IndicatorCache, symbol: str) -> Option<u64> {
+    cache.sym_index.lookup(symbol)
+}
+
+fn ret_vol_key(s: u64, period: u64) -> str {
+    let p = if (period < 2) { 2 } else { period }
+    "v:${s}:${p}"
+}
+
+pub fn precompute_indicator_series(m: MarketView, ind: IndicatorSpec) -> CachedSeries {
+    let n = m.n_bars
+    let cs = empty_cached_series(n)
+    match ind {
+        .Constant { value } => {
+            for t in 0u64..n {
+                cs.values[t] = value
+                cs.valid[t] = true
+            }
+            cs
+        },
         .Close { symbol } => {
-            if (market_find_sym(m, symbol) is .Some(s)) {
-                let c = market_close(m, s, t)
-                if (c > 0.0) { .Some(c) } else { .None }
-            } else { .None }
+            let .Some(s) = market_find_sym(m, symbol) else { return cs }
+            let base = s * n
+            for t in 0u64..n {
+                let c = m.closes[base + t]
+                if (c > 0.0) {
+                    cs.values[t] = c
+                    cs.valid[t] = true
+                }
+            }
+            cs
         },
         .Sma { symbol, period } => {
-            let .Some(s) = market_find_sym(m, symbol) else { return .None }
-            let p = if (period < 1) { 1 } else { period }
-            if (t + 1 < p) { return .None }
-            let sma = vagus_signals.sma_new(p)
-            let start = t + 1 - p
-            let out: Option<f64> = .None
-            for k in start..=t {
-                let c = market_close(m, s, k)
-                if (c <= 0.0) { return .None }
-                out = sma.update(c)
+            let .Some(s) = market_find_sym(m, symbol) else { return cs }
+            let base = s * n
+            let sma = vagus_signals.sma_new(period)
+            for t in 0u64..n {
+                let c = m.closes[base + t]
+                if (c > 0.0) {
+                    if (sma.update(c) is .Some(v)) {
+                        cs.values[t] = v
+                        cs.valid[t] = true
+                    }
+                }
             }
-            out
+            cs
         },
         .Ema { symbol, period } => {
-            let .Some(s) = market_find_sym(m, symbol) else { return .None }
-            let p = if (period < 1) { 1 } else { period }
-            let ema = vagus_signals.ema_new(p)
-            let saw_any = false
-            for k in 0u64..=t {
-                let c = market_close(m, s, k)
+            let .Some(s) = market_find_sym(m, symbol) else { return cs }
+            let base = s * n
+            let ema = vagus_signals.ema_new(period)
+            for t in 0u64..n {
+                let c = m.closes[base + t]
                 if (c > 0.0) {
-                    let _ = ema.update(c)
-                    saw_any = true
+                    cs.values[t] = ema.update(c)
+                    cs.valid[t] = true
                 }
             }
-            if (saw_any) { .Some(ema.value) } else { .None }
+            cs
         },
         .Hma { symbol, period } => {
-            let .Some(s) = market_find_sym(m, symbol) else { return .None }
+            let .Some(s) = market_find_sym(m, symbol) else { return cs }
+            let base = s * n
             let hma = vagus_signals.hma_new(period)
-            let out: Option<f64> = .None
-            for k in 0u64..=t {
-                let c = market_close(m, s, k)
-                if (c > 0.0) { out = hma.update(c) }
-            }
-            out
-        },
-        .Rsi { symbol, period } => {
-            let .Some(s) = market_find_sym(m, symbol) else { return .None }
-            let rsi = vagus_signals.rsi_new(period)
-            let out: Option<f64> = .None
-            for k in 0u64..=t {
-                let c = market_close(m, s, k)
-                if (c > 0.0) { out = rsi.update(c) }
-            }
-            out
-        },
-        .Atr { symbol, period } => {
-            let .Some(s) = market_find_sym(m, symbol) else { return .None }
-            let atr = vagus_signals.atr_new(period)
-            let out: Option<f64> = .None
-            for k in 0u64..=t {
-                let c = market_close(m, s, k)
-                if (c > 0.0) { out = atr.update(market_high(m, s, k), market_low(m, s, k), c) }
-            }
-            out
-        },
-        .RollingVol { symbol, period } => {
-            let .Some(s) = market_find_sym(m, symbol) else { return .None }
-            causal_return_vol(m, s, t, period)
-        },
-        .DownsideVol { symbol, period } => {
-            let .Some(s) = market_find_sym(m, symbol) else { return .None }
-            causal_downside_vol(m, s, t, period)
-        },
-        .Roc { symbol, period } => {
-            let .Some(s) = market_find_sym(m, symbol) else { return .None }
-            let p = if (period < 1) { 1 } else { period }
-            if (t < p) { return .None }
-            let cur = market_close(m, s, t)
-            let prev = market_close(m, s, t - p)
-            if (prev <= 0.0 || cur <= 0.0) { return .None }
-            .Some((cur - prev) / prev)
-        },
-        .ZScore { symbol, period } => {
-            let .Some(s) = market_find_sym(m, symbol) else { return .None }
-            let p = if (period < 2) { 2 } else { period }
-            if (t + 1 < p) { return .None }
-            let zs = vagus_signals.zscore_new(p)
-            let start = t + 1 - p
-            let out: Option<f64> = .None
-            for k in start..=t {
-                let c = market_close(m, s, k)
-                if (c <= 0.0) { return .None }
-                out = zs.update(c)
-            }
-            out
-        },
-        .PercentileRank { symbol, period } => {
-            let .Some(s) = market_find_sym(m, symbol) else { return .None }
-            let p = if (period < 2) { 2 } else { period }
-            if (t + 1 < p) { return .None }
-            let pr = vagus_signals.percentile_rank_new(p)
-            let start = t + 1 - p
-            let out: Option<f64> = .None
-            for k in start..=t {
-                let c = market_close(m, s, k)
-                if (c <= 0.0) { return .None }
-                out = pr.update(c)
-            }
-            out
-        },
-        .LogZScoreRisk { symbol, period } => {
-            let .Some(s) = market_find_sym(m, symbol) else { return .None }
-            let p = if (period < 2) { 2 } else { period }
-            if (t + 1 < p) { return .None }
-            let lr = vagus_signals.log_zscore_risk_new(p)
-            let start = t + 1 - p
-            let out: Option<f64> = .None
-            for k in start..=t {
-                let c = market_close(m, s, k)
-                if (c <= 0.0) { return .None }
-                out = lr.update(c)
-            }
-            out
-        },
-        .DonchianPos { symbol, period } => {
-            let .Some(s) = market_find_sym(m, symbol) else { return .None }
-            let p = if (period < 1) { 1 } else { period }
-            if (t + 1 < p) { return .None }
-            let dp = vagus_signals.donchian_pos_new(p)
-            let start = t + 1 - p
-            let out: Option<f64> = .None
-            for k in start..=t {
-                let c = market_close(m, s, k)
-                if (c <= 0.0) { return .None }
-                out = dp.update(market_high(m, s, k), market_low(m, s, k), c)
-            }
-            out
-        },
-        .RelStrength { symbol, benchmark, period } => {
-            let .Some(s) = market_find_sym(m, symbol) else { return .None }
-            let .Some(b) = market_find_sym(m, benchmark) else { return .None }
-            let p = if (period < 1) { 1 } else { period }
-            if (t < p) { return .None }
-            let a_now = market_close(m, s, t)
-            let b_now = market_close(m, b, t)
-            let a_old = market_close(m, s, t - p)
-            let b_old = market_close(m, b, t - p)
-            if (b_now <= 0.0 || b_old <= 0.0 || a_old <= 0.0) { return .None }
-            let r_now = a_now / b_now
-            let r_old = a_old / b_old
-            .Some((r_now - r_old) / r_old)
-        },
-        .Breadth { symbols, period, threshold } => {
-            let vals: Vec<f64> = []
-            for sym in symbols {
-                if (eval_indicator_at(m, .Roc { symbol: sym.clone(), period: period }, t) is .Some(v)) {
-                    vals.push(v)
+            for t in 0u64..n {
+                let c = m.closes[base + t]
+                if (c > 0.0) {
+                    if (hma.update(c) is .Some(v)) {
+                        cs.values[t] = v
+                        cs.valid[t] = true
+                    }
                 }
             }
-            if (vals.is_empty()) { .None } else { .Some(vagus_signals.breadth_above(vals.view_of(), threshold)) }
+            cs
+        },
+        .Rsi { symbol, period } => {
+            let .Some(s) = market_find_sym(m, symbol) else { return cs }
+            let base = s * n
+            let rsi = vagus_signals.rsi_new(period)
+            for t in 0u64..n {
+                let c = m.closes[base + t]
+                if (c > 0.0) {
+                    if (rsi.update(c) is .Some(v)) {
+                        cs.values[t] = v
+                        cs.valid[t] = true
+                    }
+                }
+            }
+            cs
+        },
+        .Atr { symbol, period } => {
+            let .Some(s) = market_find_sym(m, symbol) else { return cs }
+            let base = s * n
+            let atr = vagus_signals.atr_new(period)
+            for t in 0u64..n {
+                let c = m.closes[base + t]
+                if (c > 0.0) {
+                    if (atr.update(m.highs[base + t], m.lows[base + t], c) is .Some(v)) {
+                        cs.values[t] = v
+                        cs.valid[t] = true
+                    }
+                }
+            }
+            cs
+        },
+        .RollingVol { symbol, period } => {
+            let .Some(s) = market_find_sym(m, symbol) else { return cs }
+            precompute_ret_vol_series(m, s, period)
+        },
+        .DownsideVol { symbol, period } => {
+            let .Some(s) = market_find_sym(m, symbol) else { return cs }
+            let base = s * n
+            let dv = vagus_signals.downside_vol_new(period, 0.0)
+            for t in 1u64..n {
+                let prev = m.closes[base + t - 1]
+                let cur = m.closes[base + t]
+                if (prev > 0.0 && cur > 0.0) {
+                    if (dv.update((cur - prev) / prev) is .Some(v)) {
+                        cs.values[t] = v
+                        cs.valid[t] = true
+                    }
+                }
+            }
+            cs
+        },
+        .Roc { symbol, period } => {
+            let .Some(s) = market_find_sym(m, symbol) else { return cs }
+            let p = if (period < 1) { 1 } else { period }
+            let base = s * n
+            for t in p..n {
+                let cur = m.closes[base + t]
+                let prev = m.closes[base + t - p]
+                if (prev > 0.0 && cur > 0.0) {
+                    cs.values[t] = (cur - prev) / prev
+                    cs.valid[t] = true
+                }
+            }
+            cs
+        },
+        .ZScore { symbol, period } => {
+            let .Some(s) = market_find_sym(m, symbol) else { return cs }
+            let base = s * n
+            let zs = vagus_signals.zscore_new(period)
+            for t in 0u64..n {
+                let c = m.closes[base + t]
+                if (c > 0.0) {
+                    if (zs.update(c) is .Some(v)) {
+                        cs.values[t] = v
+                        cs.valid[t] = true
+                    }
+                }
+            }
+            cs
+        },
+        .PercentileRank { symbol, period } => {
+            let .Some(s) = market_find_sym(m, symbol) else { return cs }
+            let base = s * n
+            let pr = vagus_signals.percentile_rank_new(period)
+            for t in 0u64..n {
+                let c = m.closes[base + t]
+                if (c > 0.0) {
+                    if (pr.update(c) is .Some(v)) {
+                        cs.values[t] = v
+                        cs.valid[t] = true
+                    }
+                }
+            }
+            cs
+        },
+        .LogZScoreRisk { symbol, period } => {
+            let .Some(s) = market_find_sym(m, symbol) else { return cs }
+            let base = s * n
+            let lr = vagus_signals.log_zscore_risk_new(period)
+            for t in 0u64..n {
+                let c = m.closes[base + t]
+                if (c > 0.0) {
+                    if (lr.update(c) is .Some(v)) {
+                        cs.values[t] = v
+                        cs.valid[t] = true
+                    }
+                }
+            }
+            cs
+        },
+        .DonchianPos { symbol, period } => {
+            let .Some(s) = market_find_sym(m, symbol) else { return cs }
+            let base = s * n
+            let dp = vagus_signals.donchian_pos_new(period)
+            for t in 0u64..n {
+                let c = m.closes[base + t]
+                if (c > 0.0) {
+                    if (dp.update(m.highs[base + t], m.lows[base + t], c) is .Some(v)) {
+                        cs.values[t] = v
+                        cs.valid[t] = true
+                    }
+                }
+            }
+            cs
+        },
+        .RelStrength { symbol, benchmark, period } => {
+            let .Some(s) = market_find_sym(m, symbol) else { return cs }
+            let .Some(b) = market_find_sym(m, benchmark) else { return cs }
+            let p = if (period < 1) { 1 } else { period }
+            let bs = s * n
+            let bb = b * n
+            for t in p..n {
+                let a_now = m.closes[bs + t]
+                let b_now = m.closes[bb + t]
+                let a_old = m.closes[bs + t - p]
+                let b_old = m.closes[bb + t - p]
+                if (b_now > 0.0 && b_old > 0.0 && a_old > 0.0) {
+                    let r_now = a_now / b_now
+                    let r_old = a_old / b_old
+                    cs.values[t] = (r_now - r_old) / r_old
+                    cs.valid[t] = true
+                }
+            }
+            cs
+        },
+        .Breadth { symbols, period, threshold } => {
+            let p = if (period < 1) { 1 } else { period }
+            let idxs: Vec<u64> = []
+            for sym in symbols {
+                if (market_find_sym(m, sym) is .Some(si)) { idxs.push(si) }
+            }
+            if (idxs.is_empty()) { return cs }
+            for t in p..n {
+                let hits: u64 = 0
+                let valid_c: u64 = 0
+                for si in idxs {
+                    let cur = m.closes[si * n + t]
+                    let prev = m.closes[si * n + t - p]
+                    if (prev > 0.0 && cur > 0.0) {
+                        valid_c += 1
+                        if ((cur - prev) / prev > threshold) { hits += 1 }
+                    }
+                }
+                if (valid_c > 0) {
+                    cs.values[t] = hits.to_f64() / valid_c.to_f64()
+                    cs.valid[t] = true
+                }
+            }
+            cs
         },
     }
+}
+
+fn ensure_ind_cached(mut cache: IndicatorCache, m: MarketView, ind: IndicatorSpec) {
+    let k = indicator_key(ind)
+    if (!cache.series.contains(k)) {
+        let cs = precompute_indicator_series(m, ind)
+        cache.series.insert(k, cs)
+    }
+}
+
+fn ensure_ret_vol_cached(mut cache: IndicatorCache, m: MarketView, s: u64, period: u64) {
+    let k = ret_vol_key(s, period)
+    if (!cache.ret_vols.contains(k)) {
+        let cs = precompute_ret_vol_series(m, s, period)
+        cache.ret_vols.insert(k, cs)
+    }
+}
+
+fn populate_cache_for_node(mut cache: IndicatorCache, m: MarketView, node: StrategyNode) {
+    match node {
+        .Cash => {},
+        .Asset { symbol: _, is_perp: _, leverage: _, side_sign: _ } => {},
+        .Group { id: _, weighting, children, fixed_weights: _, vol_lookback } => {
+            if (weighting == .InverseVol || weighting == .RiskParity) {
+                let lb = if (vol_lookback < 2) { 20 } else { vol_lookback }
+                for s in 0u64..m.n_syms {
+                    ensure_ret_vol_cached(mut cache, m, s, lb)
+                }
+            }
+            for ch in children {
+                populate_cache_for_node(mut cache, m, ch)
+            }
+        },
+        .IfElse { node_id: _, lhs, op: _, rhs, hysteresis_pct: _, true_label: _, false_label: _, then_branch, else_branch } => {
+            ensure_ind_cached(mut cache, m, lhs)
+            ensure_ind_cached(mut cache, m, rhs)
+            for ch in then_branch { populate_cache_for_node(mut cache, m, ch) }
+            for ch in else_branch { populate_cache_for_node(mut cache, m, ch) }
+        },
+        .ScaleCap { node_id: _, indicator, bands: _, active_branch, park_branch } => {
+            ensure_ind_cached(mut cache, m, indicator)
+            for ch in active_branch { populate_cache_for_node(mut cache, m, ch) }
+            for ch in park_branch { populate_cache_for_node(mut cache, m, ch) }
+        },
+        .FilterRank { node_id: _, universe, filter_metric, filter_min: _, rank_metric, mode: _, top_k: _, rank_buffer_mult: _, gross_exposure: _, max_asset_weight: _, weight_inertia: _, lookback, fallback_symbol: _, bottom_k: _, net_bias_frac: _, inverse_vol } => {
+            let lb = if (lookback < 2) { 2 } else { lookback }
+            for sym in universe {
+                if (is_cash_symbol(sym)) { continue }
+                let .Some(si) = cache_sym_lookup(cache, sym) else { continue }
+                if (rank_metric == "sharpe" || rank_metric == "risk_adj_mom" || rank_metric == "inv_vol" || inverse_vol) {
+                    ensure_ret_vol_cached(mut cache, m, si, lb)
+                }
+                if (rank_metric == "rsi") {
+                    ensure_ind_cached(mut cache, m, .Rsi { symbol: sym.clone(), period: lb })
+                } else if (rank_metric == "donchian") {
+                    ensure_ind_cached(mut cache, m, .DonchianPos { symbol: sym.clone(), period: lb })
+                }
+                if (filter_metric.enabled) {
+                    let flb = if (filter_metric.period < 2) { 2 } else { filter_metric.period }
+                    if (filter_metric.metric == "sharpe" || filter_metric.metric == "risk_adj_mom" || filter_metric.metric == "inv_vol") {
+                        ensure_ret_vol_cached(mut cache, m, si, flb)
+                    } else if (filter_metric.metric == "rsi") {
+                        ensure_ind_cached(mut cache, m, .Rsi { symbol: sym.clone(), period: flb })
+                    } else if (filter_metric.metric == "donchian") {
+                        ensure_ind_cached(mut cache, m, .DonchianPos { symbol: sym.clone(), period: flb })
+                    }
+                }
+            }
+        },
+        .CapitalSplit { sleeves } => {
+            for sl in sleeves {
+                populate_cache_for_node(mut cache, m, sl.node)
+            }
+        },
+    }
+}
+
+pub fn build_indicator_cache(m: MarketView, root: StrategyNode) -> IndicatorCache {
+    let sm: Map<str, u64> = Map.new()
+    for i in 0u64..m.n_syms {
+        sm.insert(m.symbols[i].clone(), i)
+    }
+    let cache = IndicatorCache {
+        sym_index: sm,
+        series: Map.new(),
+        ret_vols: Map.new(),
+        n_syms: m.n_syms,
+        n_bars: m.n_bars,
+    }
+    populate_cache_for_node(mut cache, m, root)
+    cache
+}
+
+pub fn eval_indicator_cached(cache: IndicatorCache, m: MarketView, ind: IndicatorSpec, t: u64) -> Option<f64> {
+    let k = indicator_key(ind)
+    if (cache.series.get_view(k) is .Some(cs)) {
+        if (t < cs.valid.len() && cs.valid[t]) {
+            return .Some(cs.values[t])
+        }
+        return .None
+    }
+    eval_indicator_at(m, ind, t)
+}
+
+fn cached_ret_vol(cache: IndicatorCache, m: MarketView, s: u64, t: u64, period: u64) -> Option<f64> {
+    let k = ret_vol_key(s, period)
+    if (cache.ret_vols.get_view(k) is .Some(cs)) {
+        if (t < cs.valid.len() && cs.valid[t]) {
+            return .Some(cs.values[t])
+        }
+        return .None
+    }
+    causal_return_vol(m, s, t, period)
+}
+
+// Standalone uncached indicator evaluation (kept public for direct queries & tests).
+pub fn eval_indicator_at(m: MarketView, ind: IndicatorSpec, t: u64) -> Option<f64> {
+    let cs = precompute_indicator_series(m, ind)
+    if (t < cs.valid.len() && cs.valid[t]) { .Some(cs.values[t]) } else { .None }
 }
 
 pub struct AstEvalState {
@@ -367,7 +636,7 @@ fn str_in_vec(xs: [str], target: str) -> bool {
     false
 }
 
-fn rank_score(m: MarketView, s: u64, t: u64, metric: str, lookback: u64) -> Option<f64> {
+fn rank_score_cached(cache: IndicatorCache, m: MarketView, s: u64, t: u64, metric: str, lookback: u64) -> Option<f64> {
     let lb = if (lookback < 2) { 2 } else { lookback }
     if (metric == "roc" || metric == "momentum") {
         if (t < lb) { return .None }
@@ -380,44 +649,44 @@ fn rank_score(m: MarketView, s: u64, t: u64, metric: str, lookback: u64) -> Opti
         if (t < lb) { return .None }
         let c = market_close(m, s, t)
         let p = market_close(m, s, t - lb)
-        let vol = causal_return_vol(m, s, t, lb) ?? 0.0
+        let vol = cached_ret_vol(cache, m, s, t, lb) ?? 0.0
         if (c <= 0.0 || p <= 0.0 || vol <= 1e-12) { return .None }
         return .Some(((c - p) / p) / (vol * std.f64.sqrt(lb.to_f64())))
     }
     if (metric == "inv_vol") {
-        let vol = causal_return_vol(m, s, t, lb) ?? 0.0
+        let vol = cached_ret_vol(cache, m, s, t, lb) ?? 0.0
         if (vol <= 1e-12) { return .None }
         return .Some(1.0 / vol)
     }
     if (metric == "rsi") {
-        return eval_indicator_at(m, .Rsi { symbol: m.symbols[s].clone(), period: lb }, t)
+        return eval_indicator_cached(cache, m, .Rsi { symbol: m.symbols[s].clone(), period: lb }, t)
     }
     if (metric == "donchian") {
-        return eval_indicator_at(m, .DonchianPos { symbol: m.symbols[s].clone(), period: lb }, t)
+        return eval_indicator_cached(cache, m, .DonchianPos { symbol: m.symbols[s].clone(), period: lb }, t)
     }
-    // Default to ROC.
     if (t < lb) { return .None }
     let c = market_close(m, s, t)
     let p = market_close(m, s, t - lb)
     if (c <= 0.0 || p <= 0.0) { .None } else { .Some((c - p) / p) }
 }
 
-fn child_vol_proxy(weights: [f64], m: MarketView, t: u64, lookback: u64) -> f64 {
+fn child_vol_proxy_cached(weights: [f64], cache: IndicatorCache, m: MarketView, t: u64, lookback: u64) -> f64 {
     let acc_var = 0.0
     for i in 0u64..m.n_syms {
         let aw = vagus_core.abs_f64(weights[i])
         if (aw <= 1e-12) { continue }
-        let v = causal_return_vol(m, i, t, lookback) ?? 0.02
+        let v = cached_ret_vol(cache, m, i, t, lookback) ?? 0.02
         if (v <= 1e-6) { v = 0.02 }
         acc_var += (aw * v) * (aw * v)
     }
     if (acc_var <= 1e-12) { 0.02 } else { std.f64.sqrt(acc_var) }
 }
 
-pub fn eval_node_at(
+pub fn eval_node_at_cached(
     mut state: AstEvalState,
     node: StrategyNode,
     m: MarketView,
+    cache: IndicatorCache,
     t: u64,
 ) -> EvalOutput {
     let n = m.n_syms
@@ -426,7 +695,7 @@ pub fn eval_node_at(
     match node {
         .Cash => EvalOutput { weights: zeros, regime_label: "cash" },
         .Asset { symbol, is_perp: _, leverage, side_sign } => {
-            if (market_find_sym(m, symbol) is .Some(si)) {
+            if (cache_sym_lookup(cache, symbol) is .Some(si)) {
                 let c = market_close(m, si, t)
                 if (c > 0.0) {
                     let sgn = if (side_sign >= 0.0) { 1.0 } else { -1.0 }
@@ -444,8 +713,7 @@ pub fn eval_node_at(
             let lb = if (vol_lookback < 2) { 20 } else { vol_lookback }
 
             for ci in 0u64..k {
-                let out = eval_node_at(mut state, children[ci], m, t)
-                child_outs.push(out)
+                child_outs.push(eval_node_at_cached(mut state, children[ci], m, cache, t))
             }
 
             let sum_cw = 0.0
@@ -465,16 +733,15 @@ pub fn eval_node_at(
                 },
                 .InverseVol => {
                     for ci in 0u64..k {
-                        let v = child_vol_proxy(child_outs[ci].weights.view_of(), m, t, lb)
+                        let v = child_vol_proxy_cached(child_outs[ci].weights.view_of(), cache, m, t, lb)
                         let iv = if (v > 1e-6) { 1.0 / v } else { 0.0 }
                         raw_w[ci] = iv
                         sum_cw += iv
                     }
                 },
                 .RiskParity => {
-                    // Equal risk contribution proxy (inverse variance normalized, iterated once with vol scaling).
                     for ci in 0u64..k {
-                        let v = child_vol_proxy(child_outs[ci].weights.view_of(), m, t, lb)
+                        let v = child_vol_proxy_cached(child_outs[ci].weights.view_of(), cache, m, t, lb)
                         let iv = if (v > 1e-6) { 1.0 / v } else { 0.0 }
                         raw_w[ci] = iv
                         sum_cw += iv
@@ -495,8 +762,8 @@ pub fn eval_node_at(
             EvalOutput { weights: zeros, regime_label: label }
         },
         .IfElse { node_id, lhs, op, rhs, hysteresis_pct, true_label, false_label, then_branch, else_branch } => {
-            let lv = eval_indicator_at(m, lhs, t)
-            let rv = eval_indicator_at(m, rhs, t)
+            let lv = eval_indicator_cached(cache, m, lhs, t)
+            let rv = eval_indicator_cached(cache, m, rhs, t)
             let prev = state.if_states.lookup(node_id)
             let cond = if (lv is .Some(a) && rv is .Some(b)) {
                 eval_compare_hysteresis(a, b, op, hysteresis_pct, prev)
@@ -505,17 +772,17 @@ pub fn eval_node_at(
             }
             state.if_states.insert(node_id.clone(), cond)
             if (cond) {
-                let out = if (then_branch.is_empty()) { EvalOutput { weights: zeros, regime_label: "cash" } } else { eval_node_at(mut state, then_branch[0], m, t) }
+                let out = if (then_branch.is_empty()) { EvalOutput { weights: zeros, regime_label: "cash" } } else { eval_node_at_cached(mut state, then_branch[0], m, cache, t) }
                 let lbl = if (true_label.is_empty()) { out.regime_label } else { true_label.clone() }
                 EvalOutput { weights: out.weights, regime_label: lbl }
             } else {
-                let out = if (else_branch.is_empty()) { EvalOutput { weights: zeros, regime_label: "cash" } } else { eval_node_at(mut state, else_branch[0], m, t) }
+                let out = if (else_branch.is_empty()) { EvalOutput { weights: zeros, regime_label: "cash" } } else { eval_node_at_cached(mut state, else_branch[0], m, cache, t) }
                 let lbl = if (false_label.is_empty()) { out.regime_label } else { false_label.clone() }
                 EvalOutput { weights: out.weights, regime_label: lbl }
             }
         },
         .ScaleCap { node_id: _, indicator, bands, active_branch, park_branch } => {
-            let iv = eval_indicator_at(m, indicator, t)
+            let iv = eval_indicator_cached(cache, m, indicator, t)
             let scale = 1.0
             if (iv is .Some(val)) {
                 let matched = false
@@ -532,8 +799,8 @@ pub fn eval_node_at(
                 scale = 0.0
             }
             let park_w = 1.0 - scale
-            let act_out = if (active_branch.is_empty()) { EvalOutput { weights: Vec.filled(n, 0.0), regime_label: "cash" } } else { eval_node_at(mut state, active_branch[0], m, t) }
-            let pk_out = if (park_branch.is_empty()) { EvalOutput { weights: Vec.filled(n, 0.0), regime_label: "cash" } } else { eval_node_at(mut state, park_branch[0], m, t) }
+            let act_out = if (active_branch.is_empty()) { EvalOutput { weights: Vec.filled(n, 0.0), regime_label: "cash" } } else { eval_node_at_cached(mut state, active_branch[0], m, cache, t) }
+            let pk_out = if (park_branch.is_empty()) { EvalOutput { weights: Vec.filled(n, 0.0), regime_label: "cash" } } else { eval_node_at_cached(mut state, park_branch[0], m, cache, t) }
             for si in 0u64..n {
                 zeros[si] = scale * act_out.weights[si] + park_w * pk_out.weights[si]
             }
@@ -547,17 +814,17 @@ pub fn eval_node_at(
 
             for sym in universe {
                 if (is_cash_symbol(sym)) { continue }
-                let .Some(si) = market_find_sym(m, sym) else { continue }
+                let .Some(si) = cache_sym_lookup(cache, sym) else { continue }
                 if (market_close(m, si, t) <= 0.0) { continue }
                 if (filter_metric.enabled) {
-                    let fv = rank_score(m, si, t, filter_metric.metric, filter_metric.period)
+                    let fv = rank_score_cached(cache, m, si, t, filter_metric.metric, filter_metric.period)
                     if (fv is .Some(v)) {
                         if (v < filter_min) { continue }
                     } else {
                         continue
                     }
                 }
-                if (rank_score(m, si, t, rank_metric, lookback) is .Some(sc)) {
+                if (rank_score_cached(cache, m, si, t, rank_metric, lookback) is .Some(sc)) {
                     cand_syms.push(sym.clone())
                     cand_scores.push(sc)
                     cand_indices.push(si)
@@ -567,22 +834,19 @@ pub fn eval_node_at(
             let nc = cand_syms.len()
             if (nc == 0) {
                 if (!fallback_symbol.is_empty()) {
-                    if (market_find_sym(m, fallback_symbol) is .Some(fsi)) {
+                    if (cache_sym_lookup(cache, fallback_symbol) is .Some(fsi)) {
                         zeros[fsi] = gross_exposure
                     }
                 }
                 return EvalOutput { weights: zeros, regime_label: "fallback" }
             }
 
-            // Sort indices descending by score (deterministic selection sort).
-            let order: Vec<u64> = []
+            let order: Vec<u64> = Vec.with_capacity(nc)
             for i in 0u64..nc { order.push(i) }
             for i in 0u64..nc {
                 let best = i
                 for j in (i + 1)..nc {
-                    if (cand_scores[order[j]] > cand_scores[order[best]]) {
-                        best = j
-                    }
+                    if (cand_scores[order[j]] > cand_scores[order[best]]) { best = j }
                 }
                 if (best != i) {
                     let tmp = order[i]
@@ -639,7 +903,6 @@ pub fn eval_node_at(
                     let keep_s = std.f64.ceil(bk.to_f64() * buf_mult).to_u64()
                     if (keep_s > nc) { keep_s = nc }
 
-                    // Keep previously active longs within buffer.
                     for r in 0u64..keep_limit {
                         let oi = order[r]
                         if (longs.len() < lk && str_in_vec(prev_active.view_of(), cand_syms[oi])) {
@@ -655,7 +918,6 @@ pub fn eval_node_at(
                             new_active.push(cand_syms[oi].clone())
                         }
                     }
-                    // Keep previously active shorts within bottom buffer (disjoint from longs).
                     for r in 0u64..keep_s {
                         let oi = order[nc - 1 - r]
                         if (shorts.len() < bk && str_in_vec(prev_active.view_of(), cand_syms[oi]) && !str_in_vec(new_active.view_of(), cand_syms[oi])) {
@@ -686,13 +948,12 @@ pub fn eval_node_at(
                 s_budget = vagus_core.max_f64(0.5 * (g_exp - nb), 0.0)
             }
 
-            // Allocate leg weights (equal or inverse causal volatility).
             if (!longs.is_empty() && l_budget > 0.0) {
                 let scores_l: Vec<f64> = []
                 let sum_l = 0.0
                 for si in longs {
                     let sc = if (inverse_vol) {
-                        let v = causal_return_vol(m, si, t, lookback) ?? 0.02
+                        let v = cached_ret_vol(cache, m, si, t, lookback) ?? 0.02
                         if (v > 1e-6) { 1.0 / v } else { 1.0 }
                     } else { 1.0 }
                     scores_l.push(sc)
@@ -708,7 +969,7 @@ pub fn eval_node_at(
                 let sum_s = 0.0
                 for si in shorts {
                     let sc = if (inverse_vol) {
-                        let v = causal_return_vol(m, si, t, lookback) ?? 0.02
+                        let v = cached_ret_vol(cache, m, si, t, lookback) ?? 0.02
                         if (v > 1e-6) { 1.0 / v } else { 1.0 }
                     } else { 1.0 }
                     scores_s.push(sc)
@@ -720,7 +981,6 @@ pub fn eval_node_at(
                 }
             }
 
-            // Apply weight_inertia blending with previous weights for this node.
             let inertia = vagus_core.clamp_f64(weight_inertia, 0.0, 0.99)
             if (inertia > 0.0) {
                 if (state.last_weights.lookup(node_id) is .Some(prev_w)) {
@@ -743,7 +1003,7 @@ pub fn eval_node_at(
             for sl_idx in 0u64..sleeves.len() {
                 let sl = sleeves[sl_idx]
                 if (sl.weight_frac <= 0.0) { continue }
-                let out = eval_node_at(mut state, sl.node, m, t)
+                let out = eval_node_at_cached(mut state, sl.node, m, cache, t)
                 let w_scale = if (total_sw > 1.0) { sl.weight_frac / total_sw } else { sl.weight_frac }
                 for si in 0u64..n {
                     zeros[si] = zeros[si] + w_scale * out.weights[si]
@@ -755,4 +1015,14 @@ pub fn eval_node_at(
             EvalOutput { weights: zeros, regime_label: lbl }
         },
     }
+}
+
+pub fn eval_node_at(
+    mut state: AstEvalState,
+    node: StrategyNode,
+    m: MarketView,
+    t: u64,
+) -> EvalOutput {
+    let cache = build_indicator_cache(m, node)
+    eval_node_at_cached(mut state, node, m, cache, t)
 }

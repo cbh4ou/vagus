@@ -957,6 +957,20 @@ button.legend-chip.off {
 }
 
 /* ── MCPT histogram ── */
+.mcpt-head {
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.perms-select {
+  padding: 2px 7px;
+  font-size: 11px;
+  background: var(--bg-sunken);
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  color: var(--ink-secondary);
+}
+
 .mcpt-box {
   position: relative;
   height: 185px;

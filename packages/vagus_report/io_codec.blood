@@ -610,7 +610,7 @@ pub fn parse_dataset_flex(text: str) -> Vec<vagus_core.BarSeries> fails { vagus_
 pub fn parse_str_f64_object(mut c: std.json.Cursor) -> (Vec<str>, Vec<f64>) {
     let keys: Vec<str> = []
     let vals: Vec<f64> = []
-    try {
+    let bad_ok = try {
         if (c.kind()? != .Object) {
             return (keys, vals)
         }
@@ -627,8 +627,12 @@ pub fn parse_str_f64_object(mut c: std.json.Cursor) -> (Vec<str>, Vec<f64>) {
                 .None => break,
             }
         }
+        true
     } catch {
-        std.json.Bad { .. } => {},
+        std.json.Bad { .. } => false,
+    }
+    if (!bad_ok) {
+        return ([], [])
     }
     (keys, vals)
 }
@@ -666,12 +670,12 @@ pub fn collect_strategy_symbols(spec: vagus_core.StrategySpec) -> Vec<str> {
     for sl in spec.sleeves {
         if (!sl.enabled) { continue }
         for sym in sl.symbols {
-            let exists = false
-            for e in out {
+            let exists = for e in out {
                 if (e == sym) {
-                    exists = true
-                    break
+                    break true
                 }
+            } else {
+                false
             }
             if (!exists) {
                 out.push(sym.clone())
@@ -689,13 +693,13 @@ pub fn compute_default_target_weights(spec: vagus_core.StrategySpec) -> (Vec<str
         let n = sl.symbols.len().to_f64()
         let per_w = vagus_core.safe_div(sl.weight_frac, n, 0.0)
         for sym in sl.symbols {
-            let found = false
-            for i in 0u64..syms.len() {
+            let found = for i in 0u64..syms.len() {
                 if (syms[i] == sym) {
                     weights[i] = weights[i] + per_w
-                    found = true
-                    break
+                    break true
                 }
+            } else {
+                false
             }
             if (!found) {
                 syms.push(sym.clone())

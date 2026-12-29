@@ -1,0 +1,42 @@
+{
+  "as_of_ts_ns": 1797984000000000000,
+  "cash": 35001.62,
+  "equity": 100000.0,
+  "peak_equity": 100000.0,
+  "drawdown_frac": 0.0,
+  "realized_pnl": 0.0,
+  "unrealized_pnl": 3899.86,
+  "fees_paid": 0.0,
+  "funding_paid": 0.0,
+  "halted": false,
+  "kill_switch": false,
+  "positions": [
+    {
+      "symbol": "BTC-USD",
+      "sleeve_id": "crypto_core",
+      "qty": 0.7295,
+      "avg_entry_price": 45097.83,
+      "mark_price": 47976.41,
+      "notional": 34998.79,
+      "unrealized_pnl": 2099.92
+    },
+    {
+      "symbol": "ETH-USD",
+      "sleeve_id": "crypto_core",
+      "qty": 12.946,
+      "avg_entry_price": 1452.18,
+      "mark_price": 1544.87,
+      "notional": 19999.89,
+      "unrealized_pnl": 1199.96
+    },
+    {
+      "symbol": "SOL-USD",
+      "sleeve_id": "crypto_core",
+      "qty": 165.75,
+      "avg_entry_price": 56.7102,
+      "mark_price": 60.33,
+      "notional": 9999.7,
+      "unrealized_pnl": 599.98
+    }
+  ]
+}

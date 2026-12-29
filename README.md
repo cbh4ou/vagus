@@ -47,21 +47,46 @@ Core invariants are verified with deterministic property tests and `pkg/verify`:
 - **Deterministic statistics:** Re-running MCPT with the same `seed: u64` reproduces identical p-values and null distributions.
 - **No unaudited crypto/TLS:** Vagus deliberately keeps exchange I/O and credentials outside the pure core; external routers exchange the documented JSON contracts in [docs/schemas.md](docs/schemas.md).
 
-## Showcase Examples
+## Performance & Parity Benchmarks
 
-Everything under `examples/` is clean, anonymized, and reproducible:
+Measured on **real public multi-year daily OHLCV** (`crypto_spot_real.jsonl`: `2,182` bars × `10` Coinbase majors `2021–2026`; `tradfi_etfs_real.jsonl`: `2,009` bars × `6` US ETFs `2019–2026`) comparing **Blood `v0.0.26`** (pure `caps: []`, zero Numba, zero Python) against **Numba `@njit`** and **VectorBT `1.2.2`**.
 
-- **Strategy presets** ([examples/presets/](examples/presets/)):
-  - [`h5_spot_perp_ls.json`](examples/presets/h5_spot_perp_ls.json) — Spot BTC + Free USDC + Crypto alt L/S perps (`PUMP`, `VVV`, `ETH`, `SOL` vs `XRP`, `SUI`) + TradFi metal perps (`XYZ-GOLD`, `XYZ-SILVER`), MR `0.50` floor, `25%` HWM halt, kill switch.
-  - [`tradfi_dual_momentum.json`](examples/presets/tradfi_dual_momentum.json) — `SPY` / `QQQ` / `EFA` / `TLT` / `GLD` / `SHY` dual momentum with macro filter & hysteresis.
-  - [`macro_3state_rotation.json`](examples/presets/macro_3state_rotation.json) — 3-state macro rotation (BTC Accumulation → Top-K Momentum w/ rank buffer & inverse-vol → Cash) with synchronized MCPT config.
-- **Deterministic sample datasets** ([examples/data/](examples/data/)):
-  - Regenerate anytime with `python3 examples/data/generate_sample_data.py` (zero third-party dependencies):
-    - `crypto_tradfi_multi.jsonl` (10 symbols × 365 daily bars across 6 regimes, including crash wicks & funding shifts)
-    - `tradfi_etfs.jsonl` (6 ETFs × 504 daily bars with equity drawdown & bond/gold flight-to-safety)
-    - `account_h5.json` (`$100,000` anonymized sample account snapshot)
-    - `venue_rules.json` (18 venue execution & maintenance-margin rules)
-- **Web Strategy Theater** ([examples/studio/web/](examples/studio/web/)) — dark-mode vanilla ES-module cockpit (zero npm/bundler).
+### Speed & Memory (`crypto_binary_trend_rotation`, `2,182 × 10` real Coinbase bars)
+
+| Benchmark | Blood `v0.0.26` (Native) | Numba `@njit` | VectorBT `1.2.2` |
+| --- | ---: | ---: | ---: |
+| **Cold-start CLI** *(incl. 500-perm MCPT + SVG/MD/JSON writes)* | **`318.9 ms`** | `676.0 ms` (`2.1×`) | `4,081.7 ms` (`12.8×`) |
+| **Warm single backtest** (`score_only` / minimal kernel) | **`0.437 ms`** *(`full` `2.621 ms`)* | `0.338 ms` | `14.470 ms` (`33.1×`) |
+| **Warm 500-perm IS-MCPT** | **`293.8 ms`** *(`1,701 perms/s`; Wasm V8 `1,178.8 ms`)* | `208.3 ms` | `21,662.8 ms` est. (`73.7×`) |
+| **Peak RSS memory** *(fresh process)* | **`12.4 MB`** | `171.5 MB` (`13.8×`) | `425.3 MB` (`34.3×`) |
+
+*Blood's `score_only` kernel runs the full risk-aware causal engine (lot rounding, drift deadband, tiered slippage, Vagal Brake) while landing within `1.29×` of a stripped Numba loop, `73.7×` faster than VectorBT on 500-perm MCPT, and `34.3×` smaller in RAM.*
+
+### Apples-to-Apples Parity vs VectorBT `1.2.2`
+
+- **Exact-fill replay parity** (cash-buffered `vbt.Portfolio.from_orders`): **`max |Δ| = $0.0000`** (`r = 1.000000`) across all 3 tested multi-year presets.
+- **Independent from-scratch Python/VectorBT strategy replica:**
+  - `crypto_naive_rsi_fail` (`2,182 × 10`): **`r = 1.000000`**, equity delta **`$3.54`** (`0.00%`), Sharpe `0.5077` vs `0.5077`.
+  - `crypto_binary_trend_rotation` (`2,182 × 10`): **`r = 0.9986`**, equity delta **`+0.77%`**, Sharpe `0.7110` vs `0.7156`.
+  - `tradfi_dual_momentum` (`2,009 × 6`): **`r = 0.9903`**, equity delta **`-0.97%`**, Sharpe `0.6137` vs `0.6155`.
+
+Reproduce anytime with `./dist/vagus bench examples/presets/crypto_binary_trend_rotation.json --data examples/data/crypto_spot_real.jsonl --permutations 500 --runs 5`.
+
+## Showcase Examples (Real Public Multi-Year Data)
+
+Everything under `examples/` uses **real, publicly sourced historical OHLCV data** (documented in [examples/data/DATA_SOURCES.md](examples/data/DATA_SOURCES.md)) — zero synthetic toy bars, zero private credentials or accounts:
+
+- **Real public datasets** ([examples/data/](examples/data/)):
+  - `crypto_spot_real.jsonl` — **10 Coinbase spot majors** (`BTC-USD`, `ETH-USD`, `SOL-USD`, `LINK-USD`, `AAVE-USD`, `ADA-USD`, `DOGE-USD`, `XRP-USD`, `LTC-USD`, `AVAX-USD`), `2021-01-01` → `2026-12-22` (`20,229` daily bars, staggered listing starts).
+  - `tradfi_etfs_real.jsonl` — **6 US ETFs** (`SPY`, `QQQ`, `EFA`, `TLT`, `GLD`, `SHY`), `2019-01-02` → `2026-12-29` (`12,054` dividend/split-adjusted daily bars).
+  - `account_sample.json` — clean `$100,000` sample spot account marked at real closes.
+  - `venue_rules.json` — 17 venue execution rules (`coinbase_spot` 4/8 bps, `us_etf` 0.5/1 bps, `"*"` fallback).
+- **4 honest strategy presets** ([examples/presets/](examples/presets/)):
+  - [`crypto_binary_trend_rotation.json`](examples/presets/crypto_binary_trend_rotation.json) — **Classic · Crypto Trend Rotation** (`BTC-USD > SMA(100)` + 2% hysteresis → Top-3 inverse-vol momentum, weekly rebalance → Cash). Real `IS-MCPT` `p = 0.0359` (`PASS`).
+  - [`tradfi_dual_momentum.json`](examples/presets/tradfi_dual_momentum.json) — **Classic · TradFi Dual Momentum** (`SPY`/`QQQ`/`EFA` top-2 above macro trend → `TLT`/`GLD`/`SHY`, `2019–2026` adjusted ETFs). Real `IS-MCPT` `p = 0.4072` (honest out-of-sample report).
+  - [`crypto_unfiltered_chase_fail.json`](examples/presets/crypto_unfiltered_chase_fail.json) — **Fail Case · Unfiltered 7d Chase** (daily Top-3 `7d` chase, zero rank buffer, zero deadband, no trend gate — `5,870` trades, `80.8%` max drawdown, DSR `0.02`).
+  - [`crypto_naive_rsi_fail.json`](examples/presets/crypto_naive_rsi_fail.json) — **Fail Case · Naive RSI Dip Buyer** (unshielded `RSI(14) < 35` long-only dip buyer — `2,361` trades, real `IS-MCPT` `p = 0.3014`, `FAIL`).
+- **Web Strategy Theater** ([examples/studio/web/](examples/studio/web/)) — dark-mode vanilla ES-module cockpit with dual-pane Equity + Underwater Drawdown chart, `Linear`/`Log` & `$`/`%` toggles, clickable benchmark legends, live per-bar scrubbing, and selectable in-browser Wasm MCPT (`50` / `200` / `500` perms) with live millisecond timing badge.
 - **MCP Guide** ([examples/mcp/README.md](examples/mcp/README.md)) — Claude Code, Cursor, and OpenCode setup.
 
 ## Quick Start
@@ -75,13 +100,13 @@ blood check && blood lint
 blood test
 ```
 
-### 1. CLI
+### 1. CLI & Benchmark
 
 ```sh
 blood build vagus_cli.main -o vagus
-./vagus backtest --strategy examples/presets/h5_spot_perp_ls.json --data examples/data/crypto_tradfi_multi.jsonl
-./vagus mcpt     --strategy examples/presets/macro_3state_rotation.json --data examples/data/crypto_tradfi_multi.jsonl
-./vagus plan     --strategy examples/presets/h5_spot_perp_ls.json --account examples/data/account_h5.json
+./vagus run   examples/presets/crypto_binary_trend_rotation.json --data examples/data/crypto_spot_real.jsonl --permutations 500
+./vagus bench examples/presets/crypto_binary_trend_rotation.json --data examples/data/crypto_spot_real.jsonl --permutations 500 --runs 5
+./vagus plan  examples/presets/crypto_binary_trend_rotation.json --data examples/data/crypto_spot_real.jsonl --account examples/data/account_sample.json
 ```
 
 ### 2. Python C-ABI Bridge (`cdylib` + Header)

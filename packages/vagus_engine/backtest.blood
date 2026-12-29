@@ -214,6 +214,7 @@ pub fn run_backtest_ast(
 
     let pending_intents: Vec<vagus_core.TradeIntent> = []
     let eval_state = eval_state_new()
+    let ind_cache = build_indicator_cache(m, root_node)
     let prev_equity = init_eq
     let current_regime = "init"
 
@@ -449,7 +450,7 @@ pub fn run_backtest_ast(
 
         // 3. Evaluate strategy strictly causally on 0..=t & plan next-bar ExecutionPlan via Vagal Brake.
         if (t + 1 < n_bars && ((t + 1) % rebal_every == 0 || spec.risk.kill_switch)) {
-            let out = eval_node_at(mut eval_state, root_node, m, t)
+            let out = eval_node_at_cached(mut eval_state, root_node, m, ind_cache, t)
             current_regime = out.regime_label.clone()
 
             let acct = build_account_snapshot(
@@ -593,5 +594,538 @@ pub fn run_backtest_ast(
         benchmark_primary_symbol: bm_prim_sym,
         benchmark_primary_curve: bm_prim_curve,
         risk_gauges: .Some(final_gauges),
+    }
+}
+
+// Zero-alloc synchronized multi-asset block permutation directly on flat row-major MarketView buffers.
+// Safely handles staggered listing start dates (leading 0.0 closes remain 0.0; first active bar anchors price).
+pub fn permute_market_view_into(
+    src: MarketView,
+    mut dst: MarketView,
+    seed: u64,
+    block_size: u64,
+) {
+    let n_syms = src.n_syms
+    let n_bars = src.n_bars
+    if (n_syms == 0 || n_bars <= 2) {
+        let total = n_syms * n_bars
+        for i in 0u64..total {
+            dst.opens[i] = src.opens[i]
+            dst.highs[i] = src.highs[i]
+            dst.lows[i] = src.lows[i]
+            dst.closes[i] = src.closes[i]
+            dst.volumes[i] = src.volumes[i]
+            dst.fundings[i] = src.fundings[i]
+        }
+        return
+    }
+
+    let n_steps = n_bars - 1
+    let bs = if (block_size < 1) { 1 } else if (block_size > n_steps) { n_steps } else { block_size }
+    let n_blocks = (n_steps + bs - 1) / bs
+    let rng = vagus_core.rng_seeded(seed)
+    let block_order = rng.shuffle_indices(n_blocks)
+    let perm: Vec<u64> = Vec.with_capacity(n_steps)
+    for bi in block_order {
+        let start = bi * bs
+        let end = start + bs
+        if (end > n_steps) { end = n_steps }
+        for k in start..end {
+            perm.push(k)
+        }
+    }
+
+    for s in 0u64..n_syms {
+        let base = s * n_bars
+        let first_active: u64 = n_bars
+        for t in 0u64..n_bars {
+            if (src.closes[base + t] > 0.0) {
+                first_active = t
+                break
+            }
+        }
+        if (first_active >= n_bars) {
+            for t in 0u64..n_bars {
+                let idx = base + t
+                dst.opens[idx] = 0.0
+                dst.highs[idx] = 0.0
+                dst.lows[idx] = 0.0
+                dst.closes[idx] = 0.0
+                dst.volumes[idx] = 0.0
+                dst.fundings[idx] = 0.0
+            }
+            continue
+        }
+
+        // Preserve leading unlisted bars as 0.0.
+        for t in 0u64..first_active {
+            let idx = base + t
+            dst.opens[idx] = 0.0
+            dst.highs[idx] = 0.0
+            dst.lows[idx] = 0.0
+            dst.closes[idx] = 0.0
+            dst.volumes[idx] = 0.0
+            dst.fundings[idx] = 0.0
+        }
+
+        // Anchor first active bar verbatim.
+        let a_idx = base + first_active
+        dst.opens[a_idx] = src.opens[a_idx]
+        dst.highs[a_idx] = src.highs[a_idx]
+        dst.lows[a_idx] = src.lows[a_idx]
+        dst.closes[a_idx] = src.closes[a_idx]
+        dst.volumes[a_idx] = src.volumes[a_idx]
+        dst.fundings[a_idx] = src.fundings[a_idx]
+        let prev_close = src.closes[a_idx]
+
+        for t in (first_active + 1)..n_bars {
+            let out_idx = base + t
+            let src_idx = perm[t - 1] + 1
+            let orig_prev_c = src.closes[base + src_idx - 1]
+            let orig_c = src.closes[base + src_idx]
+            if (orig_prev_c <= 0.0 || orig_c <= 0.0) {
+                // Unlisted donor bar: carry flat bar cleanly (no NaN/Inf).
+                dst.opens[out_idx] = prev_close
+                dst.highs[out_idx] = prev_close
+                dst.lows[out_idx] = prev_close
+                dst.closes[out_idx] = prev_close
+                dst.volumes[out_idx] = 0.0
+                dst.fundings[out_idx] = 0.0
+                continue
+            }
+            let r_oc = src.opens[base + src_idx] / orig_prev_c
+            let r_cc = orig_c / orig_prev_c
+            let r_hi = src.highs[base + src_idx] / orig_c
+            let r_lo = src.lows[base + src_idx] / orig_c
+
+            let new_open = vagus_core.max_f64(prev_close * r_oc, 1e-6)
+            let new_close = vagus_core.max_f64(prev_close * r_cc, 1e-6)
+            let hi_cand = new_close * r_hi
+            let lo_cand = new_close * r_lo
+            let new_high = vagus_core.max_f64(hi_cand, vagus_core.max_f64(new_open, new_close))
+            let new_low = vagus_core.max_f64(vagus_core.min_f64(lo_cand, vagus_core.min_f64(new_open, new_close)), 1e-6)
+
+            dst.opens[out_idx] = new_open
+            dst.highs[out_idx] = new_high
+            dst.lows[out_idx] = new_low
+            dst.closes[out_idx] = new_close
+            dst.volumes[out_idx] = src.volumes[base + src_idx]
+            dst.fundings[out_idx] = src.fundings[base + src_idx]
+            prev_close = new_close
+        }
+    }
+}
+
+fn fast_clamp_perp_floors(
+    n: u64,
+    mut weights: Vec<f64>,
+    is_perp: [bool],
+    init_mr: [f64],
+    maint_mr: [f64],
+    mr_floor: f64,
+    liq_floor: f64,
+) {
+    if (mr_floor <= 0.0 && liq_floor <= 0.0) { return }
+    let init_f = 0.0
+    let maint_f = 0.0
+    let gross_perp = 0.0
+    for i in 0u64..n {
+        if (is_perp[i]) {
+            let aw = vagus_core.abs_f64(weights[i])
+            gross_perp += aw
+            init_f += aw * init_mr[i]
+            maint_f += aw * maint_mr[i]
+        }
+    }
+    if (gross_perp <= 1e-12) { return }
+    let scale = 1.0
+    if (mr_floor > 0.0) {
+        let max_init = vagus_core.max_f64(1.0 - mr_floor, 0.0)
+        if (init_f > max_init + 1e-12) {
+            let s_mr = if (max_init <= 1e-12) { 0.0 } else { max_init / init_f }
+            if (s_mr < scale) { scale = s_mr }
+        }
+    }
+    if (liq_floor > 0.0) {
+        let lhs = liq_floor * gross_perp + maint_f
+        if (lhs > 1.0 + 1e-12) {
+            let s_liq = 1.0 / lhs
+            if (s_liq < scale) { scale = s_liq }
+        }
+    }
+    if (scale < 1.0) {
+        scale = vagus_core.clamp_f64(scale, 0.0, 1.0)
+        for i in 0u64..n {
+            if (is_perp[i]) {
+                weights[i] = weights[i] * scale
+            }
+        }
+    }
+}
+
+// Fast score-only causal backtest reusing preallocated flat buffers.
+// Skips TradeFill / EquityPoint / Attribution / client_order_id / governor_notes string allocations.
+// Bit-exact with run_backtest_ast (diff < 1e-12).
+pub fn run_backtest_score_only(
+    spec: vagus_core.StrategySpec,
+    root_node: StrategyNode,
+    m: MarketView,
+    metric: str,
+) -> f64 {
+    let n_bars = m.n_bars
+    let n_syms = m.n_syms
+    if (n_bars == 0 || n_syms == 0) { return 0.0 }
+
+    let init_eq = vagus_core.max_f64(spec.initial_equity, 1.0)
+    let use_next_open = spec.fill_timing != "next_close"
+    let rebal_every = if (spec.rebalance_every_bars < 1) { 1 } else { spec.rebalance_every_bars }
+    let risk = spec.risk
+    let halt_frac = vagus_core.effective_halt_frac(risk)
+    let mr_floor = risk.margin_ratio_floor
+    let liq_floor = risk.min_liq_buffer_pct
+
+    // Pre-resolve per-symbol venue constants once (zero string lookups in hot loop!).
+    let is_perp: Vec<bool> = Vec.with_capacity(n_syms)
+    let allow_short: Vec<bool> = Vec.with_capacity(n_syms)
+    let max_lev: Vec<f64> = Vec.with_capacity(n_syms)
+    let init_mr: Vec<f64> = Vec.with_capacity(n_syms)
+    let maint_mr: Vec<f64> = Vec.with_capacity(n_syms)
+    let lot_arr: Vec<f64> = Vec.with_capacity(n_syms)
+    let min_qty_arr: Vec<f64> = Vec.with_capacity(n_syms)
+    let min_not_arr: Vec<f64> = Vec.with_capacity(n_syms)
+    let taker_bps: Vec<f64> = Vec.with_capacity(n_syms)
+
+    for s in 0u64..n_syms {
+        let vr = vagus_risk.resolve_venue(spec.venues.view_of(), m.symbols[s])
+        is_perp.push(vagus_core.is_perp_venue(vr))
+        allow_short.push(vr.allow_short)
+        max_lev.push(vr.max_leverage)
+        init_mr.push(vagus_risk.effective_init_margin_rate(vr))
+        maint_mr.push(vagus_risk.effective_maint_rate(vr))
+        lot_arr.push(vagus_core.effective_lot_step(vr))
+        min_qty_arr.push(vr.min_qty)
+        min_not_arr.push(vagus_core.effective_min_notional(vr, risk))
+        taker_bps.push(vr.taker_fee_bps)
+    }
+
+    let cash = init_eq
+    let peak_equity = init_eq
+    let halted = false
+    let prev_equity = init_eq
+
+    let qtys: Vec<f64> = Vec.filled(n_syms, 0.0)
+    let avg_entries: Vec<f64> = Vec.filled(n_syms, 0.0)
+    let marks: Vec<f64> = Vec.filled(n_syms, 0.0)
+    let eq_vals: Vec<f64> = Vec.with_capacity(n_bars)
+    let bar_rets: Vec<f64> = Vec.with_capacity(n_bars)
+    let trade_pnls: Vec<f64> = []
+
+    // Preallocated planner & pending-order scratch buffers (cleared, never reallocated).
+    let cur_w: Vec<f64> = Vec.filled(n_syms, 0.0)
+    let governed: Vec<f64> = Vec.filled(n_syms, 0.0)
+    let post_p1_w: Vec<f64> = Vec.filled(n_syms, 0.0)
+    let final_w: Vec<f64> = Vec.filled(n_syms, 0.0)
+    let p_sym: Vec<u64> = []
+    let p_side: Vec<f64> = []
+    let p_qty: Vec<f64> = []
+    let p3_sym: Vec<u64> = []
+    let p3_side: Vec<f64> = []
+    let p3_qty: Vec<f64> = []
+
+    let eval_state = eval_state_new()
+    let ind_cache = build_indicator_cache(m, root_node)
+
+    for t in 0u64..n_bars {
+        // 1. Execute pending orders from bar t - 1 (exact 1-bar causal delay).
+        let np = p_sym.len()
+        if (np > 0) {
+            for oi in 0u64..np {
+                let si = p_sym[oi]
+                let raw_px = if (use_next_open) { market_open(m, si, t) } else { market_close(m, si, t) }
+                if (raw_px <= 0.0) { continue }
+                let exec_qty = p_qty[oi]
+                let side_sign = p_side[oi]
+
+                if (side_sign > 0.0 && !is_perp[si] && risk.max_gross_leverage <= 1.0 + 1e-9) {
+                    let cur_spot_val = 0.0
+                    let unreal_open = 0.0
+                    for k in 0u64..n_syms {
+                        let qk = qtys[k]
+                        if (vagus_core.abs_f64(qk) <= 1e-12) { continue }
+                        let pk = if (use_next_open) {
+                            let op = market_open(m, k, t)
+                            if (op > 0.0) { op } else { marks[k] }
+                        } else {
+                            let cl = market_close(m, k, t)
+                            if (cl > 0.0) { cl } else { marks[k] }
+                        }
+                        if (pk <= 0.0) { continue }
+                        if (!is_perp[k] && qk > 0.0) {
+                            cur_spot_val += qk * pk
+                        }
+                        let ent = if (avg_entries[k] > 0.0) { avg_entries[k] } else { pk }
+                        unreal_open += (pk - ent) * qk
+                    }
+                    let eq_open = cash + unreal_open
+                    let fee_slip_pad = 1.0 + (taker_bps[si] + spec.slippage_bps) / 10000.0 + 1e-4
+                    let room = vagus_core.max_f64(eq_open * 0.9995 - cur_spot_val, 0.0)
+                    let max_qty = room / (raw_px * fee_slip_pad)
+                    if (exec_qty > max_qty) {
+                        exec_qty = vagus_core.floor_to_step(max_qty, lot_arr[si])
+                    }
+                    if (exec_qty <= 0.0 || exec_qty < min_qty_arr[si]) { continue }
+                }
+
+                let bar_dvol = market_volume(m, si, t) * raw_px
+                let slip_bps = tiered_slippage_bps(spec.slippage_bps, exec_qty * raw_px, bar_dvol)
+                let fill_px = raw_px * (1.0 + side_sign * (slip_bps / 10000.0))
+                let notional = exec_qty * fill_px
+                let fee = notional * (taker_bps[si] / 10000.0)
+
+                let signed_dq = side_sign * exec_qty
+                let old_q = qtys[si]
+                let new_q = old_q + signed_dq
+                if (old_q * signed_dq < 0.0) {
+                    let closed_q = vagus_core.min_f64(vagus_core.abs_f64(old_q), exec_qty)
+                    let old_sign = if (old_q > 0.0) { 1.0 } else { -1.0 }
+                    let rpnl = (fill_px - avg_entries[si]) * old_sign * closed_q
+                    cash += rpnl
+                    if (vagus_core.abs_f64(new_q) <= 1e-12) {
+                        avg_entries[si] = 0.0
+                        new_q = 0.0
+                    } else if (old_q * new_q < 0.0) {
+                        avg_entries[si] = fill_px
+                    }
+                    trade_pnls.push(rpnl - fee)
+                } else {
+                    let abs_old = vagus_core.abs_f64(old_q)
+                    let abs_new = vagus_core.abs_f64(new_q)
+                    if (abs_new > 1e-12) {
+                        avg_entries[si] = (abs_old * avg_entries[si] + exec_qty * fill_px) / abs_new
+                    }
+                }
+                qtys[si] = new_q
+                cash -= fee
+            }
+            p_sym.clear()
+            p_side.clear()
+            p_qty.clear()
+        }
+
+        // 2. Mark to bar t close & accrue perp funding.
+        let unreal = 0.0
+        for s in 0u64..n_syms {
+            let c = market_close(m, s, t)
+            if (c > 0.0) { marks[s] = c }
+            let q = qtys[s]
+            if (vagus_core.abs_f64(q) <= 1e-12) { continue }
+            let px = marks[s]
+            let notional = q * px
+            let entry = if (avg_entries[s] > 0.0) { avg_entries[s] } else { px }
+            unreal += (px - entry) * q
+            if (is_perp[s]) {
+                let fb = market_funding_bps(m, s, t)
+                if (fb != 0.0) {
+                    cash -= notional * (fb / 10000.0)
+                }
+            }
+        }
+        let eq_now = cash + unreal
+        if (eq_now > peak_equity) { peak_equity = eq_now }
+        let bar_ret = if (prev_equity > 0.0) { (eq_now - prev_equity) / prev_equity } else { 0.0 }
+        eq_vals.push(eq_now)
+        bar_rets.push(bar_ret)
+
+        // 3. Causal strategy eval + allocation-free Vagal Brake planner.
+        if (t + 1 < n_bars && ((t + 1) % rebal_every == 0 || risk.kill_switch)) {
+            let out = eval_node_at_cached(mut eval_state, root_node, m, ind_cache, t)
+            let eq = vagus_core.max_f64(vagus_core.finite_or(eq_now, 0.0), 0.0)
+            let peak = vagus_core.max_f64(vagus_core.finite_or(peak_equity, eq), eq)
+            let dd = if (peak > 0.0) { vagus_core.clamp_f64((peak - eq) / peak, 0.0, 1.0) } else { 0.0 }
+            let kill_active = risk.kill_switch
+            let dd_halted = halted || (halt_frac > 0.0 && dd >= halt_frac - 1e-9)
+            let step_halted = kill_active || dd_halted
+            if (step_halted) { halted = true }
+
+            for i in 0u64..n_syms {
+                let px = marks[i]
+                cur_w[i] = if (eq > 0.0 && px > 0.0) { (qtys[i] * px) / eq } else { 0.0 }
+                governed[i] = 0.0
+                post_p1_w[i] = cur_w[i]
+            }
+
+            if (!step_halted) {
+                for i in 0u64..n_syms {
+                    governed[i] = vagus_core.finite_or(out.weights[i], 0.0)
+                }
+                if (risk.target_annual_vol_frac > 0.0 && bar_rets.len() >= 2) {
+                    let lb = if (risk.vol_lookback_bars < 2) { 2 } else { risk.vol_lookback_bars }
+                    let len_r = bar_rets.len()
+                    let start_r = if (len_r > lb) { len_r - lb } else { 0 }
+                    let rav = vagus_signals.annual_vol(bar_rets.view_of()[start_r..len_r], spec.annualization_bars)
+                    if (rav > 1e-6 && vagus_core.is_finite(rav)) {
+                        let vs = vagus_core.clamp_f64(risk.target_annual_vol_frac / rav, 0.0, 2.0)
+                        if (vagus_core.abs_f64(vs - 1.0) > 1e-6) {
+                            for i in 0u64..n_syms { governed[i] = governed[i] * vs }
+                        }
+                    }
+                }
+                if (halt_frac > risk.drawdown_throttle_start_frac && dd >= risk.drawdown_throttle_start_frac && risk.drawdown_throttle_start_frac > 0.0) {
+                    let span = halt_frac - risk.drawdown_throttle_start_frac
+                    let frac = vagus_core.clamp_f64((dd - risk.drawdown_throttle_start_frac) / span, 0.0, 1.0)
+                    let ds = 1.0 - frac * (1.0 - risk.drawdown_throttle_min_scale)
+                    for i in 0u64..n_syms { governed[i] = governed[i] * ds }
+                }
+                for i in 0u64..n_syms {
+                    if (!allow_short[i] && governed[i] < 0.0) { governed[i] = 0.0 }
+                    let sym_cap = vagus_core.min_f64(risk.max_symbol_weight_frac, max_lev[i])
+                    if (sym_cap > 0.0 && vagus_core.abs_f64(governed[i]) > sym_cap) {
+                        governed[i] = if (governed[i] >= 0.0) { sym_cap } else { -sym_cap }
+                    }
+                }
+                let net_w = 0.0
+                for i in 0u64..n_syms { net_w += governed[i] }
+                let abs_net = vagus_core.abs_f64(net_w)
+                if (abs_net > risk.max_net_leverage + 1e-12 && abs_net > 1e-12) {
+                    if (risk.max_net_leverage <= 1e-12) {
+                        let pos_s = 0.0
+                        let neg_s = 0.0
+                        for i in 0u64..n_syms {
+                            if (governed[i] > 0.0) { pos_s += governed[i] } else { neg_s += -governed[i] }
+                        }
+                        let bal = vagus_core.min_f64(pos_s, neg_s)
+                        for i in 0u64..n_syms {
+                            if (governed[i] > 0.0 && pos_s > 0.0) { governed[i] = governed[i] * (bal / pos_s) }
+                            else if (governed[i] < 0.0 && neg_s > 0.0) { governed[i] = governed[i] * (bal / neg_s) }
+                        }
+                    } else {
+                        let ns = risk.max_net_leverage / abs_net
+                        for i in 0u64..n_syms { governed[i] = governed[i] * ns }
+                    }
+                }
+                let gross_w = 0.0
+                for i in 0u64..n_syms { gross_w += vagus_core.abs_f64(governed[i]) }
+                if (risk.max_gross_leverage > 0.0 && gross_w > risk.max_gross_leverage + 1e-12) {
+                    let gs = risk.max_gross_leverage / gross_w
+                    for i in 0u64..n_syms { governed[i] = governed[i] * gs }
+                }
+                fast_clamp_perp_floors(n_syms, mut governed, is_perp.view_of(), init_mr.view_of(), maint_mr.view_of(), mr_floor, liq_floor)
+                if (risk.max_turnover_frac_per_bar > 0.0) {
+                    let turn = 0.0
+                    for i in 0u64..n_syms { turn += vagus_core.abs_f64(governed[i] - cur_w[i]) }
+                    if (turn > risk.max_turnover_frac_per_bar + 1e-12) {
+                        let ts = risk.max_turnover_frac_per_bar / turn
+                        for i in 0u64..n_syms { governed[i] = cur_w[i] + (governed[i] - cur_w[i]) * ts }
+                    }
+                }
+            }
+
+            // Phase 1 reduce-only.
+            for i in 0u64..n_syms {
+                let px = marks[i]
+                if (px <= 0.0 || eq <= 0.0) { continue }
+                let cq = qtys[i]
+                let cw = cur_w[i]
+                let tw = governed[i]
+                let dw = tw - cw
+                if (!step_halted && risk.drift_deadband_pct > 0.0 && vagus_core.abs_f64(dw) < risk.drift_deadband_pct) {
+                    continue
+                }
+                let is_trim = (cw > 0.0 && tw >= 0.0 && tw < cw) || (cw < 0.0 && tw <= 0.0 && tw > cw)
+                let is_flip = (cw > 0.0 && tw < 0.0) || (cw < 0.0 && tw > 0.0)
+                let needs_reduce = (vagus_core.abs_f64(cw) > 1e-12) && (step_halted || is_trim || is_flip)
+                if (needs_reduce) {
+                    let rtq = if (step_halted || is_flip) { 0.0 } else { (tw * eq) / px }
+                    let raw_rq = vagus_core.abs_f64(cq - rtq)
+                    let qr = vagus_core.floor_to_step(raw_rq, lot_arr[i])
+                    let abs_cq = vagus_core.abs_f64(cq)
+                    if (step_halted && qr <= 0.0 && abs_cq > 0.0) { qr = abs_cq }
+                    if (qr > abs_cq) { qr = abs_cq }
+                    let est_not = qr * px
+                    if (qr <= 0.0) { continue }
+                    if (!step_halted && (qr < min_qty_arr[i] || est_not < min_not_arr[i])) { continue }
+                    let side_s = if (cq > 0.0) { -1.0 } else { 1.0 }
+                    let post_q = if (cq > 0.0) { cq - qr } else { cq + qr }
+                    post_p1_w[i] = (post_q * px) / eq
+                    p_sym.push(i)
+                    p_side.push(side_s)
+                    p_qty.push(qr)
+                }
+            }
+
+            // Phase 2 projected MR/liq recheck.
+            let p3_allowed = !step_halted
+            if (!step_halted && (mr_floor > 0.0 || liq_floor > 0.0)) {
+                let u_m = 0.0
+                let m_m = 0.0
+                let gp = 0.0
+                for i in 0u64..n_syms {
+                    if (is_perp[i]) {
+                        let an = vagus_core.abs_f64(post_p1_w[i] * eq)
+                        gp += an
+                        u_m += an * init_mr[i]
+                        m_m += an * maint_mr[i]
+                    }
+                }
+                let p2_mr = if (eq > 0.0) { vagus_core.clamp_f64((eq - u_m) / eq, 0.0, 1.0) } else { 0.0 }
+                let p2_liq = if (gp <= 1e-12) { 1.0 } else if (eq <= m_m) { 0.0 } else { vagus_core.clamp_f64((eq - m_m) / gp, 0.0, 1.0) }
+                if (mr_floor > 0.0 && p2_mr < mr_floor - 1e-9) { p3_allowed = false }
+                if (liq_floor > 0.0 && p2_liq < liq_floor - 1e-9) { p3_allowed = false }
+            }
+
+            // Phase 3 opens/resizes.
+            if (p3_allowed && eq > 0.0) {
+                for i in 0u64..n_syms {
+                    final_w[i] = post_p1_w[i]
+                    let cw = post_p1_w[i]
+                    let tw = governed[i]
+                    if ((vagus_core.abs_f64(tw) > vagus_core.abs_f64(cw) + 1e-12) && (tw * cw >= -1e-12)) {
+                        final_w[i] = tw
+                    }
+                }
+                fast_clamp_perp_floors(n_syms, mut final_w, is_perp.view_of(), init_mr.view_of(), maint_mr.view_of(), mr_floor, liq_floor)
+                p3_sym.clear()
+                p3_side.clear()
+                p3_qty.clear()
+                for i in 0u64..n_syms {
+                    let px = marks[i]
+                    if (px <= 0.0) { continue }
+                    let cw = post_p1_w[i]
+                    let tw = final_w[i]
+                    let dw = tw - cw
+                    if (!((vagus_core.abs_f64(tw) > vagus_core.abs_f64(cw) + 1e-12) && (tw * cw >= -1e-12))) { continue }
+                    if (risk.drift_deadband_pct > 0.0 && vagus_core.abs_f64(dw) < risk.drift_deadband_pct) { continue }
+                    let raw_q = vagus_core.abs_f64((dw * eq) / px)
+                    let qr = vagus_core.floor_to_step(raw_q, lot_arr[i])
+                    let est_not = qr * px
+                    if (qr <= 0.0 || qr < min_qty_arr[i] || est_not < min_not_arr[i]) { continue }
+                    p3_sym.push(i)
+                    p3_side.push(if (dw > 0.0) { 1.0 } else { -1.0 })
+                    p3_qty.push(qr)
+                }
+                for j in 0u64..p3_sym.len() {
+                    p_sym.push(p3_sym[j])
+                    p_side.push(p3_side[j])
+                    p_qty.push(p3_qty[j])
+                }
+            }
+        }
+
+        prev_equity = eq_now
+    }
+
+    let final_eq = eq_vals[n_bars - 1]
+    match metric {
+        "sharpe" => vagus_signals.sharpe(bar_rets.view_of(), spec.annualization_bars, 0.0),
+        "sortino" => vagus_signals.sortino(bar_rets.view_of(), spec.annualization_bars, 0.0),
+        "total_return_frac" => if (init_eq > 0.0) { (final_eq / init_eq) - 1.0 } else { 0.0 },
+        "cagr_frac" => vagus_signals.cagr(init_eq, final_eq, n_bars, spec.annualization_bars),
+        "calmar" => {
+            let cg = vagus_signals.cagr(init_eq, final_eq, n_bars, spec.annualization_bars)
+            let (mdd, _uw) = vagus_signals.max_drawdown(eq_vals.view_of())
+            vagus_signals.calmar(cg, mdd)
+        },
+        "profit_factor" => vagus_signals.profit_factor(trade_pnls.view_of()),
+        _ => vagus_signals.sharpe(bar_rets.view_of(), spec.annualization_bars, 0.0),
     }
 }
