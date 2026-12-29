@@ -986,7 +986,7 @@ pub fn vagus_resample_json(input: [u8], mut out: [u8]) -> u64 {
     write_str_to_out(handle_resample_json(text), mut out)
 }
 
-pub fn handle_quantstats_json(req_text: str) -> str {
+pub fn handle_analytics_json(req_text: str) -> str {
     let raw = std.bytes.of_str(req_text)
     try {
         let c = std.json.Cursor.new(raw.view_of())
@@ -1031,12 +1031,12 @@ pub fn handle_quantstats_json(req_text: str) -> str {
         }
         let periods = c.f64_or("annualization_bars", 252.0)?
         let rw = c.u64_or("rolling_window", 126)?
-        let rep = vagus_stats.compute_quantstats_report(
+        let rep = vagus_stats.compute_analytics_report(
             timestamps.view_of(), returns.view_of(), benchmark.view_of(), periods, rw,
         )
         "{\"ok\":true,\"report\":${std.json.encode(rep)}}"
     } catch {
-        std.json.Bad { .. } => json_err("invalid quantstats JSON request"),
+        std.json.Bad { .. } => json_err("invalid analytics JSON request"),
         vagus_core.CoreError.BadJson { msg } => json_err(msg),
         vagus_core.CoreError.InvalidSpec { msg } => json_err(msg),
         vagus_core.CoreError.InvalidData { msg } => json_err(msg),
@@ -1045,12 +1045,12 @@ pub fn handle_quantstats_json(req_text: str) -> str {
     }
 }
 
-@export("vagus_quantstats_json")
-pub fn vagus_quantstats_json(input: [u8], mut out: [u8]) -> u64 {
+@export("vagus_analytics_json")
+pub fn vagus_analytics_json(input: [u8], mut out: [u8]) -> u64 {
     let text = utf8_from_slice(input) catch {
         e => return write_str_to_out(json_err(core_err_msg(e)), mut out),
     }
-    write_str_to_out(handle_quantstats_json(text), mut out)
+    write_str_to_out(handle_analytics_json(text), mut out)
 }
 
 pub fn handle_eval_weights_json(req_text: str) -> str {

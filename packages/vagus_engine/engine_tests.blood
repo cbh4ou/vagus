@@ -682,7 +682,7 @@ test "StrategyNode IfElse with IndicatorSpec.Expr matches legacy Sma backtest" {
         func: "sma",
         x: .Field { symbol: "BTC-USD", field: "close" },
         period: 20,
-        compat: "talib",
+        compat: "standard",
     }
     let expr_root = StrategyNode.IfElse {
         node_id: "g1",

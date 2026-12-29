@@ -1,6 +1,6 @@
 namespace vagus_stats
 
-// Time-series cross-validation splitters (VectorBT Splitters + Purged/Embargo CV).
+// Time-series cross-validation splitters (Rolling, Expanding, Range, Purged/Embargo CV).
 // Pure Blood, caps: [], zero unsafe. All spans are half-open [start, end).
 
 @derive(std.Json, Copy)

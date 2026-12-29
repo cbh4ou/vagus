@@ -1,8 +1,7 @@
 namespace vagus_engine
 
-// Single-asset causal signal simulator (VectorBT from_signals parity) and
-// stateful bar-by-bar order/bracket/OCO broker (Backtrader & VBT from_orders parity).
-// Pure Blood, caps: [], zero unsafe.
+// Single-asset causal signal simulator and stateful bar-by-bar
+// order/bracket/OCO broker. Pure Blood, caps: [], zero unsafe.
 
 @derive(std.Json)
 pub struct SignalSimConfig {
@@ -337,7 +336,7 @@ fn compute_entry_qty(
         let capped = if (is_long) { vagus_core.min_f64(target_v, avail) } else { target_v }
         capped / unit_cost
     } else {
-        // "all_cash" (VectorBT default): spend 100% of available cash including fees.
+        // "all_cash" default: spend 100% of available cash including fees.
         avail / unit_cost
     }
 }
@@ -530,7 +529,7 @@ pub fn run_signals(
             }
         }
 
-        // 3. In close mode (VectorBT default), evaluate signal exits/entries at bar close.
+        // 3. In close mode, evaluate signal exits/entries at bar close.
         if (!use_next_open && !stopped_out) {
             if (qty > 0.0 && (lx || (se && (cfg.upon_opposite == "close" || cfg.upon_opposite == "reverse")))) {
                 let was_opp = !lx && se

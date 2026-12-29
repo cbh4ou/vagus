@@ -173,7 +173,7 @@ test "recursive Expr JSON roundtrip and nested key" {
     let enc = encode_expr(e)
     let e2 = decode_expr(enc)?
     assert expr_key(e) == expr_key(e2)
-    assert expr_key(e).contains("r:sma:10:talib(r:rsi:14:talib(f:BTC-USD:close))")
+    assert expr_key(e).contains("r:sma:10:standard(r:rsi:14:standard(f:BTC-USD:close))")
 }
 
 test "SignalSeries preserves nested warmup and large-price precision" {
@@ -203,7 +203,7 @@ fn assert_golden(got: SignalSeries, beg: u64, v_beg: f64, v_34: f64, tol: f64) {
     assert vagus_core.approx_eq(got.values[34], v_34, tol)
 }
 
-test "golden C TA-Lib core math invariants (compiler drift guard)" {
+test "golden technical indicator core math invariants (compiler drift guard)" {
     let n: u64 = 35
     let highs: Vec<f64> = []
     let lows: Vec<f64> = []
