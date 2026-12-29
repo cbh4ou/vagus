@@ -1,0 +1,126 @@
+namespace vagus_audit
+
+fn mk_bar_series(sym: str, n_bars: u64, seed: u64, drift: f64, vol: f64) -> vagus_core.BarSeries {
+    let rng = vagus_core.rng_seeded(seed)
+    let bars: Vec<vagus_core.Bar> = Vec.with_capacity(n_bars)
+    let px = 100.0
+    let base_ts: i64 = 1735689600000000000
+    for i in 0u64..n_bars {
+        let r = drift + vol * rng.next_normal()
+        let open = px
+        let close = vagus_core.max_f64(open * (1.0 + r), 1.0)
+        let hi = vagus_core.max_f64(open, close) * 1.005
+        let lo = vagus_core.max_f64(vagus_core.min_f64(open, close) * 0.995, 0.5)
+        bars.push(vagus_core.Bar {
+            open_ts_ns: base_ts + i.to_i64() * vagus_core.NS_PER_DAY,
+            close_ts_ns: base_ts + (i + 1).to_i64() * vagus_core.NS_PER_DAY,
+            open: open,
+            high: hi,
+            low: lo,
+            close: close,
+            volume: 10000.0,
+            funding_rate_bps: 0.0,
+        })
+        px = close
+    }
+    vagus_core.BarSeries {
+        symbol: sym.clone(),
+        asset_class: "crypto_perp",
+        timeframe: "1d",
+        bars: bars,
+    }
+}
+
+fn mk_audit_spec() -> vagus_core.StrategySpec {
+    vagus_core.StrategySpec {
+        schema_version: vagus_core.SCHEMA_VERSION,
+        id: "audit_test",
+        name: "Audit Test",
+        timeframe: "1d",
+        annualization_bars: 252.0,
+        initial_equity: 100000.0,
+        quote_currency: "USD",
+        rebalance_every_bars: 1,
+        fill_timing: "next_open",
+        slippage_bps: 5.0,
+        sleeves: [
+            vagus_core.SleeveSpec {
+                id: "trend",
+                name: "Trend",
+                kind: "trend_ema",
+                asset_class: "crypto_perp",
+                symbols: ["BTC-PERP", "ETH-PERP"],
+                weight_frac: 1.0,
+                enabled: true,
+                params: [
+                    vagus_core.ParamKV { key: "fast_len", value: 4.0 },
+                    vagus_core.ParamKV { key: "slow_len", value: 12.0 },
+                ],
+            }
+        ],
+        risk: vagus_core.default_risk_config(),
+        venues: [
+            vagus_core.default_venue_rule("BTC-PERP"),
+            vagus_core.default_venue_rule("ETH-PERP"),
+        ],
+    }
+}
+
+test "audit ready" {
+    assert ready()
+}
+
+test "prefix invariance, friction stress, tail concentration, and param sensitivity" {
+    let spec = mk_audit_spec()
+    let ds: Vec<vagus_core.BarSeries> = [
+        mk_bar_series("BTC-PERP", 64, 101, 0.004, 0.02),
+        mk_bar_series("ETH-PERP", 64, 102, 0.002, 0.025),
+    ]
+    let cuts: Vec<f64> = [0.25, 0.5, 0.75]
+    let pi = check_prefix_invariance(spec, ds.view_of(), cuts.view_of(), 1e-6)
+    assert pi.passed && pi.cuts_checked == 3 && pi.mismatch_bar == -1
+
+    let fms: Vec<f64> = [1.0, 3.0]
+    let sms: Vec<f64> = [1.0, 3.0]
+    let fs = run_friction_stress(spec, ds.view_of(), fms.view_of(), sms.view_of())
+    assert fs.scenarios.len() == 2
+    assert fs.scenarios[1].total_fees + fs.scenarios[1].total_slippage >= fs.scenarios[0].total_fees + fs.scenarios[0].total_slippage
+
+    let rets: Vec<f64> = [0.01, 0.01, 0.01, 0.25, -0.005, 0.008, 0.009, 0.012, -0.002, 0.011]
+    let drops: Vec<f64> = [0.10]
+    let tc = run_tail_concentration(rets.view_of(), 252.0, drops.view_of())
+    assert tc.points.len() == 1 && tc.points[0].dropped_count == 1
+    assert tc.points[0].total_return_frac < tc.base_return_frac
+
+    let deltas: Vec<f64> = [-0.25, 0.0, 0.25]
+    let ps = run_param_sensitivity(spec, ds.view_of(), "fast_len", 4.0, deltas.view_of(), "sharpe")
+    assert ps.rows.len() == 3 && vagus_core.is_finite(ps.retention_ratio)
+}
+
+test "run_audit supports empty, custom passing, custom failing, and JSON default decoding" {
+    let spec = mk_audit_spec()
+    let ds: Vec<vagus_core.BarSeries> = [
+        mk_bar_series("BTC-PERP", 64, 201, 0.004, 0.02),
+        mk_bar_series("ETH-PERP", 64, 202, 0.002, 0.025),
+    ]
+    let empty_checks: Vec<AuditCheckSpec> = []
+    let r0 = run_audit(spec, ds.view_of(), empty_checks.view_of())
+    assert r0.checks_run == 0 && r0.all_passed
+
+    let raw = "[{\"kind\":\"prefix_invariance\"},{\"kind\":\"min_trades\",\"min_value\":1.0},{\"kind\":\"dsr\",\"n_trials\":10,\"min_value\":0.0},{\"kind\":\"permutation\",\"method\":\"stationary_bootstrap\",\"permutations\":5,\"mean_block_len\":6.0,\"max_value\":1.0},{\"kind\":\"bogus_check\"}]"
+    let checks: Vec<AuditCheckSpec> = std.json.decode<Vec<AuditCheckSpec>>(raw) catch {
+        std.json.Bad { .. } => {
+            assert false
+            []
+        },
+    }
+    assert checks.len() == 5
+    let rep = run_audit(spec, ds.view_of(), checks.view_of())
+    assert rep.checks_run == 5
+    assert rep.passed_count == 4 && rep.failed_count == 1 && !rep.all_passed
+    assert rep.results[0].passed
+    assert rep.results[1].passed
+    assert rep.results[2].passed
+    assert rep.results[3].passed
+    assert !rep.results[4].passed
+}

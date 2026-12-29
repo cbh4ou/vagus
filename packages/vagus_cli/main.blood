@@ -313,6 +313,7 @@ fn print_usage() needs { std.sys.Stdio } {
     let _o3 = outln("  vagus run <strategy.json> --data <file.{jsonl,json,csv}> [--out <dir>] [--permutations <N>] [--workers <W>] [--seed <S>] [--account <file.json>] [--save-db <path>]")
     let _o4 = outln("  vagus plan <strategy.json> --data <file.{jsonl,json,csv}> --account <account.json> [--venue <venue.json>] [--kill-switch]")
     let _o5 = outln("  vagus verify <strategy.json> --data <file.{jsonl,json,csv}> [--permutations <N>] [--seed <S>]")
+    let _o5b = outln("  vagus audit <strategy.json> --data <file.{jsonl,json,csv}> --checks <checks.json>")
     let _o6 = outln("  vagus bench <strategy.json> --data <file.{jsonl,json,csv}> [--permutations 500] [--runs 5] [--workers <W>] [--seed <S>]")
     let _o7 = outln("  vagus sweep <strategy.json> --data <file.{jsonl,json,csv}> --param <key=v1,v2,...> [--metric sharpe]")
     let _o8 = outln("  vagus wfo <strategy.json> --data <file.{jsonl,json,csv}> --param <key=v1,v2,...> [--train 500 --test 180 --step 180] [--metric sharpe]")
@@ -556,36 +557,54 @@ fn cmd_verify(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         let spec = vagus_report.parse_strategy_spec_flex(strat_text)?
         vagus_core.validate_strategy_spec(spec)?
         let ds = load_dataset_auto(data_path, spec.timeframe)?
-        let full = vagus_engine.run_backtest(spec, ds.view_of())
-        let n_bars = full.equity_curve.len()
-
-        let prefix_ok = true
-        let cuts_checked: u64 = 0
-        let mismatch_at: i64 = -1
-        let cuts = [n_bars / 4, n_bars / 2, (n_bars * 3) / 4]
-        for cut in cuts {
-            if (cut < 10 || cut >= n_bars) { continue }
-            let trunc = truncate_series(ds.view_of(), cut)
-            let sub = vagus_engine.run_backtest(spec, trunc.view_of())
-            let check_n = if (sub.equity_curve.len() < cut) { sub.equity_curve.len() } else { cut }
-            for t in 0u64..check_n {
-                let feq = full.equity_curve[t].equity
-                let seq = sub.equity_curve[t].equity
-                if (vagus_core.abs_f64(feq - seq) > 1e-6) {
-                    prefix_ok = false
-                    mismatch_at = t.to_i64()
-                    break
-                }
-            }
-            cuts_checked += 1
-            if (!prefix_ok) { break }
-        }
+        let cuts: Vec<f64> = [0.25, 0.50, 0.75]
+        let pi = vagus_audit.check_prefix_invariance(spec, ds.view_of(), cuts.view_of(), 1e-6)
+        let prefix_ok = pi.passed
+        let cuts_checked = pi.cuts_checked
+        let mismatch_at = pi.mismatch_bar
 
         let mc_cfg = vagus_report.parse_mcpt_config_flex(strat_text)
         let mr = vagus_stats.run_is_mcpt(spec, ds.view_of(), perms, seed, mc_cfg.block_size, mc_cfg.metric, mc_cfg.alpha)
         let verdict = prefix_ok
         let _ok = outln("{\"strategy_id\":\"${vagus_report.json_escape(spec.id)}\",\"prefix_invariant\":${prefix_ok},\"cuts_checked\":${cuts_checked},\"mismatch_bar\":${mismatch_at},\"mcpt_p_value\":${vagus_report.fmt_fixed(mr.p_value, 4)},\"mcpt_deflated_sharpe\":${vagus_report.fmt_fixed(mr.deflated_sharpe, 4)},\"mcpt_passed\":${mr.passed},\"verified\":${verdict}}")
         if (verdict) { 0u8 } else { 1u8 }
+    } catch {
+        e => report_core_err(e),
+    }
+}
+
+fn cmd_audit(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if (args.len() < 2) {
+        errln("usage: vagus audit <strategy.json> --data <file.{jsonl,json,csv}> --checks <checks.json>")
+        return 2u8
+    }
+    let strat_path = args[1]
+    let data_path = ""
+    let checks_path = ""
+    let i: u64 = 2
+    loop {
+        if (i >= args.len()) { break }
+        let a = args[i]
+        if (a == "--data" && i + 1 < args.len()) { data_path = args[i + 1]; i += 2; continue }
+        if (a == "--checks" && i + 1 < args.len()) { checks_path = args[i + 1]; i += 2; continue }
+        i += 1
+    }
+    if (data_path.is_empty() || checks_path.is_empty()) {
+        errln("error: --data and --checks are required")
+        return 2u8
+    }
+    try {
+        let strat_text = read_text(strat_path)?
+        let spec = vagus_report.parse_strategy_spec_flex(strat_text)?
+        vagus_core.validate_strategy_spec(spec)?
+        let ds = load_dataset_auto(data_path, spec.timeframe)?
+        let checks_text = read_text(checks_path)?
+        let checks: Vec<vagus_audit.AuditCheckSpec> = std.json.decode<Vec<vagus_audit.AuditCheckSpec>>(checks_text) catch {
+            std.json.Bad { .. } => fail vagus_core.CoreError.BadJson { msg: "invalid checks JSON array" },
+        }
+        let rep = vagus_audit.run_audit(spec, ds.view_of(), checks.view_of())
+        let _ok = outln(std.json.encode(rep))
+        if (rep.all_passed) { 0u8 } else { 1u8 }
     } catch {
         e => report_core_err(e),
     }
@@ -890,6 +909,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Fs,
     if (cmd == "run") { return provide { std.tasks.PoolTasks } { cmd_run(args.view_of()) } }
     if (cmd == "plan") { return cmd_plan(args.view_of()) }
     if (cmd == "verify") { return cmd_verify(args.view_of()) }
+    if (cmd == "audit") { return cmd_audit(args.view_of()) }
     if (cmd == "bench") { return provide { std.tasks.PoolTasks } { cmd_bench(args.view_of()) } }
     if (cmd == "sweep") { return cmd_sweep(args.view_of()) }
     if (cmd == "wfo") { return cmd_wfo(args.view_of()) }

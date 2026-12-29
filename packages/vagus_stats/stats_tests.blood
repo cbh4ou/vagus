@@ -353,3 +353,43 @@ test "compute_block_bootstrap_ci is deterministic, finite, and ordered" {
     assert vagus_core.approx_eq(lo1, lo2, 1e-12)
     assert vagus_core.approx_eq(hi1, hi2, 1e-12)
 }
+
+test "compute_cscv_pbo exact combinations, dominant edge, and overfit detection" {
+    let n: u64 = 64
+    let good: Vec<f64> = []
+    let bad: Vec<f64> = []
+    let noise: Vec<f64> = []
+    for i in 0u64..n {
+        let wave = 0.005 * std.f64.sin(i.to_f64() * 0.9)
+        good.push(0.015 + wave)
+        bad.push(-0.010 + wave)
+        noise.push(wave)
+    }
+    let mat_good: Vec<Vec<f64>> = [good, bad, noise]
+    let r4 = compute_cscv_pbo(mat_good.view_of(), 4, 252.0)
+    let r6 = compute_cscv_pbo(mat_good.view_of(), 6, 252.0)
+    let r8 = compute_cscv_pbo(mat_good.view_of(), 8, 252.0)
+    assert r4.combinations == 6 && r6.combinations == 20 && r8.combinations == 70
+    assert vagus_core.approx_eq(r8.pbo, 0.0, 1e-12)
+    assert vagus_core.approx_eq(r8.prob_oos_loss, 0.0, 1e-12)
+    assert r8.median_logit > 0.0
+
+    // Deliberately regime-flipped trial (great first half, awful second half) vs steady mild trial.
+    let flip1: Vec<f64> = []
+    let flip2: Vec<f64> = []
+    let steady: Vec<f64> = []
+    for i in 0u64..n {
+        let w = 0.004 * std.f64.sin(i.to_f64() * 1.1)
+        if (i < n / 2) {
+            flip1.push(0.03 + w)
+            flip2.push(-0.03 + w)
+        } else {
+            flip1.push(-0.03 + w)
+            flip2.push(0.03 + w)
+        }
+        steady.push(0.001 + w)
+    }
+    let mat_ov: Vec<Vec<f64>> = [flip1, flip2, steady]
+    let r_ov = compute_cscv_pbo(mat_ov.view_of(), 4, 252.0)
+    assert r_ov.pbo > 0.25
+}

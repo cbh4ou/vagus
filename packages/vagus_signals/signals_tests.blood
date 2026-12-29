@@ -258,3 +258,28 @@ test "golden technical indicator core math invariants (compiler drift guard)" {
 
     assert_golden(ohlcv_obv(cv, vv, okv), 0, 1000.000000000000000, 15150.000000000000000, 1e-10)
 }
+
+test "PSR, MinTRL, and empirical DSR invariants" {
+    assert vagus_core.approx_eq(probabilistic_sharpe(0.0, 0.0, 252, 0.0, 0.0), 0.5, 1e-12)
+    let psr_norm = probabilistic_sharpe(0.10, 0.0, 252, 0.0, 0.0)
+    let psr_fat = probabilistic_sharpe(0.10, 0.0, 252, -1.0, 6.0)
+    assert psr_norm > 0.90
+    assert psr_fat < psr_norm
+
+    // MinTRL round-trips back to requested confidence.
+    let mtrl = min_track_record_length(0.12, 0.0, -0.3, 2.0, 0.95)
+    assert mtrl > 10.0
+    let n_check = std.f64.round(mtrl).to_u64()
+    let psr_at = probabilistic_sharpe(0.12, 0.0, n_check, -0.3, 2.0)
+    assert vagus_core.approx_eq(psr_at, 0.95, 0.01)
+    assert vagus_core.approx_eq(min_track_record_length(0.0, 0.1, 0.0, 0.0, 0.95), 0.0, 1e-12)
+
+    // empirical DSR with trial_sr_var == 0 matches deflated_sharpe identically.
+    let d_orig = deflated_sharpe(0.15, 25, 252, -0.2, 1.5)
+    let d_emp0 = deflated_sharpe_empirical(0.15, 25, 0.0, 252, -0.2, 1.5)
+    let d_emp_hi = deflated_sharpe_empirical(0.15, 25, 0.02, 252, -0.2, 1.5)
+    let d_emp_more = deflated_sharpe_empirical(0.15, 200, 0.02, 252, -0.2, 1.5)
+    assert vagus_core.approx_eq(d_orig, d_emp0, 1e-12)
+    assert d_emp_hi < d_emp0
+    assert d_emp_more < d_emp_hi
+}

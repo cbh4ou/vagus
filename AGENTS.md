@@ -2,7 +2,7 @@ This is the **Vagus** Blood workspace (`toolchain: "0.0.26"`).
 
 - Read `docs/ARCHITECTURE.md` for package boundaries and capability rules.
 - Read `docs/schemas.md` for the single canonical JSON contract shared across all packages.
-- Keep pure core packages (`vagus_core`, `vagus_signals`, `vagus_risk`, `vagus_engine`, `vagus_stats`, `vagus_report`, `vagus_lob`, `vagus_abi`) strictly `caps: []`.
+- Keep pure core packages (`vagus_core`, `vagus_signals`, `vagus_risk`, `vagus_engine`, `vagus_stats`, `vagus_report`, `vagus_lob`, `vagus_audit`, `vagus_abi`) strictly `caps: []`.
 - Never add secrets, credentials, or private repository references.
 - Every directory under `examples/` MUST have a short `README.md` explaining what the example is, what it demonstrates, and how to run it; keep `examples/README.md` updated as an index when adding new examples.
 - Keep browser UI components isolated in the zero-dependency ES-module package `packages/vagus-ui/` (never mix UI code into pure Blood `caps: []` packages).

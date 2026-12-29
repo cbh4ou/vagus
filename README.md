@@ -32,7 +32,8 @@ Example output (real multi-year Coinbase daily bars, 2021–2026):
 ## Capabilities
 
 - **Zero-lookahead strategy engine (`vagus_signals`, `vagus_engine`):** Declarative multi-sleeve `StrategySpec` JSON, recursive expression AST (`expr.blood`), 25+ warmup-preserving TA batch indicators, causal UTC OHLCV resampling (`1m..1w`), discrete signal and stateful order simulation (`market`, `limit`, `stop`, `stop_trail`, `bracket`, `oco_group`), fees, funding, and slippage.
-- **Statistical validation (`vagus_stats`):** Seeded multicore IS-MCPT and WF-MCPT, Deflated Sharpe Ratio, parameter grid sweeps (`sweep`), walk-forward optimization (`wfo`), CV splitters (`is_oos`, `rolling`, `expanding`, `purged_embargo`), return analytics with monthly returns, and composable path generators (`vagus_permute_bars_json`: `bar_perm`, `block_perm`, `stationary_bootstrap`).
+- **Statistical validation (`vagus_stats`):** Seeded multicore IS-MCPT and WF-MCPT, Deflated Sharpe Ratio (`deflated_sharpe` and empirical-variance `deflated_sharpe_empirical`), Probabilistic Sharpe Ratio (`probabilistic_sharpe`), Min Track Record Length (`min_track_record_length`), exact CSCV / Probability of Backtest Overfitting (`vagus_cscv_pbo_json`), parameter grid sweeps (`sweep`), walk-forward optimization (`wfo`), CV splitters (`is_oos`, `rolling`, `expanding`, `purged_embargo`), return analytics with monthly returns, and composable path generators (`vagus_permute_bars_json`: `bar_perm`, `block_perm`, `stationary_bootstrap`).
+- **User-configured audits & stress harnesses (`vagus_audit`):** Optional `caps: []` package exposing `check_prefix_invariance`, `run_friction_stress`, `run_tail_concentration`, `run_param_sensitivity`, and `run_audit` (`vagus audit` / `vagus_audit_json`) — zero hardcoded policies; callers supply the exact checks and thresholds appropriate for their strategy ([`examples/audit/README.md`](examples/audit/README.md)).
 - **Pre-trade risk governor & canonical plans (`vagus_risk`):** Pure-math checks (drawdown throttle/halt, daily loss limit, max order notional, gross/net/symbol caps, optional perp margin and liquidation floors, `kill_switch`) emitting 3-phase `ExecutionPlan` JSON (`phase: 1` `reduce_only` closes strictly precede `phase: 3` opens) with FIX/OMS-style `TradeIntent` fields (`time_in_force`, `post_only`, `stop_price`, `contingency`, `max_slippage_bps`, `exec_algo`, `position_side`, `client_order_id`).
 - **Optional L2 microstructure simulator (`vagus_lob`):** Integer-tick `L2Book`, dual-clock entry/response latency, `RiskAdverse` and `PowerProb` queue models, `Gtc`/`Gtx`/`Ioc`/`Fok`, maker rebates, and taker fees (`vagus_lob_replay_json`).
 - **Multiple runtime surfaces:** Native CLI (`dist/vagus`), C11 shared library + header (`dist/libvagus.so`, `dist/vagus.h`), zero-dependency Python `ctypes` bridge with `VGBN v1` binary columnar encoding, freestanding `dist/vagus.wasm`, stdio MCP server (`vagus mcp`), and zero-dependency ES-module Web Components ([`packages/vagus-ui/`](packages/vagus-ui/README.md)).
@@ -40,8 +41,8 @@ Example output (real multi-year Coinbase daily bars, 2021–2026):
 ### Limitations & Scope
 
 - **No built-in live exchange execution or key custody:** Because pure core packages enforce `caps: []` at compile time, Vagus never opens sockets, stores API keys, or signs live orders. Connect it to your exchange, broker, OMS, or DEX via a thin Execution Router ([docs/routers.md](docs/routers.md)).
-- **Blood compiler is alpha (`v0.0.26`):** Core math is guarded by 72 zero-dependency unit, golden-number, and property tests (`blood test`) to catch compiler regressions.
-- **Wasm bundle size:** Uncompressed `dist/vagus.wasm` is `1,475,237 B` (~`1.48 MB`), suitable for web apps and workers rather than tiny edge snippets.
+- **Blood compiler is alpha (`v0.0.26`):** Core math is guarded by 78 zero-dependency unit, golden-number, and property tests (`blood test`) to catch compiler regressions.
+- **Wasm bundle size:** Uncompressed `dist/vagus.wasm` is `1,545,037 B` (~`1.55 MB`), suitable for web apps and workers rather than tiny edge snippets.
 - **CLI version string:** `./dist/vagus version` currently prints `vagus 0.2.0 (schema 1.0)`.
 
 ## Real Examples
@@ -164,6 +165,7 @@ Verified from [`packages/vagus_cli/main.blood`](packages/vagus_cli/main.blood):
 | `run` | `vagus run <strategy.json> --data <file.{jsonl,json,csv}> [--out <dir>] [--permutations <N>] [--workers <W>] [--seed <S>] [--account <file.json>] [--save-db <path>]` |
 | `plan` | `vagus plan <strategy.json> --data <file> --account <account.json> [--venue <venue.json>] [--kill-switch]` |
 | `verify` | `vagus verify <strategy.json> --data <file> [--permutations <N>] [--seed <S>]` |
+| `audit` | `vagus audit <strategy.json> --data <file> --checks <checks.json>` |
 | `bench` | `vagus bench <strategy.json> --data <file> [--permutations 500] [--runs 5] [--workers <W>] [--seed <S>]` |
 | `sweep` | `vagus sweep <strategy.json> --data <file> --param <key=v1,v2,...> [--metric sharpe]` |
 | `wfo` | `vagus wfo <strategy.json> --data <file> --param <key=v1,v2,...> [--train 500 --test 180 --step 180] [--metric sharpe]` |
@@ -200,6 +202,7 @@ Verified from [`packages/vagus_cli/main.blood`](packages/vagus_cli/main.blood):
 | `packages/vagus_stats` | `[]` | IS/WF-MCPT, curve fan bands, DSR, sweeps, WFO, CV splitters, return analytics, stationary bootstrap. |
 | `packages/vagus_report` | `[]` | Flexible JSON/dataset parsers, deterministic SVG dashboard and Markdown tearsheet emission. |
 | `packages/vagus_lob` | `[]` | Optional integer-tick L2 order book, queue-position models, and dual-clock fill simulator. |
+| `packages/vagus_audit` | `[]` | Optional zero-hardcoded-policy stress harnesses (`prefix_invariance`, friction, tail, sensitivity) and `run_audit`. |
 | `packages/vagus_abi` | `[]` | Non-generic `@export` C11 `cdylib` (`vagus.h`) and freestanding `wasm32-unknown` (`vagus.wasm`) exports (ABI v2). |
 | `packages/vagus_cli` | `[.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]` | CLI entry point, parallel MCPT runner, `bsqlite` run history. |
 | `packages/vagus_server` | `[.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]` | HTTP/1.1 + WebSocket server for Vagus Studio and `@vagus/ui`. |

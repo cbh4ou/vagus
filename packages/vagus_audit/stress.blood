@@ -1,0 +1,314 @@
+namespace vagus_audit
+
+// Standalone pure-Blood (caps: [], zero unsafe) strategy stress & integrity primitives.
+// No hardcoded pass/fail policies: callers supply all parameters and thresholds.
+
+@derive(std.Json, Copy)
+pub struct PrefixInvarianceResult {
+    pub passed: bool,
+    pub cuts_checked: u64,
+    pub mismatch_bar: i64,
+    pub max_abs_diff: f64,
+    pub tol: f64,
+}
+
+fn truncate_series_list(series_list: [vagus_core.BarSeries], cut: u64) -> Vec<vagus_core.BarSeries> {
+    let out: Vec<vagus_core.BarSeries> = []
+    for s in series_list {
+        let take = if (cut < s.bars.len()) { cut } else { s.bars.len() }
+        let bars: Vec<vagus_core.Bar> = Vec.with_capacity(take)
+        for i in 0u64..take {
+            bars.push(s.bars[i])
+        }
+        out.push(vagus_core.BarSeries {
+            symbol: s.symbol.clone(),
+            asset_class: s.asset_class.clone(),
+            timeframe: s.timeframe.clone(),
+            bars: bars,
+        })
+    }
+    out
+}
+
+pub fn check_prefix_invariance(
+    spec: vagus_core.StrategySpec,
+    series_list: [vagus_core.BarSeries],
+    cut_fracs: [f64],
+    tol: f64,
+) -> PrefixInvarianceResult {
+    let full = vagus_engine.run_backtest(spec, series_list)
+    let n_bars = full.equity_curve.len()
+    let eff_tol = if (vagus_core.is_finite(tol) && tol > 0.0) { tol } else { 1e-6 }
+    let fracs: Vec<f64> = []
+    if (cut_fracs.is_empty()) {
+        fracs.push(0.25)
+        fracs.push(0.50)
+        fracs.push(0.75)
+    } else {
+        for f in cut_fracs {
+            fracs.push(f)
+        }
+    }
+
+    let passed = true
+    let cuts_checked: u64 = 0
+    let mismatch_at: i64 = -1
+    let max_diff = 0.0
+
+    for frac in fracs {
+        let cf = vagus_core.clamp_f64(frac, 0.05, 0.99)
+        let cut = std.f64.floor(n_bars.to_f64() * cf).to_u64()
+        if (cut < 10 || cut >= n_bars) { continue }
+        let trunc = truncate_series_list(series_list, cut)
+        let sub = vagus_engine.run_backtest(spec, trunc.view_of())
+        let check_n = if (sub.equity_curve.len() < cut) { sub.equity_curve.len() } else { cut }
+        for t in 0u64..check_n {
+            let diff = vagus_core.abs_f64(full.equity_curve[t].equity - sub.equity_curve[t].equity)
+            if (diff > max_diff) { max_diff = diff }
+            if (diff > eff_tol && passed) {
+                passed = false
+                mismatch_at = t.to_i64()
+            }
+        }
+        cuts_checked += 1
+        if (!passed) { break }
+    }
+
+    PrefixInvarianceResult {
+        passed: passed,
+        cuts_checked: cuts_checked,
+        mismatch_bar: mismatch_at,
+        max_abs_diff: max_diff,
+        tol: eff_tol,
+    }
+}
+
+@derive(std.Json, Copy)
+pub struct FrictionScenario {
+    pub fee_mult: f64,
+    pub slip_mult: f64,
+    pub total_return_frac: f64,
+    pub sharpe: f64,
+    pub max_drawdown_frac: f64,
+    pub total_fees: f64,
+    pub total_slippage: f64,
+}
+
+@derive(std.Json)
+pub struct FrictionStressResult {
+    pub scenarios: Vec<FrictionScenario>,
+}
+
+pub fn run_friction_stress(
+    spec: vagus_core.StrategySpec,
+    series_list: [vagus_core.BarSeries],
+    fee_mults: [f64],
+    slip_mults: [f64],
+) -> FrictionStressResult {
+    let n = if (fee_mults.len() < slip_mults.len()) { fee_mults.len() } else { slip_mults.len() }
+    let scenarios: Vec<FrictionScenario> = []
+    for i in 0u64..n {
+        let fm = vagus_core.max_f64(vagus_core.finite_or(fee_mults[i], 1.0), 0.0)
+        let sm = vagus_core.max_f64(vagus_core.finite_or(slip_mults[i], 1.0), 0.0)
+        let stressed = spec.clone()
+        stressed.slippage_bps = stressed.slippage_bps * sm
+        for vi in 0u64..stressed.venues.len() {
+            stressed.venues[vi].maker_fee_bps = stressed.venues[vi].maker_fee_bps * fm
+            stressed.venues[vi].taker_fee_bps = stressed.venues[vi].taker_fee_bps * fm
+        }
+        let bt = vagus_engine.run_backtest(stressed, series_list)
+        scenarios.push(FrictionScenario {
+            fee_mult: fm,
+            slip_mult: sm,
+            total_return_frac: bt.metrics.total_return_frac,
+            sharpe: bt.metrics.sharpe,
+            max_drawdown_frac: bt.metrics.max_drawdown_frac,
+            total_fees: bt.metrics.total_fees,
+            total_slippage: bt.metrics.total_slippage,
+        })
+    }
+    FrictionStressResult { scenarios: scenarios }
+}
+
+@derive(std.Json, Copy)
+pub struct TailDropPoint {
+    pub drop_top_frac: f64,
+    pub dropped_count: u64,
+    pub total_return_frac: f64,
+    pub sharpe: f64,
+}
+
+@derive(std.Json)
+pub struct TailConcentrationResult {
+    pub n_obs: u64,
+    pub base_return_frac: f64,
+    pub base_sharpe: f64,
+    pub points: Vec<TailDropPoint>,
+}
+
+fn sift_down_desc(mut a: Vec<f64>, start: u64, end: u64) {
+    let root = start
+    loop () {
+        let left = root * 2 + 1
+        if (left > end) { break }
+        let swap_idx = root
+        if (a[swap_idx] > a[left]) { swap_idx = left }
+        let right = left + 1
+        if (right <= end && a[swap_idx] > a[right]) { swap_idx = right }
+        if (swap_idx == root) { break }
+        let tmp = a[root]
+        a[root] = a[swap_idx]
+        a[swap_idx] = tmp
+        root = swap_idx
+    }
+}
+
+fn sort_f64_desc(xs: [f64]) -> Vec<f64> {
+    let out: Vec<f64> = Vec.with_capacity(xs.len())
+    for x in xs {
+        out.push(vagus_core.finite_or(x, 0.0))
+    }
+    let n = out.len()
+    if (n <= 1) { return out }
+    let start: u64 = (n - 2) / 2
+    loop () {
+        sift_down_desc(mut out, start, n - 1)
+        if (start == 0) { break }
+        start -= 1
+    }
+    let end: u64 = n - 1
+    while (end > 0) {
+        let tmp = out[end]
+        out[end] = out[0]
+        out[0] = tmp
+        end -= 1
+        sift_down_desc(mut out, 0, end)
+    }
+    out
+}
+
+fn comp_return(rets: [f64]) -> f64 {
+    let eq = 1.0
+    for r in rets {
+        eq = eq * (1.0 + vagus_core.finite_or(r, 0.0))
+        if (eq <= 1e-9) { eq = 1e-9 }
+    }
+    eq - 1.0
+}
+
+pub fn run_tail_concentration(
+    bar_returns: [f64],
+    annualization_bars: f64,
+    drop_top_fracs: [f64],
+) -> TailConcentrationResult {
+    let n = bar_returns.len()
+    let base_ret = comp_return(bar_returns)
+    let base_sr = vagus_signals.sharpe(bar_returns, annualization_bars, 0.0)
+    let sorted_desc = sort_f64_desc(bar_returns)
+    let points: Vec<TailDropPoint> = []
+
+    for frac_raw in drop_top_fracs {
+        let frac = vagus_core.clamp_f64(vagus_core.finite_or(frac_raw, 0.0), 0.0, 0.5)
+        let k_raw = std.f64.ceil(n.to_f64() * frac).to_u64()
+        let k = if (frac > 0.0 && n > 3 && k_raw == 0) { 1u64 } else { k_raw }
+        if (k + 2 >= n) {
+            points.push(TailDropPoint { drop_top_frac: frac, dropped_count: 0, total_return_frac: base_ret, sharpe: base_sr })
+            continue
+        }
+        // Only drop the k largest observations (sorted_desc[k..n]).
+        let rem: Vec<f64> = Vec.with_capacity(n - k)
+        for i in k..n {
+            rem.push(sorted_desc[i])
+        }
+        points.push(TailDropPoint {
+            drop_top_frac: frac,
+            dropped_count: k,
+            total_return_frac: comp_return(rem.view_of()),
+            sharpe: vagus_signals.sharpe(rem.view_of(), annualization_bars, 0.0),
+        })
+    }
+
+    TailConcentrationResult {
+        n_obs: n,
+        base_return_frac: base_ret,
+        base_sharpe: base_sr,
+        points: points,
+    }
+}
+
+@derive(std.Json, Copy)
+pub struct ParamSensRow {
+    pub delta_frac: f64,
+    pub value: f64,
+    pub score: f64,
+}
+
+@derive(std.Json)
+pub struct ParamSensitivityResult {
+    pub param_key: str,
+    pub metric: str,
+    pub base_value: f64,
+    pub base_score: f64,
+    pub min_neighbor_score: f64,
+    pub max_neighbor_score: f64,
+    pub retention_ratio: f64,
+    pub rows: Vec<ParamSensRow>,
+}
+
+pub fn run_param_sensitivity(
+    spec: vagus_core.StrategySpec,
+    series_list: [vagus_core.BarSeries],
+    param_key: str,
+    base_value: f64,
+    delta_fracs: [f64],
+    metric: str,
+) -> ParamSensitivityResult {
+    let m = vagus_engine.build_market_view(series_list)
+    let ov_base: Vec<vagus_stats.ParamOverride> = [vagus_stats.ParamOverride { key: param_key.clone(), value: base_value }]
+    let base_spec = vagus_stats.apply_param_overrides(spec, ov_base.view_of())
+    let base_root = vagus_engine.compile_strategy_spec(base_spec)
+    let base_score = vagus_engine.run_backtest_score_only(base_spec, base_root, m, metric)
+
+    let rows: Vec<ParamSensRow> = []
+    let min_nb = base_score
+    let max_nb = base_score
+    let saw_nb = false
+
+    for d in delta_fracs {
+        let v = base_value * (1.0 + d)
+        let ovs: Vec<vagus_stats.ParamOverride> = [vagus_stats.ParamOverride { key: param_key.clone(), value: v }]
+        let sp = vagus_stats.apply_param_overrides(spec, ovs.view_of())
+        let rt = vagus_engine.compile_strategy_spec(sp)
+        let sc = vagus_engine.run_backtest_score_only(sp, rt, m, metric)
+        rows.push(ParamSensRow { delta_frac: d, value: v, score: sc })
+        if (vagus_core.abs_f64(d) > 1e-9) {
+            if (!saw_nb) {
+                min_nb = sc
+                max_nb = sc
+                saw_nb = true
+            } else {
+                if (sc < min_nb) { min_nb = sc }
+                if (sc > max_nb) { max_nb = sc }
+            }
+        }
+    }
+
+    let retention = if (base_score > 1e-9) {
+        min_nb / base_score
+    } else if (min_nb >= base_score) {
+        1.0
+    } else {
+        0.0
+    }
+
+    ParamSensitivityResult {
+        param_key: param_key.clone(),
+        metric: metric.clone(),
+        base_value: base_value,
+        base_score: base_score,
+        min_neighbor_score: min_nb,
+        max_neighbor_score: max_nb,
+        retention_ratio: vagus_core.finite_or(retention, 0.0),
+        rows: rows,
+    }
+}
