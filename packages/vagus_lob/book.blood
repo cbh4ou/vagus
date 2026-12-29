@@ -1,0 +1,213 @@
+namespace vagus_lob
+
+// Integer-tick Level-2 market-by-price order book with cached BBO and
+// microstructure analytics (mid, spread, microprice, top-N imbalance).
+
+pub struct L2Book {
+    pub bids: Map<i64, f64>,
+    pub asks: Map<i64, f64>,
+    pub tick_size: f64,
+    pub best_bid_tick: i64,
+    pub best_ask_tick: i64,
+    pub has_bid: bool,
+    pub has_ask: bool,
+}
+
+pub fn book_new(tick_size: f64) -> L2Book {
+    let ts = if (tick_size > 0.0 && vagus_core.is_finite(tick_size)) { tick_size } else { 0.01 }
+    L2Book {
+        bids: Map.new(),
+        asks: Map.new(),
+        tick_size: ts,
+        best_bid_tick: 0,
+        best_ask_tick: 0,
+        has_bid: false,
+        has_ask: false,
+    }
+}
+
+pub fn book_qty_at(b: L2Book, side: Side, price_tick: i64) -> f64 {
+    match side {
+        .Buy => b.bids.lookup(price_tick) ?? 0.0,
+        .Sell => b.asks.lookup(price_tick) ?? 0.0,
+    }
+}
+
+fn rescan_best_bid(mut b: L2Book) {
+    let found = false
+    let best: i64 = 0
+    for k in b.bids.keys_view() {
+        let q = b.bids.lookup(k) ?? 0.0
+        if (q <= 1e-12) { continue }
+        if (!found || k > best) {
+            best = k
+            found = true
+        }
+    }
+    b.has_bid = found
+    b.best_bid_tick = best
+}
+
+fn rescan_best_ask(mut b: L2Book) {
+    let found = false
+    let best: i64 = 0
+    for k in b.asks.keys_view() {
+        let q = b.asks.lookup(k) ?? 0.0
+        if (q <= 1e-12) { continue }
+        if (!found || k < best) {
+            best = k
+            found = true
+        }
+    }
+    b.has_ask = found
+    b.best_ask_tick = best
+}
+
+pub fn book_clear_side(mut b: L2Book, side: Side) {
+    match side {
+        .Buy => {
+            b.bids = Map.new()
+            b.has_bid = false
+            b.best_bid_tick = 0
+        },
+        .Sell => {
+            b.asks = Map.new()
+            b.has_ask = false
+            b.best_ask_tick = 0
+        },
+    }
+}
+
+// Sets absolute depth at `price_tick`; removes level when qty <= 1e-12.
+// Returns previous quantity at that tick.
+pub fn book_set_level(mut b: L2Book, side: Side, price_tick: i64, qty: f64) -> f64 {
+    let clean_q = if (vagus_core.is_finite(qty) && qty > 1e-12) { qty } else { 0.0 }
+    match side {
+        .Buy => {
+            let prev = b.bids.lookup(price_tick) ?? 0.0
+            if (clean_q <= 0.0) {
+                let _rm = b.bids.remove(price_tick)
+                if (b.has_bid && price_tick == b.best_bid_tick) {
+                    rescan_best_bid(mut b)
+                }
+            } else {
+                b.bids.insert(price_tick, clean_q)
+                if (!b.has_bid || price_tick > b.best_bid_tick) {
+                    b.best_bid_tick = price_tick
+                    b.has_bid = true
+                }
+            }
+            prev
+        },
+        .Sell => {
+            let prev = b.asks.lookup(price_tick) ?? 0.0
+            if (clean_q <= 0.0) {
+                let _rm = b.asks.remove(price_tick)
+                if (b.has_ask && price_tick == b.best_ask_tick) {
+                    rescan_best_ask(mut b)
+                }
+            } else {
+                b.asks.insert(price_tick, clean_q)
+                if (!b.has_ask || price_tick < b.best_ask_tick) {
+                    b.best_ask_tick = price_tick
+                    b.has_ask = true
+                }
+            }
+            prev
+        },
+    }
+}
+
+pub fn book_mid(b: L2Book) -> f64 {
+    if (b.has_bid && b.has_ask) {
+        0.5 * (b.best_bid_tick.to_f64() + b.best_ask_tick.to_f64()) * b.tick_size
+    } else if (b.has_bid) {
+        b.best_bid_tick.to_f64() * b.tick_size
+    } else if (b.has_ask) {
+        b.best_ask_tick.to_f64() * b.tick_size
+    } else {
+        0.0
+    }
+}
+
+pub fn book_spread_ticks(b: L2Book) -> i64 {
+    if (b.has_bid && b.has_ask) {
+        b.best_ask_tick - b.best_bid_tick
+    } else {
+        0
+    }
+}
+
+pub fn book_microprice(b: L2Book) -> f64 {
+    if (!b.has_bid || !b.has_ask) {
+        return book_mid(b)
+    }
+    let bid_q = book_qty_at(b, .Buy, b.best_bid_tick)
+    let ask_q = book_qty_at(b, .Sell, b.best_ask_tick)
+    let tot = bid_q + ask_q
+    if (tot <= 1e-12) {
+        return book_mid(b)
+    }
+    let bid_p = b.best_bid_tick.to_f64() * b.tick_size
+    let ask_p = b.best_ask_tick.to_f64() * b.tick_size
+    (bid_p * ask_q + ask_p * bid_q) / tot
+}
+
+pub fn book_top_levels(b: L2Book, side: Side, depth: u64) -> Vec<BookLevel> {
+    let all: Vec<BookLevel> = []
+    match side {
+        .Buy => {
+            for k in b.bids.keys_view() {
+                let q = b.bids.lookup(k) ?? 0.0
+                if (q > 1e-12) {
+                    all.push(BookLevel { price_tick: k, price: k.to_f64() * b.tick_size, qty: q })
+                }
+            }
+        },
+        .Sell => {
+            for k in b.asks.keys_view() {
+                let q = b.asks.lookup(k) ?? 0.0
+                if (q > 1e-12) {
+                    all.push(BookLevel { price_tick: k, price: k.to_f64() * b.tick_size, qty: q })
+                }
+            }
+        },
+    }
+    // Sort descending for bids, ascending for asks (selection sort; small active ladder).
+    let n = all.len()
+    for i in 0u64..n {
+        let best = i
+        for j in (i + 1)..n {
+            let take = match side {
+                .Buy => all[j].price_tick > all[best].price_tick,
+                .Sell => all[j].price_tick < all[best].price_tick,
+            }
+            if (take) { best = j }
+        }
+        if (best != i) {
+            let tmp = all[i]
+            all[i] = all[best]
+            all[best] = tmp
+        }
+    }
+    if (depth == 0 || n <= depth) {
+        return all
+    }
+    let out: Vec<BookLevel> = Vec.with_capacity(depth)
+    for i in 0u64..depth {
+        out.push(all[i])
+    }
+    out
+}
+
+pub fn book_imbalance(b: L2Book, levels: u64) -> f64 {
+    let d = if (levels < 1) { 1u64 } else { levels }
+    let bids = book_top_levels(b, .Buy, d)
+    let asks = book_top_levels(b, .Sell, d)
+    let bv = 0.0
+    let av = 0.0
+    for lv in bids { bv += lv.qty }
+    for lv in asks { av += lv.qty }
+    let tot = bv + av
+    if (tot <= 1e-12) { 0.0 } else { (bv - av) / tot }
+}
