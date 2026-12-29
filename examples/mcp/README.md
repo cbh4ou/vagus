@@ -57,10 +57,18 @@ All tool inputs and outputs follow the canonical v1.0 contract in [docs/schemas.
 
 | Tool | Purpose |
 | --- | --- |
-| `vagus_validate` | Validate a `StrategySpec`, `AccountState`, or `VenueRules` JSON payload against v1.0 invariants (finite floats, ascending timestamps, valid caps). |
-| `vagus_backtest` | Run a zero-lookahead multi-sleeve causal backtest and return `BacktestResult` (equity curve, fills, sleeve attribution, `PerfMetrics`). |
-| `vagus_mcpt` | Run seeded Monte Carlo Permutation Testing (`IS-MCPT` / `WF-MCPT`) returning `McptResult` (`p_value`, `deflated_sharpe`, `ci_lower_95`, `ci_upper_95`, `null_scores_sample`). |
-| `vagus_plan` | Feed a `StrategySpec` and `AccountState` through the Vagal Brake to emit a sequenced, venue-legal `ExecutionPlan` (`Phase 1` `reduce_only` closes/trims → `Phase 3` opens/resizes). |
+| `list_presets` | List bundled strategy presets in `examples/presets/`. |
+| `validate_strategy` | Validate a `StrategySpec` JSON object, string, or file path against canonical v1.0 schema invariants. |
+| `run_backtest` | Run a zero-lookahead multi-sleeve causal backtest (`.json`, `.jsonl`, or `.csv` `data_path`) and return `BacktestResult` (+ optional inline MCPT). |
+| `run_mcpt` | Run seeded IS-MCPT returning `McptResult` (`p_value`, `deflated_sharpe`, bootstrap CIs, histogram). |
+| `run_mcpt_curves` | Run IS-MCPT with per-bar percentile fan bands (`p05–p95`) and sampled simulation paths, or WF-MCPT. |
+| `run_split_eval` | Evaluate a strategy across `is_oos`, `rolling`, `expanding`, or `purged_embargo` CV splits with stitched OOS equity. |
+| `run_analytics` | Compute return analytics (`Sharpe`, `Sortino`, `Omega`, `Ulcer Index`, `UPI`, `Tail Ratio`, `Kelly`, `VaR/CVaR`, `Alpha/Beta`, monthly returns, rolling Sharpe). |
+| `run_audit` | Run a user-configured `AuditCheckSpec[]` checklist (`checks` or `checks_path`) with zero hardcoded policies. |
+| `compute_cscv_pbo` | Compute exact CSCV / Probability of Backtest Overfitting over a `trial_returns` matrix. |
+| `permute_bars` | Generate synchronized multi-asset resampled bars (`bar_perm`, `block_perm`, or `stationary_bootstrap`). |
+| `plan_rebalance` | Feed a `StrategySpec` and `AccountState` through the Vagal Brake to emit a sequenced `ExecutionPlan` (`Phase 1` `reduce_only` closes → `Phase 3` opens; supports `kill_switch`). |
+| `render_dashboard_svg` | Render a 4-panel dark-mode `1200×720` Portfolio Dashboard SVG. |
 
 ## 4. Example Agent Prompts
 
