@@ -1,0 +1,452 @@
+namespace vagus_lob
+
+// Dual-clock exchange simulator with L2 queue-position tracking (RiskAdverse
+// and PowerProb models), GTC/GTX/IOC/FOK matching, latency races, and exact
+// cash/position/PnL conservation. Pure Blood, caps: [], zero unsafe.
+
+pub struct LobSim {
+    pub cfg: LobConfig,
+    pub book: L2Book,
+    pub orders: Vec<LobOrder>,
+    pub fills: Vec<LobFill>,
+    pub next_order_id: u64,
+    pub last_exch_ts_ns: i64,
+    pub cash: f64,
+    pub position: f64,
+    pub avg_entry: f64,
+    pub realized_pnl: f64,
+    pub fees_paid: f64,
+    pub maker_fills: u64,
+    pub taker_fills: u64,
+}
+
+pub fn lob_sim_new(cfg: LobConfig) -> LobSim {
+    let ts = cfg.tick_size
+    let init_cash = cfg.initial_cash
+    LobSim {
+        cfg: cfg.clone(),
+        book: book_new(ts),
+        orders: [],
+        fills: [],
+        next_order_id: 1u64,
+        last_exch_ts_ns: 0,
+        cash: init_cash,
+        position: 0.0,
+        avg_entry: 0.0,
+        realized_pnl: 0.0,
+        fees_paid: 0.0,
+        maker_fills: 0u64,
+        taker_fills: 0u64,
+    }
+}
+
+pub fn lob_submit_order(
+    mut sim: LobSim,
+    side: Side,
+    price_tick: i64,
+    qty: f64,
+    tif: TimeInForce,
+    local_ts_ns: i64,
+) -> u64 {
+    let id = sim.next_order_id
+    sim.next_order_id += 1
+    let entry_lat = if (sim.cfg.latency.entry_ns > 0) { sim.cfg.latency.entry_ns } else { 0 }
+    sim.orders.push(LobOrder {
+        id: id,
+        side: side,
+        price_tick: price_tick,
+        qty: vagus_core.max_f64(qty, 0.0),
+        filled_qty: 0.0,
+        tif: tif,
+        status: .PendingNew,
+        queue_ahead: 0.0,
+        submit_local_ts_ns: local_ts_ns,
+        exch_arrive_ts_ns: local_ts_ns + entry_lat,
+        cancel_arrive_ts_ns: -1,
+        local_ack_ts_ns: -1,
+    })
+    id
+}
+
+pub fn lob_cancel_order(mut sim: LobSim, order_id: u64, local_ts_ns: i64) -> bool {
+    let entry_lat = if (sim.cfg.latency.entry_ns > 0) { sim.cfg.latency.entry_ns } else { 0 }
+    for i in 0u64..sim.orders.len() {
+        let st = sim.orders[i].status
+        if (sim.orders[i].id == order_id && (st == .PendingNew || st == .New || st == .PartiallyFilled)) {
+            sim.orders[i].cancel_arrive_ts_ns = local_ts_ns + entry_lat
+            return true
+        }
+    }
+    false
+}
+
+fn record_lob_fill(
+    mut sim: LobSim,
+    order_idx: u64,
+    ts_ns: i64,
+    price_tick: i64,
+    qty: f64,
+    is_maker: bool,
+) {
+    if (qty <= 1e-12) { return }
+    let side = sim.orders[order_idx].side
+    let ord_id = sim.orders[order_idx].id
+    let fill_px = price_tick.to_f64() * sim.book.tick_size
+    let fee_bps = if (is_maker) { sim.cfg.maker_fee_bps } else { sim.cfg.taker_fee_bps }
+    let fee = qty * fill_px * (fee_bps / 10000.0)
+    let sign = match side { .Buy => 1.0, .Sell => -1.0 }
+    let signed_dq = sign * qty
+
+    let old_q = sim.position
+    let new_q = old_q + signed_dq
+    let rpnl = 0.0
+    if (old_q * signed_dq < 0.0) {
+        let abs_old = vagus_core.abs_f64(old_q)
+        let closed_q = vagus_core.min_f64(abs_old, qty)
+        let old_sign = if (old_q > 0.0) { 1.0 } else { -1.0 }
+        rpnl = (fill_px - sim.avg_entry) * old_sign * closed_q
+        sim.realized_pnl += rpnl
+        if (vagus_core.abs_f64(new_q) <= 1e-12) {
+            new_q = 0.0
+            sim.avg_entry = 0.0
+        } else if (old_q * new_q < 0.0) {
+            sim.avg_entry = fill_px
+        }
+    } else {
+        let abs_old = vagus_core.abs_f64(old_q)
+        let abs_new = vagus_core.abs_f64(new_q)
+        if (abs_new > 1e-12) {
+            sim.avg_entry = (abs_old * sim.avg_entry + qty * fill_px) / abs_new
+        }
+    }
+
+    sim.position = new_q
+    sim.cash = sim.cash - signed_dq * fill_px - fee
+    sim.fees_paid += fee
+    if (is_maker) { sim.maker_fills += 1 } else { sim.taker_fills += 1 }
+
+    sim.orders[order_idx].filled_qty += qty
+    let resp_lat = if (sim.cfg.latency.response_ns > 0) { sim.cfg.latency.response_ns } else { 0 }
+    sim.orders[order_idx].local_ack_ts_ns = ts_ns + resp_lat
+    if (sim.orders[order_idx].filled_qty + 1e-12 >= sim.orders[order_idx].qty) {
+        sim.orders[order_idx].status = .Filled
+    } else {
+        sim.orders[order_idx].status = .PartiallyFilled
+    }
+
+    sim.fills.push(LobFill {
+        ts_ns: ts_ns,
+        order_id: ord_id,
+        side: side,
+        price_tick: price_tick,
+        price: fill_px,
+        qty: qty,
+        is_maker: is_maker,
+        fee: fee,
+        realized_pnl: rpnl,
+    })
+}
+
+fn contra_side(s: Side) -> Side {
+    match s { .Buy => .Sell, .Sell => .Buy }
+}
+
+fn available_marketable_depth(b: L2Book, side: Side, limit_tick: i64) -> f64 {
+    let cs = contra_side(side)
+    let levels = book_top_levels(b, cs, 0)
+    let total = 0.0
+    for lv in levels {
+        let ok = match side {
+            .Buy => lv.price_tick <= limit_tick,
+            .Sell => lv.price_tick >= limit_tick,
+        }
+        if (ok) { total += lv.qty } else { break }
+    }
+    total
+}
+
+fn sweep_contra_book(mut sim: LobSim, order_idx: u64, ts_ns: i64) {
+    let side = sim.orders[order_idx].side
+    let limit_tick = sim.orders[order_idx].price_tick
+    let cs = contra_side(side)
+    let levels = book_top_levels(sim.book, cs, 0)
+    for lv in levels {
+        let rem = sim.orders[order_idx].qty - sim.orders[order_idx].filled_qty
+        if (rem <= 1e-12) { break }
+        let ok = match side {
+            .Buy => lv.price_tick <= limit_tick,
+            .Sell => lv.price_tick >= limit_tick,
+        }
+        if (!ok) { break }
+        let take = vagus_core.min_f64(rem, lv.qty)
+        let _prev = book_set_level(mut sim.book, cs, lv.price_tick, lv.qty - take)
+        record_lob_fill(mut sim, order_idx, ts_ns, lv.price_tick, take, false)
+    }
+}
+
+fn is_marketable(b: L2Book, side: Side, price_tick: i64) -> bool {
+    match side {
+        .Buy => b.has_ask && price_tick >= b.best_ask_tick,
+        .Sell => b.has_bid && price_tick <= b.best_bid_tick,
+    }
+}
+
+fn activate_order(mut sim: LobSim, i: u64, exch_ts_ns: i64) {
+    let side = sim.orders[i].side
+    let pt = sim.orders[i].price_tick
+    let qty = sim.orders[i].qty
+    let tif = sim.orders[i].tif
+    let resp_lat = if (sim.cfg.latency.response_ns > 0) { sim.cfg.latency.response_ns } else { 0 }
+    if (qty <= 1e-12) {
+        sim.orders[i].status = .Rejected
+        sim.orders[i].local_ack_ts_ns = exch_ts_ns + resp_lat
+        return
+    }
+    let mkt = is_marketable(sim.book, side, pt)
+    if (mkt) {
+        match tif {
+            .Gtx => {
+                sim.orders[i].status = .Rejected
+                sim.orders[i].local_ack_ts_ns = exch_ts_ns + resp_lat
+            },
+            .Fok => {
+                let avail = available_marketable_depth(sim.book, side, pt)
+                if (avail + 1e-12 < qty) {
+                    sim.orders[i].status = .Cancelled
+                    sim.orders[i].local_ack_ts_ns = exch_ts_ns + resp_lat
+                } else {
+                    sweep_contra_book(mut sim, i, exch_ts_ns)
+                    if (sim.orders[i].status != .Filled) {
+                        sim.orders[i].status = .Cancelled
+                    }
+                }
+            },
+            .Ioc => {
+                sweep_contra_book(mut sim, i, exch_ts_ns)
+                if (sim.orders[i].status != .Filled) {
+                    sim.orders[i].status = .Cancelled
+                    sim.orders[i].local_ack_ts_ns = exch_ts_ns + resp_lat
+                }
+            },
+            .Gtc => {
+                sweep_contra_book(mut sim, i, exch_ts_ns)
+                if (sim.orders[i].status != .Filled) {
+                    sim.orders[i].queue_ahead = book_qty_at(sim.book, side, pt)
+                    if (sim.orders[i].filled_qty <= 1e-12) {
+                        sim.orders[i].status = .New
+                    }
+                    sim.orders[i].local_ack_ts_ns = exch_ts_ns + resp_lat
+                }
+            },
+        }
+    } else {
+        match tif {
+            .Ioc | .Fok => {
+                sim.orders[i].status = .Cancelled
+                sim.orders[i].local_ack_ts_ns = exch_ts_ns + resp_lat
+            },
+            .Gtc | .Gtx => {
+                sim.orders[i].queue_ahead = book_qty_at(sim.book, side, pt)
+                sim.orders[i].status = .New
+                sim.orders[i].local_ack_ts_ns = exch_ts_ns + resp_lat
+            },
+        }
+    }
+}
+
+pub fn lob_advance_exchange_to(mut sim: LobSim, up_to_exch_ts_ns: i64) {
+    let resp_lat = if (sim.cfg.latency.response_ns > 0) { sim.cfg.latency.response_ns } else { 0 }
+    // 1. Activate PendingNew orders whose exchange arrival <= up_to_exch_ts_ns.
+    for i in 0u64..sim.orders.len() {
+        if (sim.orders[i].status == .PendingNew && sim.orders[i].exch_arrive_ts_ns <= up_to_exch_ts_ns) {
+            activate_order(mut sim, i, sim.orders[i].exch_arrive_ts_ns)
+        }
+    }
+    // 2. Apply cancellations whose exchange arrival <= up_to_exch_ts_ns on resting orders.
+    for i in 0u64..sim.orders.len() {
+        let st = sim.orders[i].status
+        let c_ts = sim.orders[i].cancel_arrive_ts_ns
+        if (c_ts >= 0 && c_ts <= up_to_exch_ts_ns && (st == .New || st == .PartiallyFilled)) {
+            sim.orders[i].status = .Cancelled
+            sim.orders[i].local_ack_ts_ns = c_ts + resp_lat
+        }
+    }
+    if (up_to_exch_ts_ns > sim.last_exch_ts_ns) {
+        sim.last_exch_ts_ns = up_to_exch_ts_ns
+    }
+}
+
+fn update_queue_on_depth_drop(qm: QueueModel, queue_ahead: f64, prev_qty: f64, new_qty: f64) -> f64 {
+    if (prev_qty <= 1e-12 || new_qty >= prev_qty) { return queue_ahead }
+    match qm {
+        .RiskAdverse => vagus_core.min_f64(queue_ahead, new_qty),
+        .PowerProb { power } => {
+            let pw = if (power > 0.0 && vagus_core.is_finite(power)) { power } else { 1.0 }
+            let p = vagus_core.clamp_f64(queue_ahead / prev_qty, 0.0, 1.0)
+            let frac_ahead = std.f64.pow(p, pw)
+            let delta = prev_qty - new_qty
+            vagus_core.clamp_f64(queue_ahead - delta * frac_ahead, 0.0, new_qty)
+        },
+    }
+}
+
+pub fn lob_process_event(mut sim: LobSim, ev: TickEvent) {
+    lob_advance_exchange_to(mut sim, ev.exch_ts_ns)
+    match ev.kind {
+        .DepthClear => {
+            book_clear_side(mut sim.book, ev.side)
+        },
+        .DepthSet => {
+            let prev_qty = book_set_level(mut sim.book, ev.side, ev.price_tick, ev.qty)
+            let new_qty = book_qty_at(sim.book, ev.side, ev.price_tick)
+            for i in 0u64..sim.orders.len() {
+                let st = sim.orders[i].status
+                if (st != .New && st != .PartiallyFilled) { continue }
+                let o_side = sim.orders[i].side
+                let o_pt = sim.orders[i].price_tick
+                if (o_side == ev.side && o_pt == ev.price_tick && new_qty < prev_qty) {
+                    sim.orders[i].queue_ahead = update_queue_on_depth_drop(
+                        sim.cfg.queue_model, sim.orders[i].queue_ahead, prev_qty, new_qty,
+                    )
+                } else if (o_side != ev.side && new_qty > 1e-12) {
+                    // Contra quote crossed our resting limit order => maker fill at our price.
+                    let crossed = match o_side {
+                        .Buy => ev.price_tick <= o_pt,
+                        .Sell => ev.price_tick >= o_pt,
+                    }
+                    if (crossed) {
+                        let rem = sim.orders[i].qty - sim.orders[i].filled_qty
+                        record_lob_fill(mut sim, i, ev.exch_ts_ns, o_pt, rem, true)
+                    }
+                }
+            }
+        },
+        .Trade => {
+            for i in 0u64..sim.orders.len() {
+                let st = sim.orders[i].status
+                if (st != .New && st != .PartiallyFilled) { continue }
+                let o_side = sim.orders[i].side
+                let o_pt = sim.orders[i].price_tick
+                let rem = sim.orders[i].qty - sim.orders[i].filled_qty
+                if (rem <= 1e-12) { continue }
+                match o_side {
+                    .Buy => {
+                        if (ev.price_tick < o_pt) {
+                            record_lob_fill(mut sim, i, ev.exch_ts_ns, o_pt, rem, true)
+                        } else if (ev.price_tick == o_pt && ev.qty > 1e-12) {
+                            let qa = sim.orders[i].queue_ahead - ev.qty
+                            if (qa < 0.0) {
+                                let fill_q = vagus_core.min_f64(rem, -qa)
+                                sim.orders[i].queue_ahead = 0.0
+                                record_lob_fill(mut sim, i, ev.exch_ts_ns, o_pt, fill_q, true)
+                            } else {
+                                sim.orders[i].queue_ahead = qa
+                            }
+                        }
+                    },
+                    .Sell => {
+                        if (ev.price_tick > o_pt) {
+                            record_lob_fill(mut sim, i, ev.exch_ts_ns, o_pt, rem, true)
+                        } else if (ev.price_tick == o_pt && ev.qty > 1e-12) {
+                            let qa = sim.orders[i].queue_ahead - ev.qty
+                            if (qa < 0.0) {
+                                let fill_q = vagus_core.min_f64(rem, -qa)
+                                sim.orders[i].queue_ahead = 0.0
+                                record_lob_fill(mut sim, i, ev.exch_ts_ns, o_pt, fill_q, true)
+                            } else {
+                                sim.orders[i].queue_ahead = qa
+                            }
+                        }
+                    },
+                }
+            }
+        },
+    }
+}
+
+pub fn lob_snapshot(sim: LobSim) -> LobSnapshot {
+    let mid = book_mid(sim.book)
+    let bid_q = if (sim.book.has_bid) { book_qty_at(sim.book, .Buy, sim.book.best_bid_tick) } else { 0.0 }
+    let ask_q = if (sim.book.has_ask) { book_qty_at(sim.book, .Sell, sim.book.best_ask_tick) } else { 0.0 }
+    let unreal = if (vagus_core.abs_f64(sim.position) > 1e-12 && mid > 0.0) {
+        (mid - sim.avg_entry) * sim.position
+    } else {
+        0.0
+    }
+    let eq = sim.cash + sim.position * mid
+    LobSnapshot {
+        ts_ns: sim.last_exch_ts_ns,
+        best_bid_tick: if (sim.book.has_bid) { sim.book.best_bid_tick } else { 0 },
+        best_ask_tick: if (sim.book.has_ask) { sim.book.best_ask_tick } else { 0 },
+        best_bid_qty: bid_q,
+        best_ask_qty: ask_q,
+        mid_price: mid,
+        spread_ticks: book_spread_ticks(sim.book),
+        microprice: book_microprice(sim.book),
+        imbalance_top1: book_imbalance(sim.book, 1),
+        position: sim.position,
+        avg_entry: sim.avg_entry,
+        cash: sim.cash,
+        equity: eq,
+        realized_pnl: sim.realized_pnl,
+        unrealized_pnl: unreal,
+        fees_paid: sim.fees_paid,
+        maker_fills: sim.maker_fills,
+        taker_fills: sim.taker_fills,
+    }
+}
+
+pub fn run_lob_replay(cfg: LobConfig, events: [TickEvent], actions: [LobAction]) -> LobReplayResult {
+    let sim = lob_sim_new(cfg)
+    let ei: u64 = 0
+    let ai: u64 = 0
+    let ne = events.len()
+    let na = actions.len()
+
+    while (ei < ne || ai < na) {
+        let take_action = if (ai >= na) {
+            false
+        } else if (ei >= ne) {
+            true
+        } else {
+            actions[ai].local_ts_ns <= events[ei].local_ts_ns
+        }
+        if (take_action) {
+            let act = actions[ai]
+            if (act.kind == "cancel") {
+                let _ok = lob_cancel_order(mut sim, act.order_id, act.local_ts_ns)
+            } else {
+                let _id = lob_submit_order(mut sim, act.side, act.price_tick, act.qty, act.tif, act.local_ts_ns)
+            }
+            ai += 1
+        } else {
+            lob_process_event(mut sim, events[ei])
+            ei += 1
+        }
+    }
+
+    // Flush any pending orders/cancels arriving after the final market event.
+    let flush_ts = sim.last_exch_ts_ns
+    for o in sim.orders {
+        if (o.status == .PendingNew && o.exch_arrive_ts_ns > flush_ts) {
+            flush_ts = o.exch_arrive_ts_ns
+        }
+        if (o.cancel_arrive_ts_ns > flush_ts) {
+            flush_ts = o.cancel_arrive_ts_ns
+        }
+    }
+    lob_advance_exchange_to(mut sim, flush_ts)
+
+    let snap = lob_snapshot(sim)
+    let bids = book_top_levels(sim.book, .Buy, 5)
+    let asks = book_top_levels(sim.book, .Sell, 5)
+    LobReplayResult {
+        symbol: cfg.symbol.clone(),
+        events_processed: ne,
+        final_snapshot: snap,
+        fills: sim.fills,
+        orders: sim.orders,
+        top_bids: bids,
+        top_asks: asks,
+    }
+}
