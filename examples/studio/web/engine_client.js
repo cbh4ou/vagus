@@ -292,9 +292,10 @@ export class VagusEngineClient {
       }
     }
     const files = [
-      "h5_spot_perp_ls.json",
+      "crypto_binary_trend_rotation.json",
       "tradfi_dual_momentum.json",
-      "macro_3state_rotation.json",
+      "crypto_unfiltered_chase_fail.json",
+      "crypto_naive_rsi_fail.json",
     ];
     const presets = [];
     for (const file of files) {
@@ -309,14 +310,14 @@ export class VagusEngineClient {
    * Load anonymized sample dataset fixtures from `examples/data/`.
    */
   async loadDataset(datasetName) {
-    const file = datasetName === "tradfi_etfs" ? "tradfi_etfs.jsonl" : "crypto_tradfi_multi.jsonl";
+    const file = datasetName === "tradfi_etfs_real" ? "tradfi_etfs_real.jsonl" : "crypto_spot_real.jsonl";
     const candidates = makeRelativeRoots().map((r) => `${r}/data/${file}`);
     const { text, url } = await fetchFirstOk(candidates);
     return { name: datasetName, sourceUrl: url, series: parseJsonlLossless(text) };
   }
 
   async loadAccountSnapshot() {
-    const candidates = makeRelativeRoots().map((r) => `${r}/data/account_h5.json`);
+    const candidates = makeRelativeRoots().map((r) => `${r}/data/account_sample.json`);
     const { text, url } = await fetchFirstOk(candidates);
     return { sourceUrl: url, account: parseJsonLossless(text) };
   }
@@ -427,7 +428,7 @@ export class VagusEngineClient {
     if (this.mode === "http_ws") {
       try {
         const ks = opts.kill_switch ? "&kill_switch=1" : "";
-        const qs = encodeURIComponent(presetId || "h5_spot_perp_ls");
+        const qs = encodeURIComponent(presetId || "crypto_binary_trend_rotation");
         const res = await fetchWithTimeout(`${this.apiBase}/api/dashboard.svg?preset=${qs}${ks}`, {}, 10_000);
         if (!res.ok) return null;
         return await res.text();
@@ -482,7 +483,7 @@ export class VagusEngineClient {
     const encoded = this._encoder.encode(bodyStr);
     const inCap = Math.max(1, encoded.length);
     const inPtr = allocBuf(inCap);
-    let outCap = fnName === "vagus_run_json" ? 524_288 : 131_072;
+    let outCap = fnName === "vagus_run_json" ? 1_048_576 : 131_072;
     let outPtr = 0;
     try {
       new Uint8Array(mem.buffer, inPtr, encoded.length).set(encoded);

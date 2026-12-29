@@ -36,19 +36,19 @@ const REQUIRED_RISK_KEYS = [
 ];
 
 const REGIME_META = {
-  crypto_tradfi_multi: [
-    { start: 0, end: 75, name: "bull_expansion", color: "rgba(46, 196, 182, 0.08)" },
-    { start: 75, end: 135, name: "chop_rotation", color: "rgba(91, 155, 213, 0.07)" },
-    { start: 135, end: 195, name: "euphoria_blowoff", color: "rgba(240, 169, 67, 0.08)" },
-    { start: 195, end: 245, name: "crash_wick", color: "rgba(232, 93, 93, 0.11)" },
-    { start: 245, end: 305, name: "capitulation_base", color: "rgba(111, 135, 148, 0.07)" },
-    { start: 305, end: 365, name: "recovery_trend", color: "rgba(46, 196, 182, 0.06)" },
+  crypto_spot_real: [
+    { start: 0, end: 365, name: "2021_bull", color: "rgba(46, 196, 182, 0.06)" },
+    { start: 365, end: 730, name: "2022_bear", color: "rgba(232, 93, 93, 0.08)" },
+    { start: 730, end: 1095, name: "2023_recovery", color: "rgba(91, 155, 213, 0.06)" },
+    { start: 1095, end: 1461, name: "2024_expansion", color: "rgba(46, 196, 182, 0.07)" },
+    { start: 1461, end: 2182, name: "2025_2026_cycle", color: "rgba(240, 169, 67, 0.06)" },
   ],
-  tradfi_etfs: [
-    { start: 0, end: 160, name: "growth_bull", color: "rgba(46, 196, 182, 0.07)" },
-    { start: 160, end: 240, name: "inflation_chop", color: "rgba(240, 169, 67, 0.07)" },
-    { start: 240, end: 330, name: "equity_drawdown", color: "rgba(232, 93, 93, 0.10)" },
-    { start: 330, end: 504, name: "soft_landing_recovery", color: "rgba(91, 155, 213, 0.07)" },
+  tradfi_etfs_real: [
+    { start: 0, end: 252, name: "2019_bull", color: "rgba(46, 196, 182, 0.06)" },
+    { start: 252, end: 505, name: "2020_shock_rebound", color: "rgba(240, 169, 67, 0.07)" },
+    { start: 505, end: 757, name: "2021_expansion", color: "rgba(46, 196, 182, 0.06)" },
+    { start: 757, end: 1008, name: "2022_rate_bear", color: "rgba(232, 93, 93, 0.09)" },
+    { start: 1008, end: 2009, name: "2023_2026_cycle", color: "rgba(91, 155, 213, 0.06)" },
   ],
 };
 
@@ -87,6 +87,8 @@ const state = {
   chartScale: "linear", // "linear" | "log"
   chartUnit: "usd", // "usd" | "pct"
   hiddenSeries: new Set(),
+  mcptPerms: 200,
+  lastRunMs: null,
 };
 
 const el = {};
@@ -160,8 +162,10 @@ function bindElements() {
     "alloc-bar",
     "alloc-tbody",
     "perp-tag",
+    "perp-heading",
     "perp-svg",
-    "mcpt-tag",
+    "mcpt-time-badge",
+    "mcpt-perms-select",
     "mcpt-svg",
     "mcpt-empty",
     "mcpt-pval",
@@ -218,28 +222,20 @@ function toBigIntNs(ts) {
 }
 
 function datasetKeyForPreset(presetId) {
-  return presetId === "tradfi_dual_momentum" ? "tradfi_etfs" : "crypto_tradfi_multi";
+  return presetId === "tradfi_dual_momentum" ? "tradfi_etfs_real" : "crypto_spot_real";
 }
 
-function isH5Preset(strategy = state.strategy) {
-  return strategy?.id === "h5_spot_perp_ls";
+function isCryptoPreset(strategy = state.strategy) {
+  return strategy?.id !== "tradfi_dual_momentum";
 }
 
 function activeAccountForPreset() {
-  return isH5Preset() ? state.account : null;
+  return isCryptoPreset() ? state.account : null;
 }
 
 function isSpotOrEtfSymbol(symbol) {
-  if (
-    symbol === "BTC-SPOT" ||
-    symbol === "USDC" ||
-    symbol === "SHY" ||
-    symbol === "SPY" ||
-    symbol === "QQQ" ||
-    symbol === "EFA" ||
-    symbol === "TLT" ||
-    symbol === "GLD"
-  ) {
+  if (!symbol) return true;
+  if (symbol.endsWith("-USD") || ["BTC-SPOT", "USDC", "SHY", "SPY", "QQQ", "EFA", "TLT", "GLD"].includes(symbol)) {
     return true;
   }
   const venue =
@@ -566,7 +562,7 @@ function buildFrameMetrics(idx) {
     };
   }
 
-  // Disconnected inspector mode: real dataset closes & account_h5.json
+  // Disconnected inspector mode: real dataset closes & account_sample.json
   const seriesList = state.dataset?.series || [];
   const primary = seriesList[0];
   const bars = primary?.bars || [];
@@ -742,16 +738,16 @@ function getChartSeriesList() {
     initialEq = 100;
     dates = seriesList[0].bars.map((b) => nsToIsoDate(b.close_ts_ns));
     const palette =
-      state.dataset?.name === "tradfi_etfs"
+      state.dataset?.name === "tradfi_etfs_real"
         ? [
             { id: "p0", sym: "SPY", color: "#2ec4b6", style: "solid", dash: null, fillArea: true },
             { id: "p1", sym: "GLD", color: "#f0a943", style: "dashed", dash: [5, 4] },
             { id: "p2", sym: "TLT", color: "#6fa8dc", style: "dotted", dash: [2, 3] },
           ]
         : [
-            { id: "p0", sym: "BTC-SPOT", color: "#2ec4b6", style: "solid", dash: null, fillArea: true },
-            { id: "p1", sym: "XYZ-GOLD", color: "#f0a943", style: "dashed", dash: [5, 4] },
-            { id: "p2", sym: "ETH-PERP", color: "#6fa8dc", style: "dotted", dash: [2, 3] },
+            { id: "p0", sym: "BTC-USD", color: "#2ec4b6", style: "solid", dash: null, fillArea: true },
+            { id: "p1", sym: "ETH-USD", color: "#f0a943", style: "dashed", dash: [5, 4] },
+            { id: "p2", sym: "SOL-USD", color: "#6fa8dc", style: "dotted", dash: [2, 3] },
           ];
     for (const item of palette) {
       const s = seriesList.find((x) => x.symbol === item.sym);
@@ -1219,8 +1215,8 @@ function renderAllocationAndPerps(frame) {
     return;
   }
 
-  el["alloc-tag"].textContent = bt ? `Bar ${state.barIndex + 1} · live` : "account_h5.json";
-  el["perp-tag"].textContent = bt ? `Bar ${state.barIndex + 1} · live` : "account_h5.json";
+  el["alloc-tag"].textContent = bt ? `Bar ${state.barIndex + 1} · live` : "account_sample.json";
+  el["perp-tag"].textContent = bt ? `Bar ${state.barIndex + 1} · live` : "account_sample.json";
 
   const eq = Math.max(1, bt ? pt?.equity || bt.final_equity || 100000 : acct.equity || 100000);
   let spotVal = 0;
@@ -1285,35 +1281,62 @@ function renderAllocationAndPerps(frame) {
     )
     .join("");
 
-  // Diverging Long (right, teal) / Short (left, coral) Perp SVG chart
+  // Diverging Long/Short Perp bars when perps exist; otherwise clean Spot Holdings bars!
   const svg = el["perp-svg"];
-  const sorted = perps.sort((a, b) => b.notional - a.notional);
-  if (!sorted.length) {
-    svg.innerHTML = `<text x="210" y="98" fill="#6f8794" font-size="12" text-anchor="middle">No open perp positions at bar ${state.barIndex + 1}</text>`;
+  if (perps.length > 0) {
+    if (el["perp-heading"]) el["perp-heading"].textContent = "Perp sleeve long / short";
+    const sorted = perps.sort((a, b) => b.notional - a.notional);
+    const maxAbs = Math.max(1000, ...sorted.map((p) => Math.abs(p.notional)));
+    const centerX = 244;
+    const halfBarW = 122;
+    const rowH = Math.min(26, 168 / sorted.length);
+    const topY = 20;
+
+    let out = `<line x1="${centerX}" y1="12" x2="${centerX}" y2="${topY + sorted.length * rowH + 6}" stroke="#2b4453" stroke-width="1" />`;
+    out += `<text x="${centerX - 8}" y="11" fill="#f5a3a3" font-size="9.5" text-anchor="end">SHORT</text>`;
+    out += `<text x="${centerX + 8}" y="11" fill="#7be3d9" font-size="9.5" text-anchor="start">LONG</text>`;
+
+    sorted.forEach((p, idx) => {
+      const y = topY + idx * rowH + 3;
+      const barH = Math.max(9, rowH - 7);
+      const w = (Math.abs(p.notional) / maxAbs) * halfBarW;
+      const isLong = p.notional >= 0;
+      const x = isLong ? centerX : centerX - w;
+      const fill = isLong ? "#2ec4b6" : "#e85d5d";
+      const valX = isLong ? centerX + w + 5 : centerX - w - 5;
+      const anchor = isLong ? "start" : "end";
+      out += `<text x="72" y="${y + barH / 2 + 3}" fill="#cfe0ea" font-size="10" font-family="JetBrains Mono, ui-monospace, monospace" text-anchor="end">${p.symbol.replace("-PERP", "")}</text>`;
+      out += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${barH.toFixed(1)}" rx="3" fill="${fill}" opacity="0.92" />`;
+      out += `<text x="${valX.toFixed(1)}" y="${y + barH / 2 + 3}" fill="${isLong ? "#7be3d9" : "#f5a3a3"}" font-size="9.5" font-family="JetBrains Mono, ui-monospace, monospace" text-anchor="${anchor}">${fmtUsd(p.notional)}</text>`;
+    });
+    svg.innerHTML = out;
     return;
   }
-  const maxAbs = Math.max(1000, ...sorted.map((p) => Math.abs(p.notional)));
-  const centerX = 244;
-  const halfBarW = 122;
-  const rowH = Math.min(26, 168 / sorted.length);
-  const topY = 20;
 
-  let out = `<line x1="${centerX}" y1="12" x2="${centerX}" y2="${topY + sorted.length * rowH + 6}" stroke="#2b4453" stroke-width="1" />`;
-  out += `<text x="${centerX - 8}" y="11" fill="#f5a3a3" font-size="9.5" text-anchor="end">SHORT</text>`;
-  out += `<text x="${centerX + 8}" y="11" fill="#7be3d9" font-size="9.5" text-anchor="start">LONG</text>`;
-
-  sorted.forEach((p, idx) => {
+  if (el["perp-heading"]) el["perp-heading"].textContent = "Active spot positions";
+  const spotList = positions
+    .filter((p) => Math.abs(Number(p.notional || 0)) > 1)
+    .sort((a, b) => Math.abs(b.notional) - Math.abs(a.notional))
+    .slice(0, 7);
+  if (!spotList.length) {
+    svg.innerHTML = `<text x="210" y="98" fill="#6f8794" font-size="12" text-anchor="middle">100% Cash at bar ${state.barIndex + 1}</text>`;
+    return;
+  }
+  const maxVal = Math.max(1000, ...spotList.map((p) => Math.abs(p.notional)));
+  const startX = 88;
+  const maxBarW = 212;
+  const rowH = Math.min(26, 168 / spotList.length);
+  const topY = 18;
+  let out = `<text x="${startX}" y="11" fill="#7b94a2" font-size="9.5" text-anchor="start">POSITION NOTIONAL &amp; WEIGHT</text>`;
+  spotList.forEach((p, idx) => {
     const y = topY + idx * rowH + 3;
-    const barH = Math.max(9, rowH - 7);
-    const w = (Math.abs(p.notional) / maxAbs) * halfBarW;
-    const isLong = p.notional >= 0;
-    const x = isLong ? centerX : centerX - w;
-    const fill = isLong ? "#2ec4b6" : "#e85d5d";
-    const valX = isLong ? centerX + w + 5 : centerX - w - 5;
-    const anchor = isLong ? "start" : "end";
-    out += `<text x="72" y="${y + barH / 2 + 3}" fill="#cfe0ea" font-size="10" font-family="JetBrains Mono, ui-monospace, monospace" text-anchor="end">${p.symbol.replace("-PERP", "")}</text>`;
-    out += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${barH.toFixed(1)}" rx="3" fill="${fill}" opacity="0.92" />`;
-    out += `<text x="${valX.toFixed(1)}" y="${y + barH / 2 + 3}" fill="${isLong ? "#7be3d9" : "#f5a3a3"}" font-size="9.5" font-family="JetBrains Mono, ui-monospace, monospace" text-anchor="${anchor}">${fmtUsd(p.notional)}</text>`;
+    const barH = Math.max(10, rowH - 7);
+    const w = (Math.abs(p.notional) / maxVal) * maxBarW;
+    const wt = ((p.notional / eq) * 100).toFixed(1);
+    const label = p.symbol.replace("-USD", "");
+    out += `<text x="78" y="${y + barH / 2 + 3}" fill="#cfe0ea" font-size="10.5" font-family="JetBrains Mono, ui-monospace, monospace" text-anchor="end">${label}</text>`;
+    out += `<rect x="${startX}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${barH.toFixed(1)}" rx="3" fill="#5b9bd5" opacity="0.90" />`;
+    out += `<text x="${(startX + w + 6).toFixed(1)}" y="${y + barH / 2 + 3}" fill="#bfe0fb" font-size="9.5" font-family="JetBrains Mono, ui-monospace, monospace" text-anchor="start">${fmtUsd(p.notional)} (${wt}%)</text>`;
   });
   svg.innerHTML = out;
 }
@@ -1491,16 +1514,12 @@ async function runActiveStrategy() {
   }
   el["editor-msg"].className = "editor-msg";
   el["editor-msg"].textContent = state.client.mode === "wasm" ? "Running in Blood Wasm…" : "Running on Blood engine…";
+  const perms = state.mcptPerms || 200;
   const mcptCfg = state.strategy.mcpt
-    ? {
-        ...state.strategy.mcpt,
-        permutations:
-          state.client.mode === "wasm"
-            ? Math.min(state.strategy.mcpt.permutations || 50, 50)
-            : state.strategy.mcpt.permutations,
-      }
-    : null;
+    ? { ...state.strategy.mcpt, permutations: perms }
+    : { method: "bar_return_perm", metric: "sharpe", seed: 20260501, permutations: perms, block_size: 5, alpha: 0.05 };
   const acct = activeAccountForPreset();
+  const t0 = performance.now();
   const res = await state.client.runStrategy({
     strategy: state.strategy,
     dataset: state.dataset.series,
@@ -1508,8 +1527,10 @@ async function runActiveStrategy() {
     mcpt: mcptCfg,
     kill_switch: Boolean(state.strategy.risk?.kill_switch),
   });
+  const elapsedMs = Math.round(performance.now() - t0);
   if (res.result && !res.result.error && res.result.ok !== false) {
     state.engineRun = res.result;
+    state.lastRunMs = elapsedMs;
     const bt = res.result.backtest;
     if (bt?.equity_curve?.length) {
       state.totalBars = bt.equity_curve.length;
@@ -1520,14 +1541,20 @@ async function runActiveStrategy() {
       state.engineRegimes = [];
       state.positionsByBar = [];
     }
+    const modeLabel = res.source === "wasm" ? "Blood Wasm" : res.source;
     el["editor-msg"].className = "editor-msg ok";
-    el["editor-msg"].textContent = `Run OK via ${res.source === "wasm" ? "Blood Wasm" : res.source}`;
+    el["editor-msg"].textContent = `${modeLabel} · ${perms} perms in ${elapsedMs} ms`;
+    if (el["mcpt-time-badge"]) {
+      el["mcpt-time-badge"].textContent = `${modeLabel} · ${perms} perms in ${elapsedMs} ms`;
+    }
   } else {
     state.engineRun = null;
     state.engineRegimes = [];
     state.positionsByBar = [];
+    state.lastRunMs = null;
     el["editor-msg"].className = "editor-msg err";
     el["editor-msg"].textContent = res.result?.error || res.error || "Engine run failed";
+    if (el["mcpt-time-badge"]) el["mcpt-time-badge"].textContent = "";
   }
   renderRegimeStrip();
   renderFrame();
@@ -1633,6 +1660,10 @@ function setUnitMode(unit) {
 
 function attachEvents() {
   el["preset-select"].addEventListener("change", (e) => selectPreset(e.target.value));
+  el["mcpt-perms-select"].addEventListener("change", (e) => {
+    state.mcptPerms = Number(e.target.value) || 200;
+    runActiveStrategy();
+  });
   el["btn-scale-linear"].addEventListener("click", () => setScaleMode("linear"));
   el["btn-scale-log"].addEventListener("click", () => setScaleMode("log"));
   el["btn-unit-usd"].addEventListener("click", () => setUnitMode("usd"));

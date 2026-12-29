@@ -451,3 +451,106 @@ test "StrategySpec root raw AST JSON override compiles directly" {
     let compiled = compile_strategy_spec(decoded_spec)
     assert compiled is .Asset { symbol: _, is_perp: _, leverage: _, side_sign: _ }
 }
+
+test "score_only backtest is bit-exact with run_backtest_ast across metrics and fill timings" {
+    let series: Vec<vagus_core.BarSeries> = [
+        gen_synth_series("BTC-PERP", "crypto_perp", 50000.0, 90, 101, 0.002, 0.03, 1.0),
+        gen_synth_series("ETH-PERP", "crypto_perp", 3000.0, 90, 202, 0.001, 0.035, 1.0),
+        gen_synth_series("SPY", "etf", 500.0, 90, 303, 0.0005, 0.012, 0.0),
+    ]
+    let m = build_market_view(series.view_of())
+
+    let timings: Vec<str> = ["next_open", "next_close"]
+    for timing in timings {
+        let spec = mk_demo_spec()
+        spec.fill_timing = timing.clone()
+        spec.risk.target_annual_vol_frac = 0.25
+        spec.risk.vol_lookback_bars = 15
+        let root = compile_strategy_spec(spec)
+        let full = run_backtest_ast(spec, root, series.view_of())
+
+        let s_sr = run_backtest_score_only(spec, root, m, "sharpe")
+        let s_so = run_backtest_score_only(spec, root, m, "sortino")
+        let s_tr = run_backtest_score_only(spec, root, m, "total_return_frac")
+        let s_cg = run_backtest_score_only(spec, root, m, "cagr_frac")
+        let s_ca = run_backtest_score_only(spec, root, m, "calmar")
+        let s_pf = run_backtest_score_only(spec, root, m, "profit_factor")
+
+        assert vagus_core.approx_eq(s_sr, full.metrics.sharpe, 1e-12)
+        assert vagus_core.approx_eq(s_so, full.metrics.sortino, 1e-12)
+        assert vagus_core.approx_eq(s_tr, full.metrics.total_return_frac, 1e-12)
+        assert vagus_core.approx_eq(s_cg, full.metrics.cagr_frac, 1e-12)
+        assert vagus_core.approx_eq(s_ca, full.metrics.calmar, 1e-12)
+        assert vagus_core.approx_eq(s_pf, full.metrics.profit_factor, 1e-12)
+    }
+}
+
+test "permute_market_view_into handles staggered listings without NaN or Inf" {
+    let base_ts: i64 = 1735689600000000000
+    let s1 = gen_synth_series("BTC-USD", "crypto_spot", 40000.0, 50, 1, 0.002, 0.025, 0.0)
+    // Late-listed asset starting at bar 20.
+    let late_bars: Vec<vagus_core.Bar> = []
+    let px = 0.50
+    for i in 20u64..50 {
+        let open = px
+        let close = px * (1.0 + 0.01 * (if (i % 2 == 0) { 1.0 } else { -0.5 }))
+        late_bars.push(vagus_core.Bar {
+            open_ts_ns: base_ts + i.to_i64() * vagus_core.NS_PER_DAY,
+            close_ts_ns: base_ts + (i + 1).to_i64() * vagus_core.NS_PER_DAY,
+            open: open,
+            high: vagus_core.max_f64(open, close) * 1.01,
+            low: vagus_core.min_f64(open, close) * 0.99,
+            close: close,
+            volume: 5000.0,
+            funding_rate_bps: 0.0,
+        })
+        px = close
+    }
+    let s2 = vagus_core.BarSeries { symbol: "XRP-USD", asset_class: "crypto_spot", timeframe: "1d", bars: late_bars }
+    let list: Vec<vagus_core.BarSeries> = [s1, s2]
+    let src = build_market_view(list.view_of())
+    let dst = market_view_clone_shape(src)
+    permute_market_view_into(src, mut dst, 4242, 3)
+
+    // Leading 20 bars of XRP-USD stay 0.0; active bars stay strictly positive & finite.
+    for t in 0u64..20 {
+        assert market_close(dst, 1, t) == 0.0
+    }
+    assert vagus_core.approx_eq(market_close(dst, 1, 20), market_close(src, 1, 20), 1e-12)
+    for s in 0u64..2 {
+        let start: u64 = if (s == 0) { 0 } else { 20 }
+        for t in start..50 {
+            let c = market_close(dst, s, t)
+            let h = market_high(dst, s, t)
+            let l = market_low(dst, s, t)
+            let o = market_open(dst, s, t)
+            assert vagus_core.is_finite(c) && c > 0.0
+            assert vagus_core.is_finite(h) && h + 1e-9 >= vagus_core.max_f64(o, c)
+            assert vagus_core.is_finite(l) && l > 0.0 && l - 1e-9 <= vagus_core.min_f64(o, c)
+        }
+    }
+}
+
+test "IndicatorCache prefix invariance matches truncated market exactly" {
+    let spec = mk_demo_spec()
+    let root = compile_strategy_spec(spec)
+    let full_series: Vec<vagus_core.BarSeries> = [
+        gen_synth_series("BTC-PERP", "crypto_perp", 50000.0, 80, 31, 0.002, 0.025, 0.0),
+        gen_synth_series("ETH-PERP", "crypto_perp", 3000.0, 80, 32, -0.001, 0.03, 0.0),
+        gen_synth_series("SPY", "etf", 500.0, 80, 33, 0.001, 0.01, 0.0),
+    ]
+    let pref_series = truncate_series(full_series.view_of(), 45)
+    let m_full = build_market_view(full_series.view_of())
+    let m_pref = build_market_view(pref_series.view_of())
+    let c_full = build_indicator_cache(m_full, root)
+    let c_pref = build_indicator_cache(m_pref, root)
+    let st_full = eval_state_new()
+    let st_pref = eval_state_new()
+    for t in 0u64..45 {
+        let of = eval_node_at_cached(mut st_full, root, m_full, c_full, t)
+        let op = eval_node_at_cached(mut st_pref, root, m_pref, c_pref, t)
+        for i in 0u64..of.weights.len() {
+            assert vagus_core.approx_eq(of.weights[i], op.weights[i], 1e-12)
+        }
+    }
+}

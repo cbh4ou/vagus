@@ -64,9 +64,9 @@ All tool inputs and outputs follow the canonical v1.0 contract in [docs/schemas.
 
 ## 4. Example Agent Prompts
 
-- *"Load `examples/presets/h5_spot_perp_ls.json` and `examples/data/crypto_tradfi_multi.jsonl`. Validate the spec, run a backtest, and tell me which regime drove the largest drawdown."*
-- *"Run `vagus_mcpt` on `examples/presets/macro_3state_rotation.json` with `seed: 20260401`, `permutations: 500`, and `alpha: 0.05`. Summarize whether the observed Sharpe clears the null distribution."*
-- *"Using `examples/data/account_h5.json`, call `vagus_plan` once with `kill_switch: false` and once with `kill_switch: true`. Confirm every intent in the kill-switch plan has `reduce_only: true`."*
+- *"Load `examples/presets/crypto_binary_trend_rotation.json` and `examples/data/crypto_spot_real.jsonl`. Validate the spec, run a backtest, and tell me which regime drove the largest drawdown."*
+- *"Run `run_mcpt` on `examples/presets/crypto_naive_rsi_fail.json` with `seed: 20260503`, `permutations: 500`, and `alpha: 0.05`. Summarize why the observed Sharpe fails to clear the null distribution."*
+- *"Using `examples/data/account_sample.json`, call `plan_rebalance` once with `kill_switch: false` and once with `kill_switch: true`. Confirm every intent in the kill-switch plan has `reduce_only: true`."*
 
 ## 5. Safety Boundaries
 
