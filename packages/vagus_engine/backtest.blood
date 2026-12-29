@@ -79,14 +79,18 @@ fn build_account_snapshot(
     }
 }
 
-fn compute_benchmark_ew(m: MarketView, annualization_bars: f64) -> (f64, f64) {
-    if (m.n_bars < 2 || m.n_syms == 0) { return (0.0, 0.0) }
-    let eq = 1.0
+fn compute_benchmark_ew(m: MarketView, annualization_bars: f64, init_eq: f64) -> (f64, f64, Vec<f64>) {
+    if (m.n_bars == 0 || m.n_syms == 0) { return (0.0, 0.0, []) }
+    let curve: Vec<f64> = Vec.with_capacity(m.n_bars)
+    let eq = init_eq
+    curve.push(eq)
+    if (m.n_bars < 2) { return (0.0, 0.0, curve) }
     let rets: Vec<f64> = Vec.with_capacity(m.n_bars - 1)
     for t in 1u64..m.n_bars {
         let sum_r = 0.0
         let count: u64 = 0
         for s in 0u64..m.n_syms {
+            if (is_cash_symbol(m.symbols[s])) { continue }
             let p0 = market_close(m, s, t - 1)
             let p1 = market_close(m, s, t)
             if (p0 > 0.0 && p1 > 0.0) {
@@ -96,9 +100,35 @@ fn compute_benchmark_ew(m: MarketView, annualization_bars: f64) -> (f64, f64) {
         }
         let br = if (count > 0) { sum_r / count.to_f64() } else { 0.0 }
         eq = eq * (1.0 + br)
+        curve.push(eq)
         rets.push(br)
     }
-    (eq - 1.0, vagus_signals.sharpe(rets.view_of(), annualization_bars, 0.0))
+    let tot_r = if (init_eq > 0.0) { (eq / init_eq) - 1.0 } else { 0.0 }
+    (tot_r, vagus_signals.sharpe(rets.view_of(), annualization_bars, 0.0), curve)
+}
+
+fn compute_benchmark_primary(m: MarketView, init_eq: f64) -> (str, Vec<f64>) {
+    if (m.n_bars == 0 || m.n_syms == 0) { return ("", []) }
+    let primary_idx: Option<u64> = .None
+    for s in 0u64..m.n_syms {
+        if (!is_cash_symbol(m.symbols[s])) {
+            primary_idx = .Some(s)
+            break
+        }
+    }
+    let .Some(si) = primary_idx else { return ("", Vec.filled(m.n_bars, init_eq)) }
+    let curve: Vec<f64> = Vec.with_capacity(m.n_bars)
+    let base_px = market_close(m, si, 0)
+    let eq = init_eq
+    for t in 0u64..m.n_bars {
+        let px = market_close(m, si, t)
+        if (base_px <= 0.0 && px > 0.0) { base_px = px }
+        if (base_px > 0.0 && px > 0.0) {
+            eq = init_eq * (px / base_px)
+        }
+        curve.push(eq)
+    }
+    (m.symbols[si].clone(), curve)
 }
 
 pub fn run_backtest(
@@ -198,22 +228,58 @@ pub fn run_backtest_ast(
                 let raw_px = if (use_next_open) { market_open(m, si, t) } else { market_close(m, si, t) }
                 if (raw_px <= 0.0) { continue }
                 let vr = vagus_risk.resolve_venue(spec.venues.view_of(), it.symbol)
+                let exec_qty = it.qty
+                let side_sign: f64 = if (it.side == "buy") { 1.0 } else { -1.0 }
+
+                // Enforce cash-funded cap on unlevered spot portfolios so next_open gaps
+                // cannot push gross_leverage above 1.00x (prevents spurious THROTTLED flaps).
+                if (side_sign > 0.0 && !vagus_core.is_perp_venue(vr) && spec.risk.max_gross_leverage <= 1.0 + 1e-9) {
+                    let cur_spot_val = 0.0
+                    let unreal_open = 0.0
+                    for k in 0u64..n_syms {
+                        let qk = qtys[k]
+                        if (vagus_core.abs_f64(qk) <= 1e-12) { continue }
+                        let pk = if (use_next_open) {
+                            let op = market_open(m, k, t)
+                            if (op > 0.0) { op } else { marks[k] }
+                        } else {
+                            let cl = market_close(m, k, t)
+                            if (cl > 0.0) { cl } else { marks[k] }
+                        }
+                        if (pk <= 0.0) { continue }
+                        let vrk = vagus_risk.resolve_venue(spec.venues.view_of(), m.symbols[k])
+                        if (!vagus_core.is_perp_venue(vrk) && qk > 0.0) {
+                            cur_spot_val += qk * pk
+                        }
+                        let ent = if (avg_entries[k] > 0.0) { avg_entries[k] } else { pk }
+                        unreal_open += (pk - ent) * qk
+                    }
+                    let eq_open = cash + unreal_open
+                    let fee_slip_pad = 1.0 + (vr.taker_fee_bps + spec.slippage_bps) / 10000.0 + 1e-4
+                    let room = vagus_core.max_f64(eq_open * 0.9995 - cur_spot_val, 0.0)
+                    let max_qty = room / (raw_px * fee_slip_pad)
+                    if (exec_qty > max_qty) {
+                        let lot = vagus_core.effective_lot_step(vr)
+                        exec_qty = vagus_core.floor_to_step(max_qty, lot)
+                    }
+                    if (exec_qty <= 0.0 || exec_qty < vr.min_qty) { continue }
+                }
+
                 let bar_dvol = market_volume(m, si, t) * raw_px
-                let slip_bps = tiered_slippage_bps(spec.slippage_bps, it.qty * raw_px, bar_dvol)
-                let side_sign = if (it.side == "buy") { 1.0 } else { -1.0 }
+                let slip_bps = tiered_slippage_bps(spec.slippage_bps, exec_qty * raw_px, bar_dvol)
                 let fill_px = raw_px * (1.0 + side_sign * (slip_bps / 10000.0))
-                let slip_cost = vagus_core.abs_f64(fill_px - raw_px) * it.qty
-                let notional = it.qty * fill_px
+                let slip_cost = vagus_core.abs_f64(fill_px - raw_px) * exec_qty
+                let notional = exec_qty * fill_px
                 let fee = notional * (vr.taker_fee_bps / 10000.0)
 
-                let signed_dq = side_sign * it.qty
+                let signed_dq = side_sign * exec_qty
                 let old_q = qtys[si]
                 let new_q = old_q + signed_dq
                 let rpnl = 0.0
 
                 if (old_q * signed_dq < 0.0) {
                     // Closing or reducing existing position.
-                    let closed_q = vagus_core.min_f64(vagus_core.abs_f64(old_q), it.qty)
+                    let closed_q = vagus_core.min_f64(vagus_core.abs_f64(old_q), exec_qty)
                     let old_sign = if (old_q > 0.0) { 1.0 } else { -1.0 }
                     rpnl = (fill_px - avg_entries[si]) * old_sign * closed_q
                     realized_pnl += rpnl
@@ -234,7 +300,7 @@ pub fn run_backtest_ast(
                     let abs_old = vagus_core.abs_f64(old_q)
                     let abs_new = vagus_core.abs_f64(new_q)
                     if (abs_new > 1e-12) {
-                        avg_entries[si] = (abs_old * avg_entries[si] + it.qty * fill_px) / abs_new
+                        avg_entries[si] = (abs_old * avg_entries[si] + exec_qty * fill_px) / abs_new
                     }
                 }
                 qtys[si] = new_q
@@ -255,7 +321,7 @@ pub fn run_backtest_ast(
                     symbol: it.symbol.clone(),
                     sleeve_id: "aggregate",
                     side: it.side.clone(),
-                    qty: it.qty,
+                    qty: exec_qty,
                     fill_price: fill_px,
                     notional: notional,
                     fee: fee,
@@ -270,6 +336,11 @@ pub fn run_backtest_ast(
         let gross_not = 0.0
         let net_not = 0.0
         let unreal = 0.0
+        let spot_not = 0.0
+        let long_perp_not = 0.0
+        let short_perp_not = 0.0
+        let used_margin_bar = 0.0
+        let maint_margin_bar = 0.0
         for s in 0u64..n_syms {
             let c = market_close(m, s, t)
             if (c > 0.0) { marks[s] = c }
@@ -277,13 +348,17 @@ pub fn run_backtest_ast(
             if (vagus_core.abs_f64(q) <= 1e-12) { continue }
             let px = marks[s]
             let notional = q * px
-            gross_not += vagus_core.abs_f64(notional)
+            let abs_n = vagus_core.abs_f64(notional)
+            gross_not += abs_n
             net_not += notional
             let entry = if (avg_entries[s] > 0.0) { avg_entries[s] } else { px }
             unreal += (px - entry) * q
 
             let vr = vagus_risk.resolve_venue(spec.venues.view_of(), m.symbols[s])
             if (vagus_core.is_perp_venue(vr)) {
+                if (notional >= 0.0) { long_perp_not += notional } else { short_perp_not += abs_n }
+                used_margin_bar += abs_n * vagus_risk.effective_init_margin_rate(vr)
+                maint_margin_bar += abs_n * vagus_risk.effective_maint_rate(vr)
                 let fb = market_funding_bps(m, s, t)
                 if (fb != 0.0) {
                     let f_cost = notional * (fb / 10000.0)
@@ -291,6 +366,8 @@ pub fn run_backtest_ast(
                     total_funding += f_cost
                     asset_funding[s] = asset_funding[s] + f_cost
                 }
+            } else {
+                spot_not += abs_n
             }
         }
 
@@ -305,6 +382,27 @@ pub fn run_backtest_ast(
         let bar_pnl = eq_now - prev_equity
         let g_lev = if (eq_now > 0.0) { gross_not / eq_now } else { 0.0 }
         let n_lev = if (eq_now > 0.0) { net_not / eq_now } else { 0.0 }
+        let spot_f = if (eq_now > 0.0) { spot_not / eq_now } else { 0.0 }
+        let lp_f = if (eq_now > 0.0) { long_perp_not / eq_now } else { 0.0 }
+        let sp_f = if (eq_now > 0.0) { short_perp_not / eq_now } else { 0.0 }
+        let gross_perp_bar = long_perp_not + short_perp_not
+        let mr_bar = if (eq_now > 0.0) {
+            vagus_core.clamp_f64((eq_now - used_margin_bar) / eq_now, 0.0, 1.0)
+        } else {
+            0.0
+        }
+        let liq_bar = if (gross_perp_bar <= 1e-12) {
+            1.0
+        } else if (eq_now <= maint_margin_bar) {
+            0.0
+        } else {
+            vagus_core.clamp_f64((eq_now - maint_margin_bar) / gross_perp_bar, 0.0, 1.0)
+        }
+        let cash_f = if (eq_now > 0.0) {
+            vagus_core.clamp_f64(1.0 - spot_f - (used_margin_bar / eq_now), 0.0, 1.0)
+        } else {
+            0.0
+        }
 
         equity_curve.push(vagus_core.EquityPoint {
             ts_ns: ts,
@@ -314,6 +412,13 @@ pub fn run_backtest_ast(
             gross_leverage: g_lev,
             net_leverage: n_lev,
             bar_return_frac: bar_ret,
+            regime: current_regime.clone(),
+            spot_frac: spot_f,
+            cash_frac: cash_f,
+            long_perp_frac: lp_f,
+            short_perp_frac: sp_f,
+            margin_ratio: mr_bar,
+            liq_buffer_pct: liq_bar,
         })
         eq_vals.push(eq_now)
         bar_rets.push(bar_ret)
@@ -463,7 +568,8 @@ pub fn run_backtest_ast(
         friction: friction,
     }
 
-    let (bm_ret, bm_sr) = compute_benchmark_ew(m, spec.annualization_bars)
+    let (bm_ret, bm_sr, bm_ew_curve) = compute_benchmark_ew(m, spec.annualization_bars, init_eq)
+    let (bm_prim_sym, bm_prim_curve) = compute_benchmark_primary(m, init_eq)
     let final_gauges = vagus_risk.compute_risk_gauges(final_acct, spec.venues.view_of(), spec.risk)
 
     vagus_core.BacktestResult {
@@ -483,6 +589,9 @@ pub fn run_backtest_ast(
         attribution: .Some(attrib),
         benchmark_return_frac: bm_ret,
         benchmark_sharpe: bm_sr,
+        benchmark_ew_curve: bm_ew_curve,
+        benchmark_primary_symbol: bm_prim_sym,
+        benchmark_primary_curve: bm_prim_curve,
         risk_gauges: .Some(final_gauges),
     }
 }

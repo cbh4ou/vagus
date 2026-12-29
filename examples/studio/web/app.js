@@ -37,20 +37,34 @@ const REQUIRED_RISK_KEYS = [
 
 const REGIME_META = {
   crypto_tradfi_multi: [
-    { start: 0, end: 75, name: "bull_expansion", color: "rgba(46, 196, 182, 0.22)" },
-    { start: 75, end: 135, name: "chop_rotation", color: "rgba(91, 155, 213, 0.16)" },
-    { start: 135, end: 195, name: "euphoria_blowoff", color: "rgba(240, 169, 67, 0.20)" },
-    { start: 195, end: 245, name: "crash_wick", color: "rgba(232, 93, 93, 0.28)" },
-    { start: 245, end: 305, name: "capitulation_base", color: "rgba(111, 135, 148, 0.20)" },
-    { start: 305, end: 365, name: "recovery_trend", color: "rgba(46, 196, 182, 0.16)" },
+    { start: 0, end: 75, name: "bull_expansion", color: "rgba(46, 196, 182, 0.08)" },
+    { start: 75, end: 135, name: "chop_rotation", color: "rgba(91, 155, 213, 0.07)" },
+    { start: 135, end: 195, name: "euphoria_blowoff", color: "rgba(240, 169, 67, 0.08)" },
+    { start: 195, end: 245, name: "crash_wick", color: "rgba(232, 93, 93, 0.11)" },
+    { start: 245, end: 305, name: "capitulation_base", color: "rgba(111, 135, 148, 0.07)" },
+    { start: 305, end: 365, name: "recovery_trend", color: "rgba(46, 196, 182, 0.06)" },
   ],
   tradfi_etfs: [
-    { start: 0, end: 160, name: "growth_bull", color: "rgba(46, 196, 182, 0.20)" },
-    { start: 160, end: 240, name: "inflation_chop", color: "rgba(240, 169, 67, 0.18)" },
-    { start: 240, end: 330, name: "equity_drawdown", color: "rgba(232, 93, 93, 0.26)" },
-    { start: 330, end: 504, name: "soft_landing_recovery", color: "rgba(91, 155, 213, 0.18)" },
+    { start: 0, end: 160, name: "growth_bull", color: "rgba(46, 196, 182, 0.07)" },
+    { start: 160, end: 240, name: "inflation_chop", color: "rgba(240, 169, 67, 0.07)" },
+    { start: 240, end: 330, name: "equity_drawdown", color: "rgba(232, 93, 93, 0.10)" },
+    { start: 330, end: 504, name: "soft_landing_recovery", color: "rgba(91, 155, 213, 0.07)" },
   ],
 };
+
+// Refined low-alpha oceanic palette for engine-emitted regimes (never muddy).
+const ENGINE_REGIME_COLORS = {
+  init: "rgba(111, 135, 148, 0.04)",
+  asset: "rgba(46, 196, 182, 0.05)",
+  risk_on: "rgba(46, 196, 182, 0.08)",
+  bull: "rgba(46, 196, 182, 0.08)",
+  accumulation: "rgba(91, 155, 213, 0.08)",
+  defensive: "rgba(240, 169, 67, 0.09)",
+  cash_shield: "rgba(232, 93, 93, 0.10)",
+  halted: "rgba(255, 59, 92, 0.13)",
+};
+
+const CHART_PAD = { l: 78, r: 34, t: 22, b: 26, gap: 22 };
 
 const state = {
   client: null,
@@ -60,7 +74,9 @@ const state = {
   dataset: null,
   account: null,
   venues: [],
-  engineRun: null, // Populated ONLY when Blood backend returns BacktestResult / McptResult / Plan
+  engineRun: null,
+  positionsByBar: [],
+  engineRegimes: [],
   barIndex: 0,
   totalBars: 0,
   playing: false,
@@ -68,6 +84,9 @@ const state = {
   lastTickMs: 0,
   rafId: null,
   hoverIndex: null,
+  chartScale: "linear", // "linear" | "log"
+  chartUnit: "usd", // "usd" | "pct"
+  hiddenSeries: new Set(),
 };
 
 const el = {};
@@ -120,6 +139,10 @@ function bindElements() {
     "btn-validate-json",
     "btn-apply-json",
     "hero-tag",
+    "btn-scale-linear",
+    "btn-scale-log",
+    "btn-unit-usd",
+    "btn-unit-pct",
     "kpi-1-label",
     "kpi-1-val",
     "kpi-2-label",
@@ -131,6 +154,7 @@ function bindElements() {
     "kpi-5-label",
     "kpi-5-val",
     "equity-canvas",
+    "chart-tooltip",
     "chart-legend",
     "alloc-tag",
     "alloc-bar",
@@ -184,16 +208,175 @@ function fmtNum(v, digits = 2) {
   return v.toFixed(digits);
 }
 
+function toBigIntNs(ts) {
+  if (ts === null || ts === undefined || ts === "") return 0n;
+  try {
+    return typeof ts === "bigint" ? ts : BigInt(String(ts));
+  } catch {
+    return 0n;
+  }
+}
+
 function datasetKeyForPreset(presetId) {
   return presetId === "tradfi_dual_momentum" ? "tradfi_etfs" : "crypto_tradfi_multi";
 }
 
-function regimesForDataset(name) {
-  return REGIME_META[name] || [];
+function isH5Preset(strategy = state.strategy) {
+  return strategy?.id === "h5_spot_perp_ls";
+}
+
+function activeAccountForPreset() {
+  return isH5Preset() ? state.account : null;
+}
+
+function isSpotOrEtfSymbol(symbol) {
+  if (
+    symbol === "BTC-SPOT" ||
+    symbol === "USDC" ||
+    symbol === "SHY" ||
+    symbol === "SPY" ||
+    symbol === "QQQ" ||
+    symbol === "EFA" ||
+    symbol === "TLT" ||
+    symbol === "GLD"
+  ) {
+    return true;
+  }
+  const venue =
+    (state.strategy?.venues || []).find((v) => v.symbol === symbol) ||
+    (state.venues || []).find((v) => v.symbol === symbol);
+  return venue?.asset_class === "crypto_spot" || venue?.asset_class === "etf" || venue?.asset_class === "equity";
+}
+
+function regimeColorFor(name) {
+  const key = String(name || "").toLowerCase();
+  if (ENGINE_REGIME_COLORS[key]) return ENGINE_REGIME_COLORS[key];
+  if (key.includes("halt") || key.includes("kill")) return "rgba(255, 59, 92, 0.13)";
+  if (key.includes("crash") || key.includes("shield") || key.includes("drawdown")) return "rgba(232, 93, 93, 0.10)";
+  if (key.includes("defens") || key.includes("euphoria") || key.includes("chop")) return "rgba(240, 169, 67, 0.08)";
+  if (key.includes("accum")) return "rgba(91, 155, 213, 0.08)";
+  if (key.includes("risk_on") || key.includes("bull") || key.includes("recovery")) return "rgba(46, 196, 182, 0.07)";
+  return "rgba(111, 135, 148, 0.05)";
+}
+
+/**
+ * Group consecutive equal `EquityPoint.regime` values into clean spans.
+ */
+function buildEngineRegimeSpans(equityCurve) {
+  if (!Array.isArray(equityCurve) || equityCurve.length === 0) return [];
+  const hasRegime = equityCurve.some((p) => Boolean(p.regime));
+  if (!hasRegime) return [];
+  const spans = [];
+  let start = 0;
+  let cur = equityCurve[0].regime || "init";
+  for (let i = 1; i < equityCurve.length; i += 1) {
+    const r = equityCurve[i].regime || cur;
+    if (r !== cur) {
+      spans.push({ start, end: i, name: cur, color: regimeColorFor(cur) });
+      start = i;
+      cur = r;
+    }
+  }
+  spans.push({ start, end: equityCurve.length, name: cur, color: regimeColorFor(cur) });
+  return spans;
+}
+
+/**
+ * Reconstruct exact per-bar positions by replaying `backtest.trades` against
+ * `dataset.series` closes, reconciling terminal bar `N-1` verbatim to
+ * `backtest.final_account.positions`.
+ */
+export function buildPositionsByBar(backtest, datasetSeries) {
+  const curve = backtest?.equity_curve || [];
+  const n = curve.length;
+  if (n === 0) return [];
+
+  const trades = [...(backtest?.trades || [])].sort((a, b) => {
+    const ta = toBigIntNs(a.ts_ns);
+    const tb = toBigIntNs(b.ts_ns);
+    return ta < tb ? -1 : ta > tb ? 1 : 0;
+  });
+
+  // Prepare per-symbol bar close lookup cursors
+  const symCursors = (datasetSeries || []).map((s) => ({
+    symbol: s.symbol,
+    bars: s.bars || [],
+    idx: 0,
+    lastClose: s.bars?.[0]?.close || 0,
+  }));
+
+  const qtyMap = new Map();
+  const lastPriceMap = new Map();
+  let tIdx = 0;
+  const out = new Array(n);
+
+  for (let i = 0; i < n; i += 1) {
+    const barTs = toBigIntNs(curve[i].ts_ns);
+
+    // Advance close price for each symbol up to bar close ts
+    for (const sc of symCursors) {
+      while (sc.idx < sc.bars.length && toBigIntNs(sc.bars[sc.idx].close_ts_ns) <= barTs) {
+        sc.lastClose = Number(sc.bars[sc.idx].close || sc.lastClose);
+        sc.idx += 1;
+      }
+      if (sc.lastClose > 0) {
+        lastPriceMap.set(sc.symbol, sc.lastClose);
+      }
+    }
+
+    // Apply all trades executed on or before this bar close
+    while (tIdx < trades.length && toBigIntNs(trades[tIdx].ts_ns) <= barTs) {
+      const tr = trades[tIdx];
+      const delta = tr.side === "buy" ? Number(tr.qty || 0) : -Number(tr.qty || 0);
+      const nextQty = (qtyMap.get(tr.symbol) || 0) + delta;
+      if (Math.abs(nextQty) < 1e-10) qtyMap.delete(tr.symbol);
+      else qtyMap.set(tr.symbol, nextQty);
+      if (Number(tr.fill_price) > 0) {
+        lastPriceMap.set(tr.symbol, Number(tr.fill_price));
+      }
+      tIdx += 1;
+    }
+
+    const posList = [];
+    for (const [symbol, qty] of qtyMap.entries()) {
+      const mark = lastPriceMap.get(symbol) || 0;
+      posList.push({
+        symbol,
+        qty,
+        mark_price: mark,
+        notional: qty * mark,
+      });
+    }
+    posList.sort((a, b) => Math.abs(b.notional) - Math.abs(a.notional));
+    out[i] = posList;
+  }
+
+  // Reconcile terminal bar exactly to Blood final_account.positions
+  if (Array.isArray(backtest?.final_account?.positions)) {
+    out[n - 1] = backtest.final_account.positions
+      .map((p) => ({
+        symbol: p.symbol,
+        qty: Number(p.qty || 0),
+        mark_price: Number(p.mark_price || 0),
+        notional: Number(p.notional || 0),
+      }))
+      .filter((p) => Math.abs(p.qty) > 1e-10)
+      .sort((a, b) => Math.abs(b.notional) - Math.abs(a.notional));
+  }
+
+  return out;
+}
+
+function activeRegimeList() {
+  if (state.engineRun?.regimes?.length) return state.engineRun.regimes;
+  if (state.engineRegimes.length) return state.engineRegimes;
+  return REGIME_META[state.dataset?.name] || [];
 }
 
 function activeRegimeAt(idx) {
-  const list = state.engineRun?.regimes || regimesForDataset(state.dataset?.name);
+  const pt = state.engineRun?.backtest?.equity_curve?.[idx];
+  if (pt?.regime) return pt.regime;
+  const list = activeRegimeList();
   for (const r of list) {
     if (idx >= r.start && idx < r.end) return r.name;
   }
@@ -275,13 +458,14 @@ function syncControlsFromStrategy() {
 
 function renderRegimeStrip() {
   const total = Math.max(1, state.totalBars);
-  const regs = state.engineRun?.regimes || regimesForDataset(state.dataset?.name);
+  const regs = activeRegimeList();
   const frag = document.createDocumentFragment();
   for (const r of regs) {
     const seg = document.createElement("div");
     const widthPct = ((Math.min(r.end, total) - Math.max(r.start, 0)) / total) * 100;
     seg.style.width = `${Math.max(0, widthPct)}%`;
-    seg.style.background = r.color;
+    // Slightly stronger tint on the compact 12px scrubber strip for readability
+    seg.style.background = r.color.replace(/0\.\d+\)$/, "0.38)");
     seg.title = `${r.name} (bars ${r.start}–${r.end - 1})`;
     frag.appendChild(seg);
   }
@@ -291,52 +475,14 @@ function renderRegimeStrip() {
 
 function computeBarSeriesIndex() {
   const seriesList = state.dataset?.series || [];
-  if (!seriesList.length) return { dates: [], bySymbol: {}, length: 0 };
-  const ref = seriesList[0].bars || [];
-  const bySymbol = {};
-  for (const s of seriesList) {
-    bySymbol[s.symbol] = s.bars || [];
-  }
-  return {
-    dates: ref.map((b) => nsToIsoDate(b.close_ts_ns)),
-    bySymbol,
-    length: ref.length,
-  };
+  if (!seriesList.length) return { length: 0 };
+  return { length: (seriesList[0].bars || []).length };
 }
 
-/**
- * Derive current frame snapshot:
- * - If connected to Blood (`engineRun.backtest`), use verbatim engine values.
- * - Otherwise, compute transparent read-only inspection metrics directly from
- *   the real `examples/data/` bar closes and `account_h5.json` positions.
- */
-const CHART_PAD = { l: 74, r: 38, t: 16, b: 28 };
-
-function isH5Preset(strategy = state.strategy) {
-  return strategy?.id === "h5_spot_perp_ls";
-}
-
-function activeAccountForPreset() {
-  return isH5Preset() ? state.account : null;
-}
-
-function isSpotOrEtfSymbol(symbol) {
-  if (
-    symbol === "BTC-SPOT" ||
-    symbol === "USDC" ||
-    symbol === "SHY" ||
-    symbol === "SPY" ||
-    symbol === "QQQ" ||
-    symbol === "EFA" ||
-    symbol === "TLT" ||
-    symbol === "GLD"
-  ) {
-    return true;
-  }
-  const venue =
-    (state.strategy?.venues || []).find((v) => v.symbol === symbol) ||
-    (state.venues || []).find((v) => v.symbol === symbol);
-  return venue?.asset_class === "crypto_spot" || venue?.asset_class === "etf" || venue?.asset_class === "equity";
+function normLiqFrac(rawVal, fallback) {
+  if (!Number.isFinite(rawVal)) return fallback;
+  const f = rawVal > 1.5 ? rawVal / 100 : rawVal;
+  return Math.max(0, Math.min(1, f));
 }
 
 function buildFrameMetrics(idx) {
@@ -345,45 +491,64 @@ function buildFrameMetrics(idx) {
   const minLiqBuf = Number.isFinite(risk.min_liq_buffer_frac) ? risk.min_liq_buffer_frac : 0.2;
   const hwmHalt = Number.isFinite(risk.max_drawdown_halt_frac) ? risk.max_drawdown_halt_frac : 0.25;
   const kill = Boolean(risk.kill_switch);
+  const maxGrossLev = Number.isFinite(risk.max_gross_leverage) ? risk.max_gross_leverage : 1.0;
 
   const bt = state.engineRun?.backtest || null;
   if (bt && Array.isArray(bt.equity_curve) && bt.equity_curve.length > 0) {
     const i = Math.max(0, Math.min(idx, bt.equity_curve.length - 1));
     const pt = bt.equity_curve[i];
-    const peak = bt.equity_curve
-      .slice(0, i + 1)
-      .reduce((acc, p) => Math.max(acc, p.equity), bt.initial_equity || pt.equity);
+    let peak = bt.initial_equity || pt.equity;
+    for (let k = 0; k <= i; k += 1) {
+      if (bt.equity_curve[k].equity > peak) peak = bt.equity_curve[k].equity;
+    }
     const dd = Number.isFinite(pt.drawdown_frac) ? pt.drawdown_frac : 0;
-    const planAtBar = state.engineRun?.plans_by_bar?.[i] || state.engineRun?.plan || null;
-    const g = planAtBar?.risk_gauges || bt.risk_gauges || planAtBar?.gauges || pt.risk_gauges || pt.gauges || {};
-    const hasPerps = (bt.final_account?.positions || []).some((p) => !isSpotOrEtfSymbol(p.symbol));
-    const rawMr = Number.isFinite(g.margin_ratio) ? g.margin_ratio : hasPerps ? Math.max(0.15, 0.9 - pt.gross_leverage * 0.22) : 1.0;
+    const isTerminal = i === bt.equity_curve.length - 1;
+    const planAtBar = state.engineRun?.plans_by_bar?.[i] || (isTerminal ? state.engineRun?.plan : null) || state.engineRun?.plan || null;
+    const positions = state.positionsByBar[i] || [];
+    const hasPerps =
+      (Number.isFinite(pt.long_perp_frac) && pt.long_perp_frac > 1e-6) ||
+      (Number.isFinite(pt.short_perp_frac) && pt.short_perp_frac > 1e-6) ||
+      positions.some((p) => !isSpotOrEtfSymbol(p.symbol));
+
+    // Prefer per-bar EquityPoint telemetry emitted by Blood engine!
+    const rawMr = Number.isFinite(pt.margin_ratio)
+      ? pt.margin_ratio
+      : Number.isFinite(planAtBar?.risk_gauges?.margin_ratio)
+        ? planAtBar.risk_gauges.margin_ratio
+        : hasPerps
+          ? Math.max(0.15, 0.9 - pt.gross_leverage * 0.2)
+          : 1.0;
     const mr = Math.max(0, Math.min(1, rawMr));
-    const rawLiq = Number.isFinite(g.liq_buffer_pct)
-      ? g.liq_buffer_pct > 1.5
-        ? g.liq_buffer_pct / 100
-        : g.liq_buffer_pct
-      : hasPerps
-        ? Math.max(0, Math.min(1, mr - 0.12))
-        : 1.0;
-    const liq = Math.max(0, Math.min(1, rawLiq));
-    const engineHealth = planAtBar?.health_status || planAtBar?.risk_gauges?.health_status || bt.risk_gauges?.health_status;
-    const status = kill
-      ? "KILL_SWITCH"
-      : engineHealth
-        ? String(engineHealth)
-        : planAtBar?.halted || dd >= hwmHalt
-          ? "HALTED"
-          : (hasPerps && (mr < mrFloor || liq < minLiqBuf)) || dd >= (risk.drawdown_throttle_start_frac ?? hwmHalt * 0.5)
-            ? "THROTTLED"
-            : "HEALTHY";
+    const liq = normLiqFrac(
+      Number.isFinite(pt.liq_buffer_pct) ? pt.liq_buffer_pct : planAtBar?.risk_gauges?.liq_buffer_pct,
+      hasPerps ? Math.max(0, Math.min(1, mr - 0.1)) : 1.0
+    );
+
+    let status;
+    if (kill) {
+      status = "KILL_SWITCH";
+    } else if (isTerminal && planAtBar?.risk_gauges?.health_status) {
+      status = String(planAtBar.risk_gauges.health_status);
+    } else if (dd >= hwmHalt || pt.regime === "halted") {
+      status = "HALTED";
+    } else if (
+      (hasPerps && (mr < mrFloor || liq < minLiqBuf)) ||
+      dd >= (risk.drawdown_throttle_start_frac ?? hwmHalt * 0.5) ||
+      pt.gross_leverage > maxGrossLev + 0.005
+    ) {
+      status = "THROTTLED";
+    } else {
+      status = "HEALTHY";
+    }
+
     return {
       source: "engine",
       date: nsToIsoDate(pt.ts_ns),
+      regime: pt.regime || activeRegimeAt(i),
       equity: pt.equity,
       initialEquity: bt.initial_equity,
       peakEquity: peak,
-      returnFrac: (pt.equity / (bt.initial_equity || 1)) - 1,
+      returnFrac: pt.equity / (bt.initial_equity || 1) - 1,
       drawdownFrac: dd,
       sharpe: bt.metrics?.sharpe ?? null,
       grossLev: pt.gross_leverage ?? 0,
@@ -395,11 +560,13 @@ function buildFrameMetrics(idx) {
       minLiqBuf,
       hwmHalt,
       kill,
+      pt,
+      positions,
       plan: planAtBar,
     };
   }
 
-  // Disconnected inspector mode: inspect actual dataset closes & account_h5.json
+  // Disconnected inspector mode: real dataset closes & account_h5.json
   const seriesList = state.dataset?.series || [];
   const primary = seriesList[0];
   const bars = primary?.bars || [];
@@ -411,35 +578,27 @@ function buildFrameMetrics(idx) {
     if (bars[k].close > peakClose) peakClose = bars[k].close;
   }
   const ddFrac = peakClose > 0 ? Math.max(0, (peakClose - bi) / peakClose) : 0;
-
-  // Use real account_h5 snapshot scaled against real bar marks (inspector preview only)
-  const acct = state.account;
-  const mrBase = Number.isFinite(acct?.margin_ratio) ? acct.margin_ratio : 0.72;
-  const perpGross = acct?.positions
-    ? acct.positions
-        .filter((p) => p.symbol !== "BTC-SPOT" && p.symbol !== "USDC")
-        .reduce((a, p) => a + Math.abs(p.notional || 0), 0)
-    : 50000;
-  const netPos = acct?.positions
-    ? acct.positions.reduce((a, p) => a + (p.notional || 0), 0)
-    : 40000;
-  const grossAll = acct?.positions
-    ? acct.positions.reduce((a, p) => a + Math.abs(p.notional || 0), 0)
-    : 90000;
+  const acct = activeAccountForPreset();
+  const positions = acct?.positions || [];
+  const mrBase = Number.isFinite(acct?.margin_ratio) ? acct.margin_ratio : 1.0;
+  const netPos = positions.reduce((a, p) => a + (p.notional || 0), 0);
+  const grossAll = positions.reduce((a, p) => a + Math.abs(p.notional || 0), 0);
   const equityBase = acct?.equity || 100000;
-  const mr = Math.max(0.1, Math.min(1, mrBase * (1 - ddFrac * 0.95)));
-  const liq = Math.max(0, Math.min(1, (mr - 0.12) * 0.85));
+  const hasPerps = positions.some((p) => !isSpotOrEtfSymbol(p.symbol));
+  const mr = hasPerps ? Math.max(0.1, Math.min(1, mrBase * (1 - ddFrac * 0.9))) : 1.0;
+  const liq = hasPerps ? Math.max(0, Math.min(1, (mr - 0.12) * 0.85)) : 1.0;
   const status = kill
     ? "KILL_SWITCH"
     : ddFrac >= hwmHalt
       ? "HALTED"
-      : mr < mrFloor || liq < minLiqBuf || ddFrac >= (risk.drawdown_throttle_start_frac ?? hwmHalt * 0.5)
+      : (hasPerps && (mr < mrFloor || liq < minLiqBuf)) || ddFrac >= (risk.drawdown_throttle_start_frac ?? hwmHalt * 0.5)
         ? "THROTTLED"
         : "HEALTHY";
 
   return {
     source: "inspector",
     date: bars[i] ? nsToIsoDate(bars[i].close_ts_ns) : "—",
+    regime: activeRegimeAt(i),
     primarySymbol: primary?.symbol || "INDEX",
     equity: bi,
     initialEquity: b0,
@@ -456,7 +615,8 @@ function buildFrameMetrics(idx) {
     minLiqBuf,
     hwmHalt,
     kill,
-    perpGross,
+    pt: null,
+    positions,
     plan: null,
   };
 }
@@ -525,70 +685,87 @@ function renderKpis(m) {
   }
 }
 
-function renderEquityChart() {
-  const canvas = el["equity-canvas"];
-  const rect = canvas.getBoundingClientRect();
-  const dpr = window.devicePixelRatio || 1;
-  const width = Math.max(300, Math.floor(rect.width));
-  const height = Math.max(200, Math.floor(rect.height));
-  if (canvas.width !== Math.floor(width * dpr) || canvas.height !== Math.floor(height * dpr)) {
-    canvas.width = Math.floor(width * dpr);
-    canvas.height = Math.floor(height * dpr);
-  }
-  const ctx = canvas.getContext("2d");
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, width, height);
-
-  const pad = CHART_PAD;
-  const plotW = width - pad.l - pad.r;
-  const plotH = height - pad.t - pad.b;
-
+function getChartSeriesList() {
   const bt = state.engineRun?.backtest;
-  let lines = [];
+  const lines = [];
   let ddSeries = [];
+  let dates = [];
   let total = 0;
+  let initialEq = 100000;
 
   if (bt && Array.isArray(bt.equity_curve) && bt.equity_curve.length > 0) {
     total = bt.equity_curve.length;
-    const eq = bt.equity_curve.map((p) => p.equity);
-    ddSeries = bt.equity_curve.map((p) => p.drawdown_frac || 0);
-    lines.push({ name: "Strategy equity", color: "#2ec4b6", width: 2.2, data: eq });
-    if (Array.isArray(state.engineRun.benchmark) && state.engineRun.benchmark.length === total) {
+    initialEq = bt.initial_equity || bt.equity_curve[0].equity || 100000;
+    dates = bt.equity_curve.map((p) => nsToIsoDate(p.ts_ns));
+    ddSeries = bt.equity_curve.map((p) => Number(p.drawdown_frac || 0));
+
+    lines.push({
+      id: "strategy",
+      name: "Strategy Equity",
+      color: "#2ec4b6",
+      width: 2.25,
+      style: "solid",
+      fillArea: true,
+      raw: bt.equity_curve.map((p) => Number(p.equity)),
+    });
+
+    const primCurve = bt.benchmark_primary_curve;
+    if (Array.isArray(primCurve) && primCurve.length === total) {
+      const primLabel = bt.benchmark_primary_symbol ? `${bt.benchmark_primary_symbol} B&H` : "Primary B&H";
       lines.push({
-        name: "Benchmark",
-        color: "#5b9bd5",
+        id: "primary_bm",
+        name: primLabel,
+        color: "#f0a943",
+        width: 1.5,
+        style: "dashed",
+        dash: [5, 4],
+        raw: primCurve.map((v) => Number(v)),
+      });
+    }
+
+    const ewCurve = bt.benchmark_ew_curve;
+    if (Array.isArray(ewCurve) && ewCurve.length === total) {
+      lines.push({
+        id: "ew_bm",
+        name: "EW Universe",
+        color: "#6fa8dc",
         width: 1.4,
-        dash: [4, 4],
-        data: state.engineRun.benchmark,
+        style: "dotted",
+        dash: [2, 3],
+        raw: ewCurve.map((v) => Number(v)),
       });
     }
   } else {
     const seriesList = state.dataset?.series || [];
-    if (!seriesList.length) return;
+    if (!seriesList.length) return { lines: [], ddSeries: [], dates: [], total: 0, initialEq: 100, isEngine: false };
     total = seriesList[0].bars.length;
-    // Plot normalized real bar series (index = 100) for honest visual inspection
+    initialEq = 100;
+    dates = seriesList[0].bars.map((b) => nsToIsoDate(b.close_ts_ns));
     const palette =
       state.dataset?.name === "tradfi_etfs"
         ? [
-            { sym: "SPY", color: "#2ec4b6" },
-            { sym: "GLD", color: "#f0a943" },
-            { sym: "TLT", color: "#5b9bd5" },
+            { id: "p0", sym: "SPY", color: "#2ec4b6", style: "solid", dash: null, fillArea: true },
+            { id: "p1", sym: "GLD", color: "#f0a943", style: "dashed", dash: [5, 4] },
+            { id: "p2", sym: "TLT", color: "#6fa8dc", style: "dotted", dash: [2, 3] },
           ]
         : [
-            { sym: "BTC-SPOT", color: "#2ec4b6" },
-            { sym: "XYZ-GOLD", color: "#f0a943" },
-            { sym: "ETH-PERP", color: "#5b9bd5" },
+            { id: "p0", sym: "BTC-SPOT", color: "#2ec4b6", style: "solid", dash: null, fillArea: true },
+            { id: "p1", sym: "XYZ-GOLD", color: "#f0a943", style: "dashed", dash: [5, 4] },
+            { id: "p2", sym: "ETH-PERP", color: "#6fa8dc", style: "dotted", dash: [2, 3] },
           ];
     for (const item of palette) {
       const s = seriesList.find((x) => x.symbol === item.sym);
       if (!s) continue;
       const base = s.bars[0].close || 1;
       lines.push({
+        id: item.id,
         name: `${s.symbol} (idx 100)`,
         color: item.color,
-        width: item.sym === palette[0].sym ? 2.1 : 1.35,
-        dash: item.sym === palette[0].sym ? null : [4, 3],
-        data: s.bars.map((b) => (b.close / base) * 100),
+        width: item.fillArea ? 2.1 : 1.4,
+        style: item.style,
+        dash: item.dash,
+        fillArea: Boolean(item.fillArea),
+        raw: s.bars.map((b) => (b.close / base) * 100),
       });
     }
     const pBars = seriesList[0].bars;
@@ -599,87 +776,281 @@ function renderEquityChart() {
     });
   }
 
-  if (total < 2 || !lines.length) return;
+  return { lines, ddSeries, dates, total, initialEq, isEngine: Boolean(bt) };
+}
 
-  // Regime background shading
-  const regs = state.engineRun?.regimes || regimesForDataset(state.dataset?.name);
-  for (const r of regs) {
-    const x0 = pad.l + (Math.max(0, r.start) / (total - 1)) * plotW;
-    const x1 = pad.l + (Math.min(total - 1, r.end) / (total - 1)) * plotW;
-    ctx.fillStyle = r.color;
-    ctx.fillRect(x0, pad.t, Math.max(1, x1 - x0), plotH);
+function renderLegendChips(lines) {
+  const frag = document.createDocumentFragment();
+  for (const ln of lines) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    const off = state.hiddenSeries.has(ln.id);
+    btn.className = `legend-chip legend-item${off ? " off" : ""}`;
+    btn.dataset.seriesId = ln.id;
+    const swCls = ln.style === "dashed" ? "swatch dashed" : ln.style === "dotted" ? "swatch dotted" : "swatch";
+    btn.innerHTML = `<span class="${swCls}" style="color:${ln.color};${ln.style === "solid" ? `background:${ln.color}` : ""}"></span>${ln.name}`;
+    btn.addEventListener("click", () => {
+      if (state.hiddenSeries.has(ln.id)) state.hiddenSeries.delete(ln.id);
+      else state.hiddenSeries.add(ln.id);
+      renderEquityChart();
+    });
+    frag.appendChild(btn);
+  }
+  const ddChip = document.createElement("span");
+  ddChip.className = "legend-item";
+  ddChip.style.marginLeft = "6px";
+  ddChip.style.fontSize = "11px";
+  ddChip.style.color = "var(--ink-muted)";
+  ddChip.innerHTML = `<span class="swatch" style="background:rgba(232,93,93,0.65);height:6px"></span>Underwater Drawdown`;
+  frag.appendChild(ddChip);
+
+  el["chart-legend"].innerHTML = "";
+  el["chart-legend"].appendChild(frag);
+}
+
+function hideTooltip() {
+  if (el["chart-tooltip"]) el["chart-tooltip"].hidden = true;
+}
+
+function updateTooltip(hi, xPx, width, data) {
+  const tt = el["chart-tooltip"];
+  if (!tt || hi === null || hi < 0 || hi >= data.total) {
+    hideTooltip();
+    return;
   }
 
-  // Min / max across all lines
-  let yMin = Infinity;
-  let yMax = -Infinity;
-  for (const ln of lines) {
-    for (const v of ln.data) {
-      if (v < yMin) yMin = v;
-      if (v > yMax) yMax = v;
+  const bt = state.engineRun?.backtest;
+  const pt = bt?.equity_curve?.[hi] || null;
+  const dateStr = data.dates[hi] || "—";
+  const regStr = pt?.regime || activeRegimeAt(hi);
+  const stratLine = data.lines[0];
+  const eqVal = stratLine ? stratLine.raw[hi] : 0;
+  const retFrac = data.initialEq > 0 ? eqVal / data.initialEq - 1 : 0;
+  const ddFrac = data.ddSeries[hi] || 0;
+
+  let alphaHtml = "";
+  const primLine = data.lines.find((l) => l.id === "primary_bm");
+  if (primLine) {
+    const bmRet = data.initialEq > 0 ? primLine.raw[hi] / data.initialEq - 1 : 0;
+    const alpha = retFrac - bmRet;
+    const aColor = alpha >= 0 ? "var(--vagal)" : "var(--coral)";
+    alphaHtml = `<div class="tt-row"><span class="tt-label">Alpha vs ${primLine.name.replace(" B&H", "")}</span><span style="color:${aColor}">${fmtSignedPct(alpha, 1)}</span></div>`;
+  }
+
+  let extraRows = "";
+  if (pt) {
+    const mr = Number.isFinite(pt.margin_ratio) ? pt.margin_ratio.toFixed(2) : "—";
+    const gl = Number.isFinite(pt.gross_leverage) ? `${pt.gross_leverage.toFixed(2)}×` : "—";
+    extraRows += `<div class="tt-row"><span class="tt-label">Margin ratio / Gross</span><span>${mr} · ${gl}</span></div>`;
+  }
+
+  let holdingsHtml = "";
+  const posList = state.positionsByBar[hi];
+  if (data.isEngine && Array.isArray(posList) && posList.length > 0) {
+    const eqDenom = Math.max(1, pt?.equity || data.initialEq);
+    const topStr = posList
+      .slice(0, 4)
+      .map((p) => {
+        const w = (p.notional / eqDenom) * 100;
+        const sign = w >= 0 ? "+" : "";
+        return `${p.symbol.replace("-PERP", "")} ${sign}${w.toFixed(0)}%`;
+      })
+      .join(" · ");
+    holdingsHtml = `<div class="tt-holdings">${topStr}</div>`;
+  }
+
+  tt.innerHTML = `
+    <div class="tt-head">
+      <span class="tt-date">${dateStr}</span>
+      <span class="tt-regime">${regStr}</span>
+    </div>
+    <div class="tt-row"><span class="tt-label">${data.isEngine ? "Equity" : "Index"}</span><span>${data.isEngine ? fmtUsd(eqVal) : eqVal.toFixed(1)} (${fmtSignedPct(retFrac, 1)})</span></div>
+    ${alphaHtml}
+    <div class="tt-row"><span class="tt-label">Drawdown</span><span style="color:${ddFrac > 0.005 ? "var(--coral)" : "var(--ink-secondary)"}">${ddFrac > 0 ? "-" : ""}${fmtPct(ddFrac, 2)}</span></div>
+    ${extraRows}
+    ${holdingsHtml}
+  `;
+  tt.hidden = false;
+  const ttW = tt.offsetWidth || 240;
+  const flipLeft = xPx + 18 + ttW > width - 14;
+  const left = flipLeft ? Math.max(10, xPx - ttW - 14) : Math.min(width - ttW - 10, xPx + 16);
+  tt.style.left = `${left.toFixed(0)}px`;
+  tt.style.top = "14px";
+}
+
+function renderEquityChart() {
+  const canvas = el["equity-canvas"];
+  const rect = canvas.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  const width = Math.max(360, Math.floor(rect.width));
+  const height = Math.max(300, Math.floor(rect.height));
+  if (canvas.width !== Math.floor(width * dpr) || canvas.height !== Math.floor(height * dpr)) {
+    canvas.width = Math.floor(width * dpr);
+    canvas.height = Math.floor(height * dpr);
+  }
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+
+  const data = getChartSeriesList();
+  renderLegendChips(data.lines);
+  if (data.total < 2 || !data.lines.length) {
+    hideTooltip();
+    return;
+  }
+
+  const pad = CHART_PAD;
+  const plotW = width - pad.l - pad.r;
+  const usableH = height - pad.t - pad.b - pad.gap;
+  const topH = Math.round(usableH * 0.72);
+  const botTop = pad.t + topH + pad.gap;
+  const botH = usableH - topH;
+
+  const isLog = state.chartScale === "log";
+  const isPct = state.chartUnit === "pct";
+  const visibleLines = data.lines.filter((ln) => !state.hiddenSeries.has(ln.id));
+
+  const transformVal = (v) => {
+    const safe = Math.max(1e-6, v);
+    if (isLog) return Math.log10(safe / data.initialEq);
+    if (isPct) return safe / data.initialEq - 1;
+    return v;
+  };
+  const formatAxisVal = (tv) => {
+    if (isLog) {
+      const mult = Math.pow(10, tv);
+      if (isPct) return fmtSignedPct(mult - 1, 0);
+      return data.isEngine ? fmtUsd(mult * data.initialEq) : (mult * 100).toFixed(0);
+    }
+    if (isPct) return fmtSignedPct(tv, 0);
+    return data.isEngine ? fmtUsd(tv) : tv.toFixed(0);
+  };
+
+  // X mapping
+  const xOf = (i) => pad.l + (i / (data.total - 1)) * plotW;
+
+  // ── Regime bands across top pane (plus ultra-soft tint on bottom pane) ──
+  const regs = activeRegimeList();
+  for (const r of regs) {
+    const x0 = xOf(Math.max(0, r.start));
+    const x1 = xOf(Math.min(data.total - 1, Math.max(r.start + 1, r.end - 1)));
+    const rw = Math.max(1, x1 - x0);
+    ctx.fillStyle = r.color;
+    ctx.fillRect(x0, pad.t, rw, topH);
+    ctx.fillStyle = r.color.replace(/0\.\d+\)$/, "0.04)");
+    ctx.fillRect(x0, botTop, rw, botH);
+    if (rw >= 62) {
+      ctx.font = '10px "Inter", system-ui, sans-serif';
+      ctx.fillStyle = "rgba(180, 204, 218, 0.56)";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "bottom";
+      ctx.fillText(r.name.replace(/_/g, " "), x0 + rw / 2, pad.t - 5);
     }
   }
-  const margin = Math.max((yMax - yMin) * 0.08, 1);
-  yMin -= margin;
-  yMax += margin;
-  const xOf = (i) => pad.l + (i / (total - 1)) * plotW;
-  const yOf = (v) => pad.t + plotH - ((v - yMin) / (yMax - yMin)) * plotH;
 
-  // Gridlines & Y labels
-  ctx.strokeStyle = "rgba(111, 135, 148, 0.16)";
+  // ── Top Pane Y scale ──
+  let yMin = Infinity;
+  let yMax = -Infinity;
+  const activeForScale = visibleLines.length ? visibleLines : [data.lines[0]];
+  for (const ln of activeForScale) {
+    for (const rv of ln.raw) {
+      const tv = transformVal(rv);
+      if (tv < yMin) yMin = tv;
+      if (tv > yMax) yMax = tv;
+    }
+  }
+  if (!Number.isFinite(yMin) || !Number.isFinite(yMax) || yMax <= yMin) {
+    yMin = 0;
+    yMax = 1;
+  }
+  const yPad = (yMax - yMin) * 0.08;
+  yMin -= yPad;
+  yMax += yPad;
+  const yOfTop = (tv) => pad.t + topH - ((tv - yMin) / (yMax - yMin)) * topH;
+
+  // Top pane gridlines & labels
+  ctx.strokeStyle = "rgba(111, 135, 148, 0.13)";
   ctx.lineWidth = 1;
   ctx.font = '11px "JetBrains Mono", ui-monospace, monospace';
-  ctx.fillStyle = "#6f8794";
+  ctx.fillStyle = "#7b94a2";
   ctx.textAlign = "right";
   ctx.textBaseline = "middle";
   for (let g = 0; g <= 4; g += 1) {
-    const val = yMin + ((yMax - yMin) * g) / 4;
-    const y = yOf(val);
+    const tv = yMin + ((yMax - yMin) * g) / 4;
+    const y = yOfTop(tv);
     ctx.beginPath();
     ctx.moveTo(pad.l, y);
     ctx.lineTo(width - pad.r, y);
     ctx.stroke();
-    ctx.fillText(bt ? fmtUsd(val) : val.toFixed(0), pad.l - 7, y);
+    ctx.fillText(formatAxisVal(tv), pad.l - 8, y);
   }
 
-  // Subtle underwater drawdown shadow at bottom band
-  const ddHeight = plotH * 0.22;
-  ctx.fillStyle = "rgba(232, 93, 93, 0.14)";
+  // Subtle pane border lines
+  ctx.strokeStyle = "rgba(43, 68, 83, 0.55)";
   ctx.beginPath();
-  ctx.moveTo(xOf(0), pad.t + plotH);
-  for (let i = 0; i <= Math.min(state.barIndex, total - 1); i += 1) {
-    const d = Math.min(1, ddSeries[i] || 0);
-    ctx.lineTo(xOf(i), pad.t + plotH - d * ddHeight);
-  }
-  ctx.lineTo(xOf(Math.min(state.barIndex, total - 1)), pad.t + plotH);
-  ctx.closePath();
-  ctx.fill();
+  ctx.moveTo(pad.l, pad.t + topH);
+  ctx.lineTo(width - pad.r, pad.t + topH);
+  ctx.moveTo(pad.l, botTop);
+  ctx.lineTo(width - pad.r, botTop);
+  ctx.stroke();
 
-  // Draw series lines (faint future + vivid played portion)
-  const cursor = Math.max(0, Math.min(state.barIndex, total - 1));
-  for (const ln of lines) {
+  // Baseline (initial equity / 0% return)
+  const baseTv = transformVal(data.initialEq);
+  if (baseTv > yMin && baseTv < yMax) {
+    const by = yOfTop(baseTv);
+    ctx.save();
+    ctx.strokeStyle = "rgba(167, 186, 197, 0.24)";
+    ctx.setLineDash([2, 4]);
+    ctx.beginPath();
+    ctx.moveTo(pad.l, by);
+    ctx.lineTo(width - pad.r, by);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Draw curves (active played bright, future slightly dimmed)
+  const cursor = Math.max(0, Math.min(state.barIndex, data.total - 1));
+  for (const ln of visibleLines) {
+    // Gradient area fill under Strategy Equity up to cursor
+    if (ln.fillArea && cursor > 0) {
+      const grad = ctx.createLinearGradient(0, pad.t, 0, pad.t + topH);
+      grad.addColorStop(0, "rgba(46, 196, 182, 0.19)");
+      grad.addColorStop(1, "rgba(46, 196, 182, 0.01)");
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(xOf(0), pad.t + topH);
+      for (let i = 0; i <= cursor; i += 1) {
+        ctx.lineTo(xOf(i), yOfTop(transformVal(ln.raw[i])));
+      }
+      ctx.lineTo(xOf(cursor), pad.t + topH);
+      ctx.closePath();
+      ctx.fill();
+    }
+
     ctx.save();
     ctx.strokeStyle = ln.color;
     ctx.lineWidth = ln.width;
     if (ln.dash) ctx.setLineDash(ln.dash);
 
-    // Future portion dimmed
-    ctx.globalAlpha = 0.28;
-    ctx.beginPath();
-    for (let i = cursor; i < total; i += 1) {
-      const x = xOf(i);
-      const y = yOf(ln.data[i]);
-      if (i === cursor) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
+    // Future segment (muted)
+    if (cursor < data.total - 1) {
+      ctx.globalAlpha = 0.25;
+      ctx.beginPath();
+      for (let i = cursor; i < data.total; i += 1) {
+        const x = xOf(i);
+        const y = yOfTop(transformVal(ln.raw[i]));
+        if (i === cursor) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
     }
-    ctx.stroke();
 
-    // Active played portion
+    // Active played segment
     ctx.globalAlpha = 1;
     ctx.beginPath();
     for (let i = 0; i <= cursor; i += 1) {
       const x = xOf(i);
-      const y = yOf(ln.data[i]);
+      const y = yOfTop(transformVal(ln.raw[i]));
       if (i === 0) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
     }
@@ -687,76 +1058,159 @@ function renderEquityChart() {
     ctx.restore();
   }
 
-  // Active cursor line & dot
+  // ── Bottom Pane: Dedicated Underwater Drawdown (%) ──
+  const haltFrac = Number.isFinite(state.strategy?.risk?.max_drawdown_halt_frac)
+    ? state.strategy.risk.max_drawdown_halt_frac
+    : 0.25;
+  const maxDd = Math.max(0.05, ...data.ddSeries);
+  const ddCeil = Math.min(1.0, Math.max(maxDd * 1.15, haltFrac * 1.16));
+  const yOfBot = (dd) => botTop + (Math.min(ddCeil, Math.max(0, dd)) / ddCeil) * botH;
+
+  // Section label between panes
+  ctx.font = '10px "Inter", system-ui, sans-serif';
+  ctx.fillStyle = "#7b94a2";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "bottom";
+  ctx.fillText("Underwater drawdown (%)", pad.l + 4, botTop - 4);
+
+  // DD gridlines & labels
+  ctx.font = '10.5px "JetBrains Mono", ui-monospace, monospace';
+  ctx.textAlign = "right";
+  ctx.textBaseline = "middle";
+  for (const frac of [0, 0.5, 1]) {
+    const ddVal = ddCeil * frac;
+    const y = yOfBot(ddVal);
+    ctx.strokeStyle = "rgba(111, 135, 148, 0.12)";
+    ctx.beginPath();
+    ctx.moveTo(pad.l, y);
+    ctx.lineTo(width - pad.r, y);
+    ctx.stroke();
+    ctx.fillStyle = "#7b94a2";
+    ctx.fillText(ddVal < 0.001 ? "0%" : `-${(ddVal * 100).toFixed(0)}%`, pad.l - 8, y);
+  }
+
+  // DD gradient fill & line
+  const ddGrad = ctx.createLinearGradient(0, botTop, 0, botTop + botH);
+  ddGrad.addColorStop(0, "rgba(232, 93, 93, 0.06)");
+  ddGrad.addColorStop(1, "rgba(232, 93, 93, 0.36)");
+
+  // Future muted DD
+  if (cursor < data.total - 1) {
+    ctx.save();
+    ctx.globalAlpha = 0.24;
+    ctx.strokeStyle = "#e85d5d";
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    for (let i = cursor; i < data.total; i += 1) {
+      const x = xOf(i);
+      const y = yOfBot(data.ddSeries[i]);
+      if (i === cursor) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Played DD fill + crisp stroke
+  ctx.fillStyle = ddGrad;
+  ctx.beginPath();
+  ctx.moveTo(xOf(0), botTop);
+  for (let i = 0; i <= cursor; i += 1) {
+    ctx.lineTo(xOf(i), yOfBot(data.ddSeries[i]));
+  }
+  ctx.lineTo(xOf(cursor), botTop);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.strokeStyle = "#e85d5d";
+  ctx.lineWidth = 1.45;
+  ctx.beginPath();
+  for (let i = 0; i <= cursor; i += 1) {
+    const x = xOf(i);
+    const y = yOfBot(data.ddSeries[i]);
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+
+  // Dashed HWM Halt threshold line
+  if (haltFrac <= ddCeil) {
+    const hy = yOfBot(haltFrac);
+    ctx.save();
+    ctx.strokeStyle = "rgba(255, 107, 129, 0.78)";
+    ctx.lineWidth = 1.1;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.moveTo(pad.l, hy);
+    ctx.lineTo(width - pad.r, hy);
+    ctx.stroke();
+    ctx.restore();
+    ctx.font = '10px "JetBrains Mono", ui-monospace, monospace';
+    ctx.fillStyle = "#ff8fa3";
+    ctx.textAlign = "right";
+    ctx.textBaseline = "bottom";
+    ctx.fillText(`halt -${Math.round(haltFrac * 100)}%`, width - pad.r - 4, hy - 3);
+  }
+
+  // Synchronized playback cursor line spanning BOTH panes
   const cx = xOf(cursor);
-  ctx.strokeStyle = "rgba(230, 238, 242, 0.72)";
+  ctx.strokeStyle = "rgba(230, 238, 242, 0.65)";
   ctx.lineWidth = 1;
   ctx.beginPath();
   ctx.moveTo(cx, pad.t);
-  ctx.lineTo(cx, pad.t + plotH);
+  ctx.lineTo(cx, pad.t + topH);
+  ctx.moveTo(cx, botTop);
+  ctx.lineTo(cx, botTop + botH);
   ctx.stroke();
 
-  const primaryLine = lines[0];
-  ctx.fillStyle = primaryLine.color;
+  if (visibleLines.length > 0 && visibleLines[0].id === data.lines[0].id) {
+    ctx.fillStyle = visibleLines[0].color;
+    ctx.beginPath();
+    ctx.arc(cx, yOfTop(transformVal(visibleLines[0].raw[cursor])), 3.8, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.fillStyle = "#e85d5d";
   ctx.beginPath();
-  ctx.arc(cx, yOf(primaryLine.data[cursor]), 4, 0, Math.PI * 2);
+  ctx.arc(cx, yOfBot(data.ddSeries[cursor]), 2.8, 0, Math.PI * 2);
   ctx.fill();
 
-  // X axis labels
-  ctx.fillStyle = "#6f8794";
-  ctx.textAlign = "center";
+  // X-axis dates under bottom pane (unclipped!)
+  ctx.fillStyle = "#7b94a2";
+  ctx.font = '11px "JetBrains Mono", ui-monospace, monospace';
   ctx.textBaseline = "top";
-  const dates = state.engineRun?.backtest?.equity_curve
-    ? state.engineRun.backtest.equity_curve.map((p) => nsToIsoDate(p.ts_ns))
-    : (state.dataset?.series?.[0]?.bars || []).map((b) => nsToIsoDate(b.close_ts_ns));
   for (const frac of [0, 0.25, 0.5, 0.75, 1]) {
-    const i = Math.round(frac * (total - 1));
-    ctx.fillText(dates[i] || "", xOf(i), pad.t + plotH + 8);
+    const i = Math.round(frac * (data.total - 1));
+    ctx.textAlign = frac === 0 ? "left" : frac === 1 ? "right" : "center";
+    ctx.fillText(data.dates[i] || "", xOf(i), botTop + botH + 8);
   }
 
-  // Hover crosshair readout
-  if (state.hoverIndex !== null && state.hoverIndex >= 0 && state.hoverIndex < total) {
+  // Synchronized hover crosshair + rich floating HTML tooltip
+  if (state.hoverIndex !== null && state.hoverIndex >= 0 && state.hoverIndex < data.total) {
     const hi = state.hoverIndex;
     const hx = xOf(hi);
-    ctx.strokeStyle = "rgba(46, 196, 182, 0.45)";
+    ctx.save();
+    ctx.strokeStyle = "rgba(46, 196, 182, 0.5)";
     ctx.setLineDash([3, 3]);
     ctx.beginPath();
     ctx.moveTo(hx, pad.t);
-    ctx.lineTo(hx, pad.t + plotH);
+    ctx.lineTo(hx, pad.t + topH);
+    ctx.moveTo(hx, botTop);
+    ctx.lineTo(hx, botTop + botH);
     ctx.stroke();
-    ctx.setLineDash([]);
-
-    const label = `${dates[hi] || ""}  ${primaryLine.name}: ${
-      bt ? fmtUsd(primaryLine.data[hi]) : primaryLine.data[hi].toFixed(1)
-    }  DD: ${fmtPct(ddSeries[hi], 1)}`;
-    ctx.font = '11px "JetBrains Mono", ui-monospace, monospace';
-    const tw = ctx.measureText(label).width + 14;
-    const bx = Math.min(width - pad.r - tw, Math.max(pad.l, hx + 8));
-    ctx.fillStyle = "rgba(7, 12, 16, 0.9)";
-    ctx.fillRect(bx, pad.t + 6, tw, 22);
-    ctx.strokeStyle = "#2b4453";
-    ctx.strokeRect(bx, pad.t + 6, tw, 22);
-    ctx.fillStyle = "#e6eef2";
-    ctx.textAlign = "left";
-    ctx.textBaseline = "middle";
-    ctx.fillText(label, bx + 7, pad.t + 17);
+    ctx.restore();
+    updateTooltip(hi, hx, width, data);
+  } else {
+    hideTooltip();
   }
-
-  // Legend
-  el["chart-legend"].innerHTML = lines
-    .map(
-      (ln) =>
-        `<span class="legend-item"><span class="swatch" style="background:${ln.color}"></span>${ln.name}</span>`
-    )
-    .concat(
-      `<span class="legend-item"><span class="swatch" style="background:rgba(232,93,93,0.55);height:7px"></span>Underwater DD</span>`
-    )
-    .join("");
 }
 
-function renderAllocationAndPerps() {
-  const acct = state.engineRun?.backtest?.final_account || activeAccountForPreset();
-  if (!acct) {
+function renderAllocationAndPerps(frame) {
+  const bt = state.engineRun?.backtest;
+  const acct = bt ? null : activeAccountForPreset();
+  const pt = frame.pt;
+  const positions = frame.positions || [];
+
+  if (!bt && !acct) {
     el["alloc-tag"].textContent = "—";
     el["perp-tag"].textContent = "—";
     el["alloc-bar"].innerHTML = "";
@@ -764,10 +1218,11 @@ function renderAllocationAndPerps() {
     el["perp-svg"].innerHTML = `<text x="210" y="98" fill="#6f8794" font-size="12" text-anchor="middle">No open perp positions</text>`;
     return;
   }
-  el["alloc-tag"].textContent = state.engineRun ? "Engine account" : "account_h5.json";
-  el["perp-tag"].textContent = state.engineRun ? "Live positions" : "account_h5.json";
 
-  const positions = acct.positions || [];
+  el["alloc-tag"].textContent = bt ? `Bar ${state.barIndex + 1} · live` : "account_h5.json";
+  el["perp-tag"].textContent = bt ? `Bar ${state.barIndex + 1} · live` : "account_h5.json";
+
+  const eq = Math.max(1, bt ? pt?.equity || bt.final_equity || 100000 : acct.equity || 100000);
   let spotVal = 0;
   let longPerpVal = 0;
   let shortPerpVal = 0;
@@ -784,28 +1239,38 @@ function renderAllocationAndPerps() {
     }
   }
 
-  const eq = Math.max(1, acct.equity || 100000);
-  const freeCollateral = Number.isFinite(acct.free_collateral)
-    ? Math.max(0, acct.free_collateral)
-    : perps.length > 0
-      ? Math.max(0, eq - spotVal - (longPerpVal + shortPerpVal) * 0.25)
-      : Math.max(0, eq - spotVal);
+  // Prefer exact Blood EquityPoint fractions when populated
+  const hasFracTelemetry =
+    pt &&
+    (pt.spot_frac > 0 || pt.cash_frac > 0 || pt.long_perp_frac > 0 || pt.short_perp_frac > 0);
+  let freeCollateral;
+  if (hasFracTelemetry) {
+    spotVal = Math.max(0, Number(pt.spot_frac || 0)) * eq;
+    freeCollateral = Math.max(0, Number(pt.cash_frac || 0)) * eq;
+    longPerpVal = Math.max(0, Number(pt.long_perp_frac || 0)) * eq;
+    shortPerpVal = Math.max(0, Number(pt.short_perp_frac || 0)) * eq;
+  } else if (acct && Number.isFinite(acct.free_collateral)) {
+    freeCollateral = Math.max(0, acct.free_collateral);
+  } else {
+    freeCollateral = perps.length > 0 ? Math.max(0, eq - spotVal - (longPerpVal + shortPerpVal) * 0.25) : Math.max(0, eq - spotVal);
+  }
 
-  const cashLabel = perps.length > 0 ? "Free USDC" : "Cash";
-  const spotLabel = perps.length > 0 ? "Spot" : "Spot / ETF";
+  const showPerpBuckets = perps.length > 0 || longPerpVal > 1 || shortPerpVal > 1;
+  const cashLabel = showPerpBuckets ? "Free USDC" : "Cash";
+  const spotLabel = showPerpBuckets ? "Spot" : "Spot / ETF";
   const allBuckets = [
     { key: "spot", label: spotLabel, val: spotVal, cls: "spot", color: "var(--spot)" },
     { key: "collateral", label: cashLabel, val: freeCollateral, cls: "collateral", color: "var(--collateral)" },
     { key: "long", label: "Long Perps", val: longPerpVal, cls: "long-perp", color: "var(--vagal)" },
     { key: "short", label: "Short Perps", val: shortPerpVal, cls: "short-perp", color: "var(--coral)" },
   ];
-  const buckets = perps.length > 0 ? allBuckets : allBuckets.slice(0, 2);
+  const buckets = showPerpBuckets ? allBuckets : allBuckets.slice(0, 2);
   const denom = Math.max(1, buckets.reduce((a, b) => a + b.val, 0));
 
   el["alloc-bar"].innerHTML = buckets
     .map((b) => {
       const pct = (b.val / denom) * 100;
-      const text = pct >= 12 ? `${pct.toFixed(0)}%` : "";
+      const text = pct >= 11 ? `${pct.toFixed(0)}%` : "";
       return `<div class="alloc-seg ${b.cls}" style="width:${pct.toFixed(2)}%" title="${b.label}: ${fmtUsd(b.val)}">${text}</div>`;
     })
     .join("");
@@ -820,34 +1285,33 @@ function renderAllocationAndPerps() {
     )
     .join("");
 
-  // Diverging Long / Short Perp SVG chart
+  // Diverging Long (right, teal) / Short (left, coral) Perp SVG chart
   const svg = el["perp-svg"];
   const sorted = perps.sort((a, b) => b.notional - a.notional);
   if (!sorted.length) {
-    svg.innerHTML = `<text x="210" y="98" fill="#6f8794" font-size="12" text-anchor="middle">No open perp positions</text>`;
+    svg.innerHTML = `<text x="210" y="98" fill="#6f8794" font-size="12" text-anchor="middle">No open perp positions at bar ${state.barIndex + 1}</text>`;
     return;
   }
   const maxAbs = Math.max(1000, ...sorted.map((p) => Math.abs(p.notional)));
-  const W = 420;
-  const centerX = 228;
-  const halfBarW = 148;
-  const rowH = Math.min(28, 168 / sorted.length);
+  const centerX = 244;
+  const halfBarW = 122;
+  const rowH = Math.min(26, 168 / sorted.length);
   const topY = 20;
 
   let out = `<line x1="${centerX}" y1="12" x2="${centerX}" y2="${topY + sorted.length * rowH + 6}" stroke="#2b4453" stroke-width="1" />`;
-  out += `<text x="${centerX - 8}" y="11" fill="#6f8794" font-size="9.5" text-anchor="end">SHORT</text>`;
-  out += `<text x="${centerX + 8}" y="11" fill="#6f8794" font-size="9.5" text-anchor="start">LONG</text>`;
+  out += `<text x="${centerX - 8}" y="11" fill="#f5a3a3" font-size="9.5" text-anchor="end">SHORT</text>`;
+  out += `<text x="${centerX + 8}" y="11" fill="#7be3d9" font-size="9.5" text-anchor="start">LONG</text>`;
 
   sorted.forEach((p, idx) => {
-    const y = topY + idx * rowH + 4;
-    const barH = Math.max(10, rowH - 8);
+    const y = topY + idx * rowH + 3;
+    const barH = Math.max(9, rowH - 7);
     const w = (Math.abs(p.notional) / maxAbs) * halfBarW;
     const isLong = p.notional >= 0;
     const x = isLong ? centerX : centerX - w;
     const fill = isLong ? "#2ec4b6" : "#e85d5d";
     const valX = isLong ? centerX + w + 5 : centerX - w - 5;
     const anchor = isLong ? "start" : "end";
-    out += `<text x="72" y="${y + barH / 2 + 3}" fill="#cfe0ea" font-size="10.5" font-family="JetBrains Mono, ui-monospace, monospace" text-anchor="end">${p.symbol}</text>`;
+    out += `<text x="72" y="${y + barH / 2 + 3}" fill="#cfe0ea" font-size="10" font-family="JetBrains Mono, ui-monospace, monospace" text-anchor="end">${p.symbol.replace("-PERP", "")}</text>`;
     out += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${barH.toFixed(1)}" rx="3" fill="${fill}" opacity="0.92" />`;
     out += `<text x="${valX.toFixed(1)}" y="${y + barH / 2 + 3}" fill="${isLong ? "#7be3d9" : "#f5a3a3"}" font-size="9.5" font-family="JetBrains Mono, ui-monospace, monospace" text-anchor="${anchor}">${fmtUsd(p.notional)}</text>`;
   });
@@ -938,7 +1402,6 @@ function renderExecutionTape(plan) {
     return;
   }
   el["tape-empty"].hidden = true;
-  // Always display Phase 1 (reduce_only) before Phase 3 (opens/resizes)
   const sorted = [...intents].sort((a, b) => Number(Boolean(b.reduce_only)) - Number(Boolean(a.reduce_only)));
   el["tape-tbody"].innerHTML = sorted
     .map((it) => {
@@ -962,12 +1425,12 @@ function renderFrame() {
   el["scrubber"].value = String(state.barIndex);
   el["bar-date"].textContent = m.date;
   el["bar-index"].textContent = `${state.barIndex + 1} / ${state.totalBars}`;
-  el["regime-chip"].textContent = activeRegimeAt(state.barIndex);
+  el["regime-chip"].textContent = m.regime;
 
   renderGauges(m);
   renderKpis(m);
   renderEquityChart();
-  renderAllocationAndPerps();
+  renderAllocationAndPerps(m);
   renderMcpt();
   renderExecutionTape(m.plan);
 }
@@ -1020,6 +1483,9 @@ async function runActiveStrategy() {
   if (!state.strategy || !state.dataset) return;
   if (state.client.mode === "inspector") {
     state.engineRun = null;
+    state.positionsByBar = [];
+    state.engineRegimes = [];
+    renderRegimeStrip();
     renderFrame();
     return;
   }
@@ -1044,14 +1510,22 @@ async function runActiveStrategy() {
   });
   if (res.result && !res.result.error && res.result.ok !== false) {
     state.engineRun = res.result;
-    if (res.result.backtest?.equity_curve?.length) {
-      state.totalBars = res.result.backtest.equity_curve.length;
+    const bt = res.result.backtest;
+    if (bt?.equity_curve?.length) {
+      state.totalBars = bt.equity_curve.length;
       state.barIndex = Math.min(state.barIndex, state.totalBars - 1);
+      state.engineRegimes = buildEngineRegimeSpans(bt.equity_curve);
+      state.positionsByBar = buildPositionsByBar(bt, state.dataset.series);
+    } else {
+      state.engineRegimes = [];
+      state.positionsByBar = [];
     }
     el["editor-msg"].className = "editor-msg ok";
     el["editor-msg"].textContent = `Run OK via ${res.source === "wasm" ? "Blood Wasm" : res.source}`;
   } else {
     state.engineRun = null;
+    state.engineRegimes = [];
+    state.positionsByBar = [];
     el["editor-msg"].className = "editor-msg err";
     el["editor-msg"].textContent = res.result?.error || res.error || "Engine run failed";
   }
@@ -1124,6 +1598,7 @@ async function selectPreset(presetId) {
   if (!preset) return;
   state.activePresetId = preset.id;
   state.strategy = structuredClone(preset);
+  state.hiddenSeries.clear();
   el["preset-select"].value = preset.id;
 
   const dsName = datasetKeyForPreset(preset.id);
@@ -1131,8 +1606,10 @@ async function selectPreset(presetId) {
   state.dataset = ds;
   const info = computeBarSeriesIndex();
   state.totalBars = info.length;
-  state.barIndex = Math.min(115, Math.max(0, state.totalBars - 1));
+  state.barIndex = Math.max(0, state.totalBars - 1);
   state.engineRun = null;
+  state.positionsByBar = [];
+  state.engineRegimes = [];
 
   syncControlsFromStrategy();
   renderRegimeStrip();
@@ -1140,10 +1617,26 @@ async function selectPreset(presetId) {
   await runActiveStrategy();
 }
 
+function setScaleMode(mode) {
+  state.chartScale = mode === "log" ? "log" : "linear";
+  el["btn-scale-linear"].classList.toggle("active", state.chartScale === "linear");
+  el["btn-scale-log"].classList.toggle("active", state.chartScale === "log");
+  renderEquityChart();
+}
+
+function setUnitMode(unit) {
+  state.chartUnit = unit === "pct" ? "pct" : "usd";
+  el["btn-unit-usd"].classList.toggle("active", state.chartUnit === "usd");
+  el["btn-unit-pct"].classList.toggle("active", state.chartUnit === "pct");
+  renderEquityChart();
+}
+
 function attachEvents() {
-  el["preset-select"].addEventListener("change", (e) => {
-    selectPreset(e.target.value);
-  });
+  el["preset-select"].addEventListener("change", (e) => selectPreset(e.target.value));
+  el["btn-scale-linear"].addEventListener("click", () => setScaleMode("linear"));
+  el["btn-scale-log"].addEventListener("click", () => setScaleMode("log"));
+  el["btn-unit-usd"].addEventListener("click", () => setUnitMode("usd"));
+  el["btn-unit-pct"].addEventListener("click", () => setUnitMode("pct"));
 
   el["btn-retry-connect"].addEventListener("click", async () => {
     const conn = await state.client.connect();
@@ -1214,9 +1707,7 @@ function attachEvents() {
     if (typeof el["svg-modal"].close === "function") el["svg-modal"].close();
   });
 
-  el["btn-apply-risk"].addEventListener("click", () => {
-    runActiveStrategy();
-  });
+  el["btn-apply-risk"].addEventListener("click", () => runActiveStrategy());
 
   el["btn-validate-json"].addEventListener("click", () => {
     try {
@@ -1264,7 +1755,6 @@ function attachEvents() {
     }
   });
 
-  // Canvas hover crosshair
   const canvas = el["equity-canvas"];
   canvas.addEventListener("mousemove", (e) => {
     if (state.totalBars < 2) return;
@@ -1277,14 +1767,12 @@ function attachEvents() {
   });
   canvas.addEventListener("mouseleave", () => {
     state.hoverIndex = null;
+    hideTooltip();
     renderEquityChart();
   });
 
-  window.addEventListener("resize", () => {
-    renderEquityChart();
-  });
+  window.addEventListener("resize", () => renderEquityChart());
 
-  // Spacebar toggles playback when not typing inside inputs/editor
   window.addEventListener("keydown", (e) => {
     const tag = document.activeElement?.tagName;
     if (tag === "TEXTAREA" || tag === "INPUT" || tag === "SELECT") return;
@@ -1296,6 +1784,7 @@ function attachEvents() {
 }
 
 async function init() {
+  if (typeof document === "undefined") return;
   bindElements();
   attachEvents();
 
@@ -1303,6 +1792,12 @@ async function init() {
     onEvent: (evt) => {
       if (evt.type === "ws_message" && evt.payload?.type === "run_update") {
         state.engineRun = evt.payload.data;
+        const bt = state.engineRun?.backtest;
+        if (bt?.equity_curve?.length) {
+          state.engineRegimes = buildEngineRegimeSpans(bt.equity_curve);
+          state.positionsByBar = buildPositionsByBar(bt, state.dataset?.series || []);
+        }
+        renderRegimeStrip();
         renderFrame();
       }
     },

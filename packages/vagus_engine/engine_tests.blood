@@ -169,6 +169,9 @@ test "all AST node types evaluate causally with weight conservation" {
                     weight_inertia: 0.25,
                     lookback: 10,
                     fallback_symbol: "GLD",
+                    bottom_k: 1,
+                    net_bias_frac: 0.0,
+                    inverse_vol: false,
                 },
             },
         ],
@@ -208,4 +211,243 @@ test "backtest kill switch and attribution friction" {
     assert res.trades.is_empty()
     assert vagus_core.approx_eq(res.final_equity, spec.initial_equity, 1e-6)
     assert res.attribution.is_some()
+}
+
+test "compile_strategy_spec long short perp sleeve holds BOTH long and short perps" {
+    let risk = vagus_core.default_risk_config()
+    risk.max_gross_leverage = 1.60
+    risk.max_net_leverage = 0.85
+    risk.max_symbol_weight_frac = 0.50
+    risk.margin_ratio_floor = 0.40
+    risk.drift_deadband_pct = 0.01
+    let venues: Vec<vagus_core.VenueRules> = [
+        vagus_core.default_venue_rule("BTC-SPOT"),
+        vagus_core.default_venue_rule("PUMP-PERP"),
+        vagus_core.default_venue_rule("VVV-PERP"),
+        vagus_core.default_venue_rule("ETH-PERP"),
+        vagus_core.default_venue_rule("SOL-PERP"),
+        vagus_core.default_venue_rule("XRP-PERP"),
+        vagus_core.default_venue_rule("SUI-PERP"),
+        vagus_core.VenueRules {
+            symbol: "XYZ-GOLD", venue: "perp_sim", asset_class: "commodity",
+            allow_short: true, tick_size: 0.1, lot_size: 0.01, min_qty: 0.01,
+            min_notional: 25.0, maker_fee_bps: 1.0, taker_fee_bps: 3.5,
+            max_leverage: 10.0, funding_interval_hours: 8, maint_margin_rate: 0.04,
+            lot_step: 0.01, min_notional_usd: 25.0,
+        },
+    ]
+    let spec = vagus_core.StrategySpec {
+        schema_version: vagus_core.SCHEMA_VERSION,
+        id: "h5_ls_check",
+        name: "H5 LS Check",
+        timeframe: "1d",
+        annualization_bars: 365.0,
+        initial_equity: 100000.0,
+        quote_currency: "USDC",
+        rebalance_every_bars: 1,
+        fill_timing: "next_open",
+        slippage_bps: 5.0,
+        sleeves: [
+            vagus_core.SleeveSpec {
+                id: "spot_btc", name: "Spot", kind: "buy_and_hold", asset_class: "crypto_spot",
+                symbols: ["BTC-SPOT"], weight_frac: 0.45, enabled: true, params: [],
+            },
+            vagus_core.SleeveSpec {
+                id: "perp_ls", name: "Perp LS", kind: "vol_carry", asset_class: "crypto_perp",
+                symbols: ["PUMP-PERP", "VVV-PERP", "ETH-PERP", "SOL-PERP", "XRP-PERP", "SUI-PERP"],
+                weight_frac: 0.35, enabled: true,
+                params: [
+                    vagus_core.ParamKV { key: "lookback_bars", value: 10.0 },
+                    vagus_core.ParamKV { key: "top_k_long", value: 2.0 },
+                    vagus_core.ParamKV { key: "top_k_short", value: 2.0 },
+                    vagus_core.ParamKV { key: "rank_buffer_mult", value: 1.5 },
+                    vagus_core.ParamKV { key: "gross_exposure", value: 0.70 },
+                    vagus_core.ParamKV { key: "net_bias_frac", value: 0.15 },
+                    vagus_core.ParamKV { key: "weight_inertia", value: 0.25 },
+                    vagus_core.ParamKV { key: "inverse_vol", value: 1.0 },
+                ],
+            },
+            vagus_core.SleeveSpec {
+                id: "metals", name: "Metals", kind: "trend_ema", asset_class: "commodity",
+                symbols: ["XYZ-GOLD"], weight_frac: 0.20, enabled: true,
+                params: [
+                    vagus_core.ParamKV { key: "fast_len", value: 5.0 },
+                    vagus_core.ParamKV { key: "slow_len", value: 15.0 },
+                ],
+            },
+        ],
+        risk: risk,
+        venues: venues,
+    }
+    let series: Vec<vagus_core.BarSeries> = [
+        gen_synth_series("BTC-SPOT", "crypto_spot", 90000.0, 60, 10, 0.002, 0.02, 0.0),
+        gen_synth_series("PUMP-PERP", "crypto_perp", 0.5, 60, 11, 0.012, 0.04, 1.0),
+        gen_synth_series("VVV-PERP", "crypto_perp", 5.0, 60, 12, 0.009, 0.035, 1.0),
+        gen_synth_series("ETH-PERP", "crypto_perp", 3000.0, 60, 13, 0.001, 0.025, 1.0),
+        gen_synth_series("SOL-PERP", "crypto_perp", 150.0, 60, 14, 0.001, 0.03, 1.0),
+        gen_synth_series("XRP-PERP", "crypto_perp", 2.0, 60, 15, -0.008, 0.03, 1.0),
+        gen_synth_series("SUI-PERP", "crypto_perp", 3.0, 60, 16, -0.010, 0.035, 1.0),
+        gen_synth_series("XYZ-GOLD", "commodity", 2700.0, 60, 17, 0.002, 0.008, 0.5),
+    ]
+    let res = run_backtest(spec, series.view_of())
+    let saw_long_perp = false
+    let saw_short_perp = false
+    let saw_spot = false
+    for pt in res.equity_curve {
+        if (pt.long_perp_frac > 0.01) { saw_long_perp = true }
+        if (pt.short_perp_frac > 0.01) { saw_short_perp = true }
+        if (pt.spot_frac > 0.05) { saw_spot = true }
+        assert pt.margin_ratio >= 0.0 && pt.margin_ratio <= 1.0
+        assert pt.liq_buffer_pct >= 0.0 && pt.liq_buffer_pct <= 1.0
+    }
+    assert saw_spot
+    assert saw_long_perp
+    assert saw_short_perp
+    assert res.benchmark_ew_curve.len() == res.equity_curve.len()
+    assert res.benchmark_primary_curve.len() == res.equity_curve.len()
+    assert res.benchmark_primary_symbol == "BTC-SPOT"
+    assert vagus_core.approx_eq(res.benchmark_ew_curve[0], spec.initial_equity, 1e-6)
+    assert vagus_core.approx_eq(res.benchmark_primary_curve[0], spec.initial_equity, 1e-6)
+}
+
+test "unlevered ETF portfolio stays <= 1.00x gross leverage and HEALTHY" {
+    let risk = vagus_core.default_risk_config()
+    risk.max_gross_leverage = 1.00
+    risk.max_net_leverage = 1.00
+    risk.max_symbol_weight_frac = 0.60
+    risk.margin_ratio_floor = 1.00
+    risk.min_liq_buffer_pct = 0.50
+    risk.max_drawdown_halt_frac = 0.25
+    risk.drawdown_throttle_start_frac = 0.15
+    risk.drift_deadband_pct = 0.01
+    let venues: Vec<vagus_core.VenueRules> = [
+        vagus_core.VenueRules {
+            symbol: "SPY", venue: "equity_sim", asset_class: "etf",
+            allow_short: false, tick_size: 0.01, lot_size: 1.0, min_qty: 1.0,
+            min_notional: 100.0, maker_fee_bps: 0.5, taker_fee_bps: 1.0,
+            max_leverage: 1.0, funding_interval_hours: 0, maint_margin_rate: 0.0,
+            lot_step: 1.0, min_notional_usd: 100.0,
+        },
+        vagus_core.VenueRules {
+            symbol: "QQQ", venue: "equity_sim", asset_class: "etf",
+            allow_short: false, tick_size: 0.01, lot_size: 1.0, min_qty: 1.0,
+            min_notional: 100.0, maker_fee_bps: 0.5, taker_fee_bps: 1.0,
+            max_leverage: 1.0, funding_interval_hours: 0, maint_margin_rate: 0.0,
+            lot_step: 1.0, min_notional_usd: 100.0,
+        },
+        vagus_core.VenueRules {
+            symbol: "GLD", venue: "equity_sim", asset_class: "etf",
+            allow_short: false, tick_size: 0.01, lot_size: 1.0, min_qty: 1.0,
+            min_notional: 100.0, maker_fee_bps: 0.5, taker_fee_bps: 1.0,
+            max_leverage: 1.0, funding_interval_hours: 0, maint_margin_rate: 0.0,
+            lot_step: 1.0, min_notional_usd: 100.0,
+        },
+    ]
+    let spec = vagus_core.StrategySpec {
+        schema_version: vagus_core.SCHEMA_VERSION,
+        id: "etf_unlev",
+        name: "ETF Unlev",
+        timeframe: "1d",
+        annualization_bars: 252.0,
+        initial_equity: 100000.0,
+        quote_currency: "USD",
+        rebalance_every_bars: 5,
+        fill_timing: "next_open",
+        slippage_bps: 2.0,
+        sleeves: [
+            vagus_core.SleeveSpec {
+                id: "eq_rot", name: "Eq Rot", kind: "breakout_donchian", asset_class: "etf",
+                symbols: ["SPY", "QQQ"], weight_frac: 0.70, enabled: true,
+                params: [
+                    vagus_core.ParamKV { key: "entry_len", value: 10.0 },
+                    vagus_core.ParamKV { key: "macro_ma_len", value: 15.0 },
+                    vagus_core.ParamKV { key: "top_k", value: 1.0 },
+                    vagus_core.ParamKV { key: "hysteresis_frac", value: 0.02 },
+                ],
+            },
+            vagus_core.SleeveSpec {
+                id: "gold", name: "Gold", kind: "buy_and_hold", asset_class: "etf",
+                symbols: ["GLD"], weight_frac: 0.30, enabled: true, params: [],
+            },
+        ],
+        risk: risk,
+        venues: venues,
+    }
+    let series: Vec<vagus_core.BarSeries> = [
+        gen_synth_series("SPY", "etf", 500.0, 60, 51, 0.002, 0.01, 0.0),
+        gen_synth_series("QQQ", "etf", 400.0, 60, 52, 0.003, 0.012, 0.0),
+        gen_synth_series("GLD", "etf", 200.0, 60, 53, 0.001, 0.006, 0.0),
+    ]
+    let res = run_backtest(spec, series.view_of())
+    for pt in res.equity_curve {
+        assert pt.gross_leverage <= 1.0001
+        assert vagus_core.approx_eq(pt.margin_ratio, 1.0, 1e-6)
+        assert vagus_core.approx_eq(pt.short_perp_frac, 0.0, 1e-9)
+    }
+    if (res.risk_gauges is .Some(g)) {
+        assert g.health_status == .Healthy
+    } else {
+        assert false
+    }
+}
+
+test "macro_3state cash symbol USDC compiles to Cash and top_k does not short" {
+    let venues: Vec<vagus_core.VenueRules> = [
+        vagus_core.default_venue_rule("BTC-PERP"),
+        vagus_core.default_venue_rule("ETH-PERP"),
+        vagus_core.default_venue_rule("SOL-PERP"),
+    ]
+    let spec = vagus_core.StrategySpec {
+        schema_version: vagus_core.SCHEMA_VERSION,
+        id: "macro_check",
+        name: "Macro Check",
+        timeframe: "1d",
+        annualization_bars: 365.0,
+        initial_equity: 100000.0,
+        quote_currency: "USDC",
+        rebalance_every_bars: 3,
+        fill_timing: "next_open",
+        slippage_bps: 4.0,
+        sleeves: [
+            vagus_core.SleeveSpec {
+                id: "s2_mom", name: "TopK Mom", kind: "trend_ema", asset_class: "crypto_perp",
+                symbols: ["BTC-PERP", "ETH-PERP", "SOL-PERP"], weight_frac: 0.70, enabled: true,
+                params: [
+                    vagus_core.ParamKV { key: "fast_len", value: 5.0 },
+                    vagus_core.ParamKV { key: "slow_len", value: 15.0 },
+                    vagus_core.ParamKV { key: "top_k", value: 2.0 },
+                    vagus_core.ParamKV { key: "inverse_vol", value: 1.0 },
+                ],
+            },
+            vagus_core.SleeveSpec {
+                id: "s3_cash", name: "Cash Shield", kind: "buy_and_hold", asset_class: "crypto_spot",
+                symbols: ["USDC"], weight_frac: 0.30, enabled: true, params: [],
+            },
+        ],
+        risk: vagus_core.default_risk_config(),
+        venues: venues,
+    }
+    let series: Vec<vagus_core.BarSeries> = [
+        gen_synth_series("BTC-PERP", "crypto_perp", 90000.0, 50, 71, -0.005, 0.025, 1.0),
+        gen_synth_series("ETH-PERP", "crypto_perp", 3000.0, 50, 72, -0.006, 0.03, 1.0),
+        gen_synth_series("SOL-PERP", "crypto_perp", 150.0, 50, 73, 0.008, 0.03, 1.0),
+    ]
+    let res = run_backtest(spec, series.view_of())
+    for pt in res.equity_curve {
+        // Long-only Top-K momentum + Cash shield must NEVER short.
+        assert vagus_core.approx_eq(pt.short_perp_frac, 0.0, 1e-9)
+    }
+    for tr in res.trades {
+        assert tr.symbol != "USDC"
+    }
+}
+
+test "StrategySpec root raw AST JSON override compiles directly" {
+    let custom_node = StrategyNode.Asset { symbol: "SPY", is_perp: false, leverage: 1.0, side_sign: 1.0 }
+    let spec = mk_demo_spec()
+    spec.root = encode_strategy_node(custom_node)
+    let encoded_spec = vagus_core.encode_strategy_spec(spec)
+    let decoded_spec = vagus_core.decode_strategy_spec(encoded_spec) catch { _ => { assert false; return } }
+    let compiled = compile_strategy_spec(decoded_spec)
+    assert compiled is .Asset { symbol: _, is_perp: _, leverage: _, side_sign: _ }
 }

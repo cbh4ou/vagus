@@ -540,12 +540,13 @@ pub fn eval_node_at(
             let lbl = if (scale >= 0.75) { "risk_on" } else if (scale >= 0.25) { "scaled" } else { "parked" }
             EvalOutput { weights: zeros, regime_label: lbl }
         },
-        .FilterRank { node_id, universe, filter_metric, filter_min, rank_metric, mode, top_k, rank_buffer_mult, gross_exposure, max_asset_weight, weight_inertia, lookback, fallback_symbol } => {
+        .FilterRank { node_id, universe, filter_metric, filter_min, rank_metric, mode, top_k, rank_buffer_mult, gross_exposure, max_asset_weight, weight_inertia, lookback, fallback_symbol, bottom_k, net_bias_frac, inverse_vol } => {
             let cand_syms: Vec<str> = []
             let cand_scores: Vec<f64> = []
             let cand_indices: Vec<u64> = []
 
             for sym in universe {
+                if (is_cash_symbol(sym)) { continue }
                 let .Some(si) = market_find_sym(m, sym) else { continue }
                 if (market_close(m, si, t) <= 0.0) { continue }
                 if (filter_metric.enabled) {
@@ -573,7 +574,7 @@ pub fn eval_node_at(
                 return EvalOutput { weights: zeros, regime_label: "fallback" }
             }
 
-            // Sort indices descending by score (simple selection/insertion sort — deterministic).
+            // Sort indices descending by score (deterministic selection sort).
             let order: Vec<u64> = []
             for i in 0u64..nc { order.push(i) }
             for i in 0u64..nc {
@@ -602,7 +603,6 @@ pub fn eval_node_at(
 
             match mode {
                 .Top => {
-                    // First keep previously active symbols within buffer limit.
                     for r in 0u64..keep_limit {
                         let oi = order[r]
                         if (longs.len() < k_eff && str_in_vec(prev_active.view_of(), cand_syms[oi])) {
@@ -610,7 +610,6 @@ pub fn eval_node_at(
                             new_active.push(cand_syms[oi].clone())
                         }
                     }
-                    // Fill remaining slots from top ranks.
                     for r in 0u64..nc {
                         if (longs.len() >= k_eff) { break }
                         let oi = order[r]
@@ -621,27 +620,53 @@ pub fn eval_node_at(
                     }
                 },
                 .Bottom => {
+                    let bk = if (bottom_k >= 1 && bottom_k <= nc) { bottom_k } else { k_eff }
                     for r in 0u64..nc {
-                        if (shorts.len() >= k_eff) { break }
+                        if (shorts.len() >= bk) { break }
                         let oi = order[nc - 1 - r]
                         shorts.push(cand_indices[oi])
                         new_active.push(cand_syms[oi].clone())
                     }
                 },
                 .LongShort => {
-                    let leg_k = k_eff
-                    if (leg_k * 2 > nc) {
-                        leg_k = nc / 2
-                        if (leg_k < 1) { leg_k = 1 }
+                    let lk = k_eff
+                    let bk = if (bottom_k >= 1) { bottom_k } else { k_eff }
+                    if (lk + bk > nc) {
+                        lk = nc / 2
+                        bk = nc - lk
+                        if (lk < 1 && nc >= 2) { lk = 1 }
                     }
-                    for r in 0u64..leg_k {
+                    let keep_s = std.f64.ceil(bk.to_f64() * buf_mult).to_u64()
+                    if (keep_s > nc) { keep_s = nc }
+
+                    // Keep previously active longs within buffer.
+                    for r in 0u64..keep_limit {
                         let oi = order[r]
-                        longs.push(cand_indices[oi])
-                        new_active.push(cand_syms[oi].clone())
+                        if (longs.len() < lk && str_in_vec(prev_active.view_of(), cand_syms[oi])) {
+                            longs.push(cand_indices[oi])
+                            new_active.push(cand_syms[oi].clone())
+                        }
                     }
-                    for r in 0u64..leg_k {
+                    for r in 0u64..nc {
+                        if (longs.len() >= lk) { break }
+                        let oi = order[r]
+                        if (!str_in_vec(new_active.view_of(), cand_syms[oi])) {
+                            longs.push(cand_indices[oi])
+                            new_active.push(cand_syms[oi].clone())
+                        }
+                    }
+                    // Keep previously active shorts within bottom buffer (disjoint from longs).
+                    for r in 0u64..keep_s {
                         let oi = order[nc - 1 - r]
-                        if (cand_indices[oi] != longs[0] || nc == 1) {
+                        if (shorts.len() < bk && str_in_vec(prev_active.view_of(), cand_syms[oi]) && !str_in_vec(new_active.view_of(), cand_syms[oi])) {
+                            shorts.push(cand_indices[oi])
+                            new_active.push(cand_syms[oi].clone())
+                        }
+                    }
+                    for r in 0u64..nc {
+                        if (shorts.len() >= bk) { break }
+                        let oi = order[nc - 1 - r]
+                        if (!str_in_vec(new_active.view_of(), cand_syms[oi])) {
                             shorts.push(cand_indices[oi])
                             new_active.push(cand_syms[oi].clone())
                         }
@@ -653,17 +678,46 @@ pub fn eval_node_at(
             let g_exp = vagus_core.max_f64(gross_exposure, 0.0)
             let cap_w = if (max_asset_weight > 0.0) { max_asset_weight } else { g_exp }
 
+            let l_budget = g_exp
+            let s_budget = g_exp
             if (mode == .LongShort && !longs.is_empty() && !shorts.is_empty()) {
-                let lw = vagus_core.min_f64((0.5 * g_exp) / longs.len().to_f64(), cap_w)
-                let sw = vagus_core.min_f64((0.5 * g_exp) / shorts.len().to_f64(), cap_w)
-                for si in longs { zeros[si] = lw }
-                for si in shorts { zeros[si] = -sw }
-            } else if (!longs.is_empty()) {
-                let lw = vagus_core.min_f64(g_exp / longs.len().to_f64(), cap_w)
-                for si in longs { zeros[si] = lw }
-            } else if (!shorts.is_empty()) {
-                let sw = vagus_core.min_f64(g_exp / shorts.len().to_f64(), cap_w)
-                for si in shorts { zeros[si] = -sw }
+                let nb = vagus_core.clamp_f64(net_bias_frac, -g_exp, g_exp)
+                l_budget = vagus_core.max_f64(0.5 * (g_exp + nb), 0.0)
+                s_budget = vagus_core.max_f64(0.5 * (g_exp - nb), 0.0)
+            }
+
+            // Allocate leg weights (equal or inverse causal volatility).
+            if (!longs.is_empty() && l_budget > 0.0) {
+                let scores_l: Vec<f64> = []
+                let sum_l = 0.0
+                for si in longs {
+                    let sc = if (inverse_vol) {
+                        let v = causal_return_vol(m, si, t, lookback) ?? 0.02
+                        if (v > 1e-6) { 1.0 / v } else { 1.0 }
+                    } else { 1.0 }
+                    scores_l.push(sc)
+                    sum_l += sc
+                }
+                for li in 0u64..longs.len() {
+                    let w = if (sum_l > 1e-12) { l_budget * (scores_l[li] / sum_l) } else { 0.0 }
+                    zeros[longs[li]] = vagus_core.min_f64(w, cap_w)
+                }
+            }
+            if (!shorts.is_empty() && s_budget > 0.0) {
+                let scores_s: Vec<f64> = []
+                let sum_s = 0.0
+                for si in shorts {
+                    let sc = if (inverse_vol) {
+                        let v = causal_return_vol(m, si, t, lookback) ?? 0.02
+                        if (v > 1e-6) { 1.0 / v } else { 1.0 }
+                    } else { 1.0 }
+                    scores_s.push(sc)
+                    sum_s += sc
+                }
+                for si_k in 0u64..shorts.len() {
+                    let w = if (sum_s > 1e-12) { s_budget * (scores_s[si_k] / sum_s) } else { 0.0 }
+                    zeros[shorts[si_k]] = -vagus_core.min_f64(w, cap_w)
+                }
             }
 
             // Apply weight_inertia blending with previous weights for this node.
@@ -678,7 +732,7 @@ pub fn eval_node_at(
                 }
             }
             state.last_weights.insert(node_id.clone(), zeros.clone())
-            EvalOutput { weights: zeros, regime_label: "filter_rank" }
+            EvalOutput { weights: zeros, regime_label: if (mode == .LongShort) { "long_short" } else { "filter_rank" } }
         },
         .CapitalSplit { sleeves } => {
             let total_sw = 0.0
