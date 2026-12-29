@@ -12,7 +12,8 @@ Declarative `StrategySpec` v1.0 JSON presets showcasing both realistic baselines
 ## Quick Usage
 
 ```sh
-./dist/vagus validate examples/presets/crypto_binary_trend_rotation.json
+./dist/vagus verify examples/presets/crypto_binary_trend_rotation.json \
+  --data examples/data/crypto_spot_real.jsonl --permutations 50
 ./dist/vagus run examples/presets/crypto_binary_trend_rotation.json \
   --data examples/data/crypto_spot_real.jsonl \
   --permutations 200 --workers 4
