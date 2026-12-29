@@ -75,6 +75,8 @@ pub struct StrategySpec {
     pub sleeves: Vec<SleeveSpec>,
     pub risk: RiskConfig,
     pub venues: Vec<VenueRules>,
+    @std.Json(raw, omit_empty)
+    pub root: str = "",
 }
 
 @derive(std.Json, Copy)
@@ -220,7 +222,7 @@ pub struct PerfMetrics {
     pub trade_count: u64,
 }
 
-@derive(std.Json, Copy)
+@derive(std.Json)
 pub struct EquityPoint {
     pub ts_ns: i64,
     pub equity: f64,
@@ -229,6 +231,13 @@ pub struct EquityPoint {
     pub gross_leverage: f64,
     pub net_leverage: f64,
     pub bar_return_frac: f64,
+    pub regime: str = "",
+    pub spot_frac: f64 = 0.0,
+    pub cash_frac: f64 = 0.0,
+    pub long_perp_frac: f64 = 0.0,
+    pub short_perp_frac: f64 = 0.0,
+    pub margin_ratio: f64 = 1.0,
+    pub liq_buffer_pct: f64 = 1.0,
 }
 
 @derive(std.Json)
@@ -310,6 +319,9 @@ pub struct BacktestResult {
     pub attribution: Option<Attribution>,
     pub benchmark_return_frac: f64 = 0.0,
     pub benchmark_sharpe: f64 = 0.0,
+    pub benchmark_ew_curve: Vec<f64> = [],
+    pub benchmark_primary_symbol: str = "",
+    pub benchmark_primary_curve: Vec<f64> = [],
     pub risk_gauges: Option<RiskGauges>,
 }
 
