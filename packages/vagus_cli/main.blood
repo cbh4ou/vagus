@@ -1,11 +1,15 @@
 namespace vagus_cli
 
-// Vagus CLI (`dist/vagus`):
+// Vagus v0.2.0 CLI (`dist/vagus`):
 //   vagus version
-//   vagus run <strategy.json> --data <file.jsonl> [--out <dir>] [--permutations <N>] [--seed <S>] [--account <file.json>]
-//   vagus plan <strategy.json> --data <file.jsonl> --account <account.json> [--venue <venue.json>] [--kill-switch]
-//   vagus verify <strategy.json> --data <file.jsonl> [--permutations <N>] [--seed <S>]
-//   vagus bench <strategy.json> --data <file.jsonl> [--permutations 500] [--runs 5] [--seed <S>]
+//   vagus run <strategy.json> --data <file.{jsonl,json,csv}> [--out <dir>] [--permutations <N>] [--workers <W>] [--seed <S>] [--account <file.json>] [--save-db <path>]
+//   vagus plan <strategy.json> --data <file.{jsonl,json,csv}> --account <account.json> [--venue <venue.json>] [--kill-switch]
+//   vagus verify <strategy.json> --data <file.{jsonl,json,csv}> [--permutations <N>] [--seed <S>]
+//   vagus bench <strategy.json> --data <file.{jsonl,json,csv}> [--permutations 500] [--runs 5] [--workers <W>] [--seed <S>]
+//   vagus sweep <strategy.json> --data <file.{jsonl,json,csv}> --param <key=v1,v2,...> [--metric sharpe]
+//   vagus wfo <strategy.json> --data <file.{jsonl,json,csv}> --param <key=v1,v2,...> [--train 500 --test 180 --step 180] [--metric sharpe]
+//   vagus history <db>
+//   vagus tui <strategy.json> --data <file.{jsonl,json,csv}> [--snapshot] [--permutations <N>]
 //   vagus serve [--host 127.0.0.1] [--port 8787] [--studio examples/studio/web] [--presets examples/presets] [--data examples/data]
 //   vagus mcp
 
@@ -26,6 +30,15 @@ fn read_text(path: str) -> str needs { std.sys.Fs } fails { vagus_core.CoreError
     std.sys.Fs.read_text(path) catch {
         std.sys.IoError { .. } => fail .InvalidData { msg: "failed to read file: ${path}" },
         std.Malformed { .. } => fail .InvalidData { msg: "invalid UTF-8 file: ${path}" },
+    }
+}
+
+fn load_dataset_auto(path: str, timeframe: str) -> Vec<vagus_core.BarSeries> needs { std.sys.Fs } fails { vagus_core.CoreError } {
+    let text = read_text(path)?
+    if (path.ends_with(".csv") || path.ends_with(".CSV")) {
+        vagus_core.parse_ohlcv_csv(text, "ASSET", timeframe)?
+    } else {
+        vagus_report.parse_dataset_flex(text)?
     }
 }
 
@@ -56,18 +69,58 @@ fn parse_u16_or(s: str, fallback: u16) -> u16 {
     }
 }
 
+fn parse_f64_or(s: str, fallback: f64) -> f64 {
+    std.num.parse_f64(s.trim()) catch {
+        std.Malformed { .. } => fallback,
+    }
+}
+
+fn split_once_byte(s: str, needle: u8) -> (str, str) {
+    let n = s.len()
+    for i in 0u64..n {
+        if (s.byte(i) == needle) {
+            let left = s[0u64..i].clone()
+            let right = if (i + 1 < n) { s[i + 1..n].clone() } else { "" }
+            return (left, right)
+        }
+    }
+    (s.clone(), "")
+}
+
+fn parse_param_spec(spec_arg: str) -> (str, Vec<f64>) fails { vagus_core.CoreError } {
+    let (key, vals_raw) = split_once_byte(spec_arg, 61u8)
+    let k = key.trim().clone()
+    if (k.is_empty() || vals_raw.trim().is_empty()) {
+        fail .InvalidSpec { msg: "expected --param key=v1,v2,v3" }
+    }
+    let vals: Vec<f64> = []
+    let rest = vals_raw.trim().clone()
+    loop {
+        if (rest.is_empty()) { break }
+        let (tok, next_rest) = split_once_byte(rest, 44u8)
+        let t = tok.trim()
+        if (!t.is_empty()) {
+            let v = std.num.parse_f64(t) catch {
+                std.Malformed { .. } => fail .InvalidSpec { msg: "invalid numeric value in --param: ${t}" },
+            }
+            vals.push(v)
+        }
+        rest = next_rest
+    }
+    if (vals.is_empty()) {
+        fail .InvalidSpec { msg: "--param requires at least one numeric value" }
+    }
+    (k, vals)
+}
+
 fn sort_f64_asc(vals: [f64]) -> Vec<f64> {
     let out: Vec<f64> = []
-    for v in vals {
-        out.push(v)
-    }
+    for v in vals { out.push(v) }
     let n = out.len()
     for i in 0u64..n {
         let min_i = i
         for j in (i + 1)..n {
-            if (out[j] < out[min_i]) {
-                min_i = j
-            }
+            if (out[j] < out[min_i]) { min_i = j }
         }
         if (min_i != i) {
             let tmp = out[i]
@@ -82,11 +135,7 @@ fn median_f64(vals: [f64]) -> f64 {
     if (vals.is_empty()) { return 0.0 }
     let s = sort_f64_asc(vals)
     let n = s.len()
-    if (n % 2 == 1) {
-        s[n / 2]
-    } else {
-        (s[n / 2 - 1] + s[n / 2]) * 0.5
-    }
+    if (n % 2 == 1) { s[n / 2] } else { (s[n / 2 - 1] + s[n / 2]) * 0.5 }
 }
 
 fn elapsed_ms(start_ns: u64, end_ns: u64) -> f64 {
@@ -94,16 +143,182 @@ fn elapsed_ms(start_ns: u64, end_ns: u64) -> f64 {
     (end_ns - start_ns).to_f64() / 1000000.0
 }
 
+fn bar_returns_from_bt(bt: vagus_core.BacktestResult) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for ep in bt.equity_curve {
+        out.push(ep.bar_return_frac)
+    }
+    out
+}
+
+// Deterministic parallel/single-thread IS-MCPT via pure shards.
+// Uses `std.tasks.run_workers` inside `provide { std.tasks.PoolTasks }` when workers > 1.
+fn run_is_mcpt_parallel(
+    spec: vagus_core.StrategySpec,
+    root: vagus_engine.StrategyNode,
+    market: vagus_engine.MarketView,
+    obs_bt: vagus_core.BacktestResult,
+    permutations: u64,
+    seed: u64,
+    block_size: u64,
+    metric: str,
+    alpha: f64,
+    workers: u64,
+) -> vagus_core.McptResult needs { std.tasks.Tasks } {
+    let n_perms = if (permutations < 1) { 1 } else { permutations }
+    let n_w = if (workers < 1) { 1 } else if (workers > n_perms) { n_perms } else { workers }
+    let obs_score = vagus_stats.extract_metric(obs_bt, metric)
+    let obs_rets = bar_returns_from_bt(obs_bt)
+
+    let all_nulls: Vec<f64> = Vec.with_capacity(n_perms)
+    if (n_w <= 1) {
+        let single = vagus_stats.run_is_mcpt_shard_mv(spec, root, market, 0, n_perms, seed, block_size, metric)
+        for v in single { all_nulls.push(v) }
+    } else {
+        let base_chunk = n_perms / n_w
+        let rem = n_perms % n_w
+        let shards = std.tasks.run_workers(n_w, { wid =>
+            let start = wid * base_chunk + if (wid < rem) { wid } else { rem }
+            let count = base_chunk + if (wid < rem) { 1 } else { 0 }
+            vagus_stats.run_is_mcpt_shard_mv(spec, root, market, start, count, seed, block_size, metric)
+        })
+        // Concatenate in strict ascending worker order -> bit-identical to single-thread!
+        for sh in shards {
+            for v in sh {
+                all_nulls.push(v)
+            }
+        }
+    }
+
+    vagus_stats.finalize_is_mcpt(
+        spec.id,
+        obs_score,
+        obs_rets.view_of(),
+        spec.annualization_bars,
+        obs_bt.metrics.sharpe,
+        move all_nulls,
+        n_perms,
+        seed,
+        block_size,
+        metric,
+        alpha,
+        .None,
+    )
+}
+
+fn bsqlite_err_str(err: bsqlite.Error) -> str {
+    match err {
+        bsqlite.Error.Io => "io error",
+        bsqlite.Error.Truncated => "truncated database",
+        bsqlite.Error.Corrupt => "corrupt database",
+        bsqlite.Error.InvalidHeader => "invalid sqlite header",
+        bsqlite.Error.Unsupported => "unsupported sqlite feature",
+        bsqlite.Error.Sql { at } => "sql error at byte ${at}",
+        bsqlite.Error.NotFound => "not found",
+        bsqlite.Error.Usage => "usage error",
+        bsqlite.Error.Ambiguous => "ambiguous column",
+        bsqlite.Error.IntegerOverflow => "integer overflow",
+        bsqlite.Error.ResourceLimit => "resource limit",
+        bsqlite.Error.Full => "database full",
+        bsqlite.Error.BrokenPipe => "broken pipe",
+        bsqlite.Error.Busy => "database busy",
+        bsqlite.Error.Constraint => "constraint violation",
+        bsqlite.Error.Mismatch => "type mismatch",
+        bsqlite.Error.Transaction => "transaction error",
+    }
+}
+
+fn save_run_to_sqlite(
+    db_path: str,
+    ts_ns: i64,
+    strategy_id: str,
+    dataset_path: str,
+    bt: vagus_core.BacktestResult,
+    opt_mcpt: Option<vagus_core.McptResult>,
+    result_json_len: u64,
+) needs { std.sys.Fs } fails { vagus_core.CoreError } {
+    let db = bsqlite.Database.open_rw(db_path) catch {
+        e => fail .InvalidData { msg: "sqlite open error: ${bsqlite_err_str(e)}" },
+    }
+    defer bsqlite.Database.close(move db)
+    try {
+        let _ddl = db.exec("CREATE TABLE IF NOT EXISTS runs (id INTEGER PRIMARY KEY AUTOINCREMENT, ts_ns INTEGER NOT NULL, strategy_id TEXT NOT NULL, dataset TEXT NOT NULL, bars INTEGER NOT NULL, final_equity REAL NOT NULL, sharpe REAL NOT NULL, max_drawdown REAL NOT NULL, mcpt_p REAL NOT NULL, mcpt_passed INTEGER NOT NULL, result_json_len INTEGER NOT NULL)")?
+        let mc_p = match opt_mcpt { .Some(m) => m.p_value, .None => -1.0 }
+        let mc_ok: i64 = match opt_mcpt {
+            .Some(m) => if (m.passed) { 1 } else { 0 },
+            .None => 0,
+        }
+        let params: Vec<bsqlite.OwnedVal> = [
+            .Int(ts_ns),
+            bsqlite.OwnedVal.text(strategy_id),
+            bsqlite.OwnedVal.text(dataset_path),
+            .Int(bt.bars_evaluated.to_i64()),
+            .Real(bt.final_equity),
+            .Real(bt.metrics.sharpe),
+            .Real(bt.metrics.max_drawdown_frac),
+            .Real(mc_p),
+            .Int(mc_ok),
+            .Int(result_json_len.to_i64()),
+        ]
+        let _ins = db.exec_params(
+            "INSERT INTO runs (ts_ns, strategy_id, dataset, bars, final_equity, sharpe, max_drawdown, mcpt_p, mcpt_passed, result_json_len) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params.view_of(),
+        )?
+    } catch {
+        e => fail .InvalidData { msg: "sqlite error: ${bsqlite_err_str(e)}" },
+    }
+}
+
+fn cmd_history(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if (args.len() < 2) {
+        errln("error: missing db path (usage: vagus history <db>)")
+        return 2u8
+    }
+    let db_path = args[1]
+    let db = bsqlite.Database.open(db_path) catch {
+        e => { errln("error: sqlite open: ${bsqlite_err_str(e)}"); return 1u8 },
+    }
+    defer bsqlite.Database.close(move db)
+    try {
+        let rs = db.query("SELECT id, ts_ns, strategy_id, dataset, bars, final_equity, sharpe, max_drawdown, mcpt_p, mcpt_passed, result_json_len FROM runs ORDER BY id DESC LIMIT 100")?
+        let out = "["
+        for r in 0u64..rs.len() {
+            if (r > 0) { out.push(",") }
+            let id = match rs.cell(r, 0) { .Some(v) => v.as_i64() ?? 0, .None => 0 }
+            let ts_ns = match rs.cell(r, 1) { .Some(v) => v.as_i64() ?? 0, .None => 0 }
+            let sid = match rs.cell(r, 2) { .Some(v) => v.as_str() ?? "", .None => "" }
+            let ds = match rs.cell(r, 3) { .Some(v) => v.as_str() ?? "", .None => "" }
+            let bars = match rs.cell(r, 4) { .Some(v) => v.as_i64() ?? 0, .None => 0 }
+            let eq = match rs.cell(r, 5) { .Some(v) => v.as_f64() ?? 0.0, .None => 0.0 }
+            let sr = match rs.cell(r, 6) { .Some(v) => v.as_f64() ?? 0.0, .None => 0.0 }
+            let mdd = match rs.cell(r, 7) { .Some(v) => v.as_f64() ?? 0.0, .None => 0.0 }
+            let mp = match rs.cell(r, 8) { .Some(v) => v.as_f64() ?? -1.0, .None => -1.0 }
+            let mok = match rs.cell(r, 9) { .Some(v) => (v.as_i64() ?? 0) != 0, .None => false }
+            let jlen = match rs.cell(r, 10) { .Some(v) => v.as_i64() ?? 0, .None => 0 }
+            out.push("{\"id\":${id},\"ts_ns\":${ts_ns},\"strategy_id\":\"${vagus_report.json_escape(sid)}\",\"dataset\":\"${vagus_report.json_escape(ds)}\",\"bars\":${bars},\"final_equity\":${vagus_report.fmt_fixed(eq, 2)},\"sharpe\":${vagus_report.fmt_fixed(sr, 4)},\"max_drawdown\":${vagus_report.fmt_fixed(mdd, 4)},\"mcpt_p\":${vagus_report.fmt_fixed(mp, 4)},\"mcpt_passed\":${mok},\"result_json_len\":${jlen}}")
+        }
+        out.push("]")
+        let _ok = outln(out)
+        0u8
+    } catch {
+        e => { errln("error: sqlite: ${bsqlite_err_str(e)}"); 1u8 },
+    }
+}
+
 fn print_usage() needs { std.sys.Stdio } {
-    let _o0 = outln("vagus 0.1.0 (schema ${vagus_core.SCHEMA_VERSION})")
+    let _o0 = outln("vagus 0.2.0 (schema ${vagus_core.SCHEMA_VERSION})")
     let _o1 = outln("Usage:")
     let _o2 = outln("  vagus version")
-    let _o3 = outln("  vagus run <strategy.json> --data <file.jsonl> [--out <dir>] [--permutations <N>] [--seed <S>] [--account <file.json>]")
-    let _o4 = outln("  vagus plan <strategy.json> --data <file.jsonl> --account <account.json> [--venue <venue.json>] [--kill-switch]")
-    let _o5 = outln("  vagus verify <strategy.json> --data <file.jsonl> [--permutations <N>] [--seed <S>]")
-    let _o6 = outln("  vagus bench <strategy.json> --data <file.jsonl> [--permutations 500] [--runs 5] [--seed <S>]")
-    let _o7 = outln("  vagus serve [--host 127.0.0.1] [--port 8787] [--studio examples/studio/web] [--presets examples/presets] [--data examples/data]")
-    let _o8 = outln("  vagus mcp")
+    let _o3 = outln("  vagus run <strategy.json> --data <file.{jsonl,json,csv}> [--out <dir>] [--permutations <N>] [--workers <W>] [--seed <S>] [--account <file.json>] [--save-db <path>]")
+    let _o4 = outln("  vagus plan <strategy.json> --data <file.{jsonl,json,csv}> --account <account.json> [--venue <venue.json>] [--kill-switch]")
+    let _o5 = outln("  vagus verify <strategy.json> --data <file.{jsonl,json,csv}> [--permutations <N>] [--seed <S>]")
+    let _o6 = outln("  vagus bench <strategy.json> --data <file.{jsonl,json,csv}> [--permutations 500] [--runs 5] [--workers <W>] [--seed <S>]")
+    let _o7 = outln("  vagus sweep <strategy.json> --data <file.{jsonl,json,csv}> --param <key=v1,v2,...> [--metric sharpe]")
+    let _o8 = outln("  vagus wfo <strategy.json> --data <file.{jsonl,json,csv}> --param <key=v1,v2,...> [--train 500 --test 180 --step 180] [--metric sharpe]")
+    let _o9 = outln("  vagus history <db>")
+    let _oa = outln("  vagus tui <strategy.json> --data <file.{jsonl,json,csv}> [--snapshot] [--permutations <N>]")
+    let _ob = outln("  vagus serve [--host 127.0.0.1] [--port 8787] [--studio examples/studio/web] [--presets examples/presets] [--data examples/data]")
+    let _oc = outln("  vagus mcp")
 }
 
 fn truncate_series(series_list: [vagus_core.BarSeries], cut: u64) -> Vec<vagus_core.BarSeries> {
@@ -135,7 +350,7 @@ fn report_core_err(err: vagus_core.CoreError) -> u8 needs { std.sys.Stdio } {
     1u8
 }
 
-fn cmd_run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+fn cmd_run(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
     if (args.len() < 2) {
         errln("error: missing strategy path")
         print_usage()
@@ -145,10 +360,12 @@ fn cmd_run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     let data_path = ""
     let out_dir = ""
     let acct_path = ""
+    let save_db = ""
     let perms_set = false
     let perms: u64 = 200
     let seed_set = false
     let seed: u64 = 20260101
+    let workers: u64 = 4
 
     let i: u64 = 2
     loop {
@@ -157,6 +374,8 @@ fn cmd_run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         if (a == "--data" && i + 1 < args.len()) { data_path = args[i + 1]; i += 2; continue }
         if (a == "--out" && i + 1 < args.len()) { out_dir = args[i + 1]; i += 2; continue }
         if (a == "--account" && i + 1 < args.len()) { acct_path = args[i + 1]; i += 2; continue }
+        if (a == "--save-db" && i + 1 < args.len()) { save_db = args[i + 1]; i += 2; continue }
+        if (a == "--workers" && i + 1 < args.len()) { workers = parse_u64_or(args[i + 1], 4); i += 2; continue }
         if (a == "--permutations" && i + 1 < args.len()) {
             perms = parse_u64_or(args[i + 1], 200)
             perms_set = true
@@ -172,7 +391,7 @@ fn cmd_run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         i += 1
     }
     if (data_path.is_empty()) {
-        errln("error: --data <file.jsonl> is required")
+        errln("error: --data <file.{jsonl,json,csv}> is required")
         return 2u8
     }
 
@@ -184,12 +403,12 @@ fn cmd_run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         let n_perms = if (perms_set) { perms } else { mc_cfg.permutations }
         let n_seed = if (seed_set) { seed } else { mc_cfg.seed }
 
-        let data_text = read_text(data_path)?
-        let ds = vagus_report.parse_dataset_flex(data_text)?
-
-        let bt = vagus_engine.run_backtest(spec, ds.view_of())
+        let ds = load_dataset_auto(data_path, spec.timeframe)?
+        let root = vagus_engine.compile_strategy_spec(spec)
+        let market = vagus_engine.build_market_view(ds.view_of())
+        let bt = vagus_engine.run_backtest_ast_mv(spec, root, market)
         let opt_mcpt: Option<vagus_core.McptResult> = if (n_perms > 0) {
-            .Some(vagus_stats.run_is_mcpt(spec, ds.view_of(), n_perms, n_seed, mc_cfg.block_size, mc_cfg.metric, mc_cfg.alpha))
+            .Some(run_is_mcpt_parallel(spec, root, market, bt, n_perms, n_seed, mc_cfg.block_size, mc_cfg.metric, mc_cfg.alpha, workers))
         } else {
             .None
         }
@@ -210,9 +429,10 @@ fn cmd_run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
             .None
         }
 
+        let bt_json = vagus_core.encode_backtest_result(bt)
         if (!out_dir.is_empty()) {
             ensure_dir(out_dir)?
-            write_text("${out_dir}/result.json", vagus_core.encode_backtest_result(bt))?
+            write_text("${out_dir}/result.json", bt_json)?
             match opt_mcpt {
                 .Some(mr) => write_text("${out_dir}/mcpt.json", vagus_core.encode_mcpt_result(mr))?,
                 .None => {},
@@ -225,15 +445,20 @@ fn cmd_run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
             write_text("${out_dir}/report.md", vagus_report.render_tearsheet_md(spec, bt, opt_mcpt, opt_plan))?
         }
 
+        if (!save_db.is_empty()) {
+            let now_ns = std.sys.Clock.now().to_i64()
+            save_run_to_sqlite(save_db, now_ns, spec.id, data_path, bt, opt_mcpt, bt_json.len())?
+        }
+
         let mcpt_summary = match opt_mcpt {
-            .Some(mr) => "{\"p_value\":${vagus_report.fmt_fixed(mr.p_value, 4)},\"deflated_sharpe\":${vagus_report.fmt_fixed(mr.deflated_sharpe, 4)},\"permutations\":${mr.permutations},\"passed\":${mr.passed}}",
+            .Some(mr) => "{\"p_value\":${vagus_report.fmt_fixed(mr.p_value, 4)},\"deflated_sharpe\":${vagus_report.fmt_fixed(mr.deflated_sharpe, 4)},\"permutations\":${mr.permutations},\"workers\":${workers},\"passed\":${mr.passed}}",
             .None => "null",
         }
         let plan_summary = match opt_plan {
             .Some(pl) => "{\"intents\":${pl.intents.len()},\"halted\":${pl.halted},\"kill_switch\":${pl.kill_switch}}",
             .None => "null",
         }
-        let _ok = outln("{\"strategy_id\":\"${vagus_report.json_escape(spec.id)}\",\"bars\":${bt.bars_evaluated},\"final_equity\":${vagus_report.fmt_fixed(bt.final_equity, 2)},\"total_return_frac\":${vagus_report.fmt_fixed(bt.metrics.total_return_frac, 4)},\"sharpe\":${vagus_report.fmt_fixed(bt.metrics.sharpe, 4)},\"max_drawdown_frac\":${vagus_report.fmt_fixed(bt.metrics.max_drawdown_frac, 4)},\"trades\":${bt.metrics.trade_count},\"mcpt\":${mcpt_summary},\"plan\":${plan_summary},\"out_dir\":\"${vagus_report.json_escape(out_dir)}\"}")
+        let _ok = outln("{\"strategy_id\":\"${vagus_report.json_escape(spec.id)}\",\"bars\":${bt.bars_evaluated},\"final_equity\":${vagus_report.fmt_fixed(bt.final_equity, 2)},\"total_return_frac\":${vagus_report.fmt_fixed(bt.metrics.total_return_frac, 4)},\"sharpe\":${vagus_report.fmt_fixed(bt.metrics.sharpe, 4)},\"max_drawdown_frac\":${vagus_report.fmt_fixed(bt.metrics.max_drawdown_frac, 4)},\"after_tax_return_frac\":${vagus_report.fmt_fixed(bt.after_tax_return_frac, 4)},\"trades\":${bt.metrics.trade_count},\"mcpt\":${mcpt_summary},\"plan\":${plan_summary},\"out_dir\":\"${vagus_report.json_escape(out_dir)}\"}")
         0u8
     } catch {
         e => report_core_err(e),
@@ -270,15 +495,13 @@ fn cmd_plan(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     try {
         let spec = vagus_report.parse_strategy_spec_flex(read_text(strat_path)?)?
         let (acct, aks) = vagus_report.parse_account_state_flex(read_text(acct_path)?)?
-        if (ks_flag || aks) {
-            spec.risk.kill_switch = true
-        }
+        if (ks_flag || aks) { spec.risk.kill_switch = true }
         let venues = spec.venues.clone()
         if (!venue_path.is_empty()) {
             venues = vagus_report.parse_venue_rules_flex(read_text(venue_path)?)?
         }
         let ds: Vec<vagus_core.BarSeries> = if (!data_path.is_empty()) {
-            vagus_report.parse_dataset_flex(read_text(data_path)?)?
+            load_dataset_auto(data_path, spec.timeframe)?
         } else {
             []
         }
@@ -289,10 +512,7 @@ fn cmd_plan(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
             let p = vagus_report.find_f64_by_sym(ls.view_of(), lp.view_of(), sym, 0.0)
             if (p <= 0.0) {
                 for pos in acct.positions {
-                    if (pos.symbol == sym && pos.mark_price > 0.0) {
-                        p = pos.mark_price
-                        break
-                    }
+                    if (pos.symbol == sym && pos.mark_price > 0.0) { p = pos.mark_price; break }
                 }
             }
             if (p <= 0.0) { p = 1.0 }
@@ -326,7 +546,7 @@ fn cmd_verify(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         i += 1
     }
     if (data_path.is_empty()) {
-        errln("error: --data <file.jsonl> is required")
+        errln("error: --data <file.{jsonl,json,csv}> is required")
         return 2u8
     }
 
@@ -334,7 +554,7 @@ fn cmd_verify(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         let strat_text = read_text(strat_path)?
         let spec = vagus_report.parse_strategy_spec_flex(strat_text)?
         vagus_core.validate_strategy_spec(spec)?
-        let ds = vagus_report.parse_dataset_flex(read_text(data_path)?)?
+        let ds = load_dataset_auto(data_path, spec.timeframe)?
         let full = vagus_engine.run_backtest(spec, ds.view_of())
         let n_bars = full.equity_curve.len()
 
@@ -370,7 +590,7 @@ fn cmd_verify(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     }
 }
 
-fn cmd_bench(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+fn cmd_bench(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
     if (args.len() < 2) {
         errln("error: missing strategy path")
         print_usage()
@@ -380,6 +600,7 @@ fn cmd_bench(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio
     let data_path = ""
     let perms: u64 = 500
     let runs: u64 = 5
+    let workers: u64 = 4
     let seed: u64 = 20260101
     let seed_set = false
 
@@ -390,11 +611,12 @@ fn cmd_bench(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio
         if (a == "--data" && i + 1 < args.len()) { data_path = args[i + 1]; i += 2; continue }
         if (a == "--permutations" && i + 1 < args.len()) { perms = parse_u64_or(args[i + 1], 500); i += 2; continue }
         if (a == "--runs" && i + 1 < args.len()) { runs = parse_u64_or(args[i + 1], 5); i += 2; continue }
+        if (a == "--workers" && i + 1 < args.len()) { workers = parse_u64_or(args[i + 1], 4); i += 2; continue }
         if (a == "--seed" && i + 1 < args.len()) { seed = parse_u64_or(args[i + 1], 20260101); seed_set = true; i += 2; continue }
         i += 1
     }
     if (data_path.is_empty()) {
-        errln("error: --data <file.jsonl> is required")
+        errln("error: --data <file.{jsonl,json,csv}> is required")
         return 2u8
     }
     let n_runs = if (runs < 1) { 1 } else { runs }
@@ -406,28 +628,23 @@ fn cmd_bench(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio
         vagus_core.validate_strategy_spec(spec)?
         let mc_cfg = vagus_report.parse_mcpt_config_flex(strat_text)
         let n_seed = if (seed_set) { seed } else { mc_cfg.seed }
-        let data_text = read_text(data_path)?
-        let ds = vagus_report.parse_dataset_flex(data_text)?
+        let ds = load_dataset_auto(data_path, spec.timeframe)?
         let root = vagus_engine.compile_strategy_spec(spec)
         let market = vagus_engine.build_market_view(ds.view_of())
         let t1 = std.sys.Clock.now()
         let load_ms = elapsed_ms(t0, t1)
 
-        // Timed full backtest runs (pure in-process compute, no JSON/disk).
         let bt_samples: Vec<f64> = []
-        let last_eq = spec.initial_equity
-        let last_sr = 0.0
+        let obs_bt = vagus_engine.run_backtest_ast_mv(spec, root, market)
         for _r in 0u64..n_runs {
             let s0 = std.sys.Clock.now()
-            let res = vagus_engine.run_backtest_ast(spec, root, ds.view_of())
+            let res = vagus_engine.run_backtest_ast_mv(spec, root, market)
             let s1 = std.sys.Clock.now()
             bt_samples.push(elapsed_ms(s0, s1))
-            last_eq = res.final_equity
-            last_sr = res.metrics.sharpe
+            obs_bt = res
         }
         let single_bt_ms = median_f64(bt_samples.view_of())
 
-        // Timed score-only kernel runs (exact MCPT inner loop kernel).
         let sc_samples: Vec<f64> = []
         let score_sink = 0.0
         for _r in 0u64..n_runs {
@@ -440,15 +657,164 @@ fn cmd_bench(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio
         let single_score_ms = median_f64(sc_samples.view_of())
         let _keep = score_sink
 
-        // Timed IS-MCPT run.
         let m0 = std.sys.Clock.now()
-        let mr = vagus_stats.run_is_mcpt(spec, ds.view_of(), perms, n_seed, mc_cfg.block_size, mc_cfg.metric, mc_cfg.alpha)
+        let mr = run_is_mcpt_parallel(spec, root, market, obs_bt, perms, n_seed, mc_cfg.block_size, mc_cfg.metric, mc_cfg.alpha, workers)
         let m1 = std.sys.Clock.now()
         let mcpt_ms = elapsed_ms(m0, m1)
 
         let perms_per_sec = if (mcpt_ms > 0.0) { perms.to_f64() / (mcpt_ms / 1000.0) } else { 0.0 }
         let bars_per_sec = if (single_bt_ms > 0.0) { market.n_bars.to_f64() / (single_bt_ms / 1000.0) } else { 0.0 }
-        let _ok = outln("{\"strategy_id\":\"${vagus_report.json_escape(spec.id)}\",\"bars\":${market.n_bars},\"symbols\":${market.n_syms},\"runs\":${n_runs},\"permutations\":${perms},\"load_ms\":${vagus_report.fmt_fixed(load_ms, 3)},\"single_backtest_ms\":${vagus_report.fmt_fixed(single_bt_ms, 3)},\"single_score_only_ms\":${vagus_report.fmt_fixed(single_score_ms, 3)},\"mcpt_ms\":${vagus_report.fmt_fixed(mcpt_ms, 3)},\"perms_per_sec\":${vagus_report.fmt_fixed(perms_per_sec, 1)},\"bars_per_sec\":${vagus_report.fmt_fixed(bars_per_sec, 1)},\"final_equity\":${vagus_report.fmt_fixed(last_eq, 2)},\"sharpe\":${vagus_report.fmt_fixed(last_sr, 4)},\"mcpt_p_value\":${vagus_report.fmt_fixed(mr.p_value, 4)},\"mcpt_passed\":${mr.passed}}")
+        let _ok = outln("{\"strategy_id\":\"${vagus_report.json_escape(spec.id)}\",\"bars\":${market.n_bars},\"symbols\":${market.n_syms},\"runs\":${n_runs},\"workers\":${workers},\"permutations\":${perms},\"load_ms\":${vagus_report.fmt_fixed(load_ms, 3)},\"single_backtest_ms\":${vagus_report.fmt_fixed(single_bt_ms, 3)},\"single_score_only_ms\":${vagus_report.fmt_fixed(single_score_ms, 3)},\"mcpt_ms\":${vagus_report.fmt_fixed(mcpt_ms, 3)},\"perms_per_sec\":${vagus_report.fmt_fixed(perms_per_sec, 1)},\"bars_per_sec\":${vagus_report.fmt_fixed(bars_per_sec, 1)},\"final_equity\":${vagus_report.fmt_fixed(obs_bt.final_equity, 2)},\"sharpe\":${vagus_report.fmt_fixed(obs_bt.metrics.sharpe, 4)},\"mcpt_p_value\":${vagus_report.fmt_fixed(mr.p_value, 4)},\"mcpt_passed\":${mr.passed}}")
+        0u8
+    } catch {
+        e => report_core_err(e),
+    }
+}
+
+fn cmd_sweep(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if (args.len() < 2) {
+        errln("error: missing strategy path")
+        return 2u8
+    }
+    let strat_path = args[1]
+    let data_path = ""
+    let param_arg = ""
+    let metric = "sharpe"
+    let i: u64 = 2
+    loop {
+        if (i >= args.len()) { break }
+        let a = args[i]
+        if (a == "--data" && i + 1 < args.len()) { data_path = args[i + 1]; i += 2; continue }
+        if (a == "--param" && i + 1 < args.len()) { param_arg = args[i + 1]; i += 2; continue }
+        if (a == "--metric" && i + 1 < args.len()) { metric = args[i + 1]; i += 2; continue }
+        i += 1
+    }
+    if (data_path.is_empty() || param_arg.is_empty()) {
+        errln("error: --data and --param <key=v1,v2,...> are required")
+        return 2u8
+    }
+    try {
+        let spec = vagus_report.parse_strategy_spec_flex(read_text(strat_path)?)?
+        let (param_key, values) = parse_param_spec(param_arg)?
+        let ds = load_dataset_auto(data_path, spec.timeframe)?
+        let market = vagus_engine.build_market_view(ds.view_of())
+        let grid = vagus_stats.run_param_grid(spec, market, param_key, values.view_of(), metric)
+        let _ok = outln(std.json.encode(grid))
+        0u8
+    } catch {
+        e => report_core_err(e),
+    }
+}
+
+fn cmd_wfo(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if (args.len() < 2) {
+        errln("error: missing strategy path")
+        return 2u8
+    }
+    let strat_path = args[1]
+    let data_path = ""
+    let param_arg = ""
+    let metric = "sharpe"
+    let train_bars: u64 = 500
+    let test_bars: u64 = 180
+    let step_bars: u64 = 180
+    let i: u64 = 2
+    loop {
+        if (i >= args.len()) { break }
+        let a = args[i]
+        if (a == "--data" && i + 1 < args.len()) { data_path = args[i + 1]; i += 2; continue }
+        if (a == "--param" && i + 1 < args.len()) { param_arg = args[i + 1]; i += 2; continue }
+        if (a == "--metric" && i + 1 < args.len()) { metric = args[i + 1]; i += 2; continue }
+        if (a == "--train" && i + 1 < args.len()) { train_bars = parse_u64_or(args[i + 1], 500); i += 2; continue }
+        if (a == "--test" && i + 1 < args.len()) { test_bars = parse_u64_or(args[i + 1], 180); i += 2; continue }
+        if (a == "--step" && i + 1 < args.len()) { step_bars = parse_u64_or(args[i + 1], 180); i += 2; continue }
+        i += 1
+    }
+    if (data_path.is_empty() || param_arg.is_empty()) {
+        errln("error: --data and --param <key=v1,v2,...> are required")
+        return 2u8
+    }
+    try {
+        let spec = vagus_report.parse_strategy_spec_flex(read_text(strat_path)?)?
+        let (param_key, values) = parse_param_spec(param_arg)?
+        let ds = load_dataset_auto(data_path, spec.timeframe)?
+        let market = vagus_engine.build_market_view(ds.view_of())
+        let wfo = vagus_stats.run_wfo(spec, market, param_key, values.view_of(), train_bars, test_bars, step_bars, metric)
+        let _ok = outln(std.json.encode(wfo))
+        0u8
+    } catch {
+        e => report_core_err(e),
+    }
+}
+
+fn cmd_tui(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    if (args.len() < 2) {
+        errln("error: missing strategy path")
+        return 2u8
+    }
+    let strat_path = args[1]
+    let data_path = ""
+    let perms: u64 = 100
+    let workers: u64 = 4
+    let i: u64 = 2
+    loop {
+        if (i >= args.len()) { break }
+        let a = args[i]
+        if (a == "--data" && i + 1 < args.len()) { data_path = args[i + 1]; i += 2; continue }
+        if (a == "--permutations" && i + 1 < args.len()) { perms = parse_u64_or(args[i + 1], 100); i += 2; continue }
+        if (a == "--workers" && i + 1 < args.len()) { workers = parse_u64_or(args[i + 1], 4); i += 2; continue }
+        if (a == "--snapshot") { i += 1; continue }
+        i += 1
+    }
+    if (data_path.is_empty()) {
+        errln("error: --data <file.{jsonl,json,csv}> is required")
+        return 2u8
+    }
+    try {
+        let strat_text = read_text(strat_path)?
+        let spec = vagus_report.parse_strategy_spec_flex(strat_text)?
+        let mc_cfg = vagus_report.parse_mcpt_config_flex(strat_text)
+        let ds = load_dataset_auto(data_path, spec.timeframe)?
+        let root = vagus_engine.compile_strategy_spec(spec)
+        let market = vagus_engine.build_market_view(ds.view_of())
+        let bt = vagus_engine.run_backtest_ast_mv(spec, root, market)
+        let mr = run_is_mcpt_parallel(spec, root, market, bt, perms, mc_cfg.seed, mc_cfg.block_size, mc_cfg.metric, mc_cfg.alpha, workers)
+        let status = match bt.risk_gauges {
+            .Some(g) => vagus_core.health_status_str(g.health_status),
+            .None => if (bt.final_account.halted) { "HALTED" } else { "HEALTHY" },
+        }
+        let verdict = if (mr.passed) { "PASS" } else { "FAIL" }
+
+        let _l0 = outln("+------------------------------------------------------------------------------+")
+        let _l1 = outln("| VAGUS v0.2.0 TUI  |  ${spec.name}")
+        let _l2 = outln("| id=${spec.id}  |  ${bt.bars_evaluated} bars  |  ${vagus_report.fmt_date_from_ns(bt.start_ts_ns)} -> ${vagus_report.fmt_date_from_ns(bt.end_ts_ns)}  |  ${status}")
+        let _l3 = outln("+------------------------------------------------------------------------------+")
+        let _l4 = outln("| Final Equity : ${vagus_report.fmt_usd(bt.final_equity)}   Return: ${vagus_report.fmt_signed_pct(bt.metrics.total_return_frac, 2)}   CAGR: ${vagus_report.fmt_signed_pct(bt.metrics.cagr_frac, 2)}")
+        let _l5 = outln("| Sharpe/Sort  : ${vagus_report.fmt_fixed(bt.metrics.sharpe, 3)} / ${vagus_report.fmt_fixed(bt.metrics.sortino, 3)}   MDD: ${vagus_report.fmt_pct(bt.metrics.max_drawdown_frac, 2)}   Trades: ${bt.metrics.trade_count}")
+        let _l6 = outln("| Benchmarks   : EW ${vagus_report.fmt_signed_pct(bt.benchmark_return_frac, 1)} | ExpM ${vagus_report.fmt_signed_pct(bt.benchmark_exp_matched_return_frac, 1)} | VolM ${vagus_report.fmt_signed_pct(bt.benchmark_vol_matched_return_frac, 1)}")
+        let _l7 = outln("| After-Tax 30%: ${vagus_report.fmt_signed_pct(bt.after_tax_return_frac, 2)} (est. tax ${vagus_report.fmt_usd(bt.est_short_term_tax_paid)})")
+        let _l8 = outln("| IS-MCPT      : ${verdict}  p=${vagus_report.fmt_fixed(mr.p_value, 4)}  DSR=${vagus_report.fmt_fixed(mr.deflated_sharpe, 4)}  N=${mr.permutations}")
+        let _l9 = outln("+-- Top Positions -------------------------------------------------------------+")
+        let pos_count: u64 = if (bt.final_account.positions.len() > 6) { 6 } else { bt.final_account.positions.len() }
+        if (pos_count == 0) {
+            let _lp = outln("| (100% cash / no open positions at terminal bar)")
+        } else {
+            for p_i in 0u64..pos_count {
+                let pos = bt.final_account.positions[p_i]
+                let _lp = outln("|   ${pos.symbol}  qty=${vagus_report.fmt_fixed(pos.qty, 4)}  notional=${vagus_report.fmt_usd(pos.notional)}")
+            }
+        }
+        let _la = outln("+-- Top Drawdowns -------------------------------------------------------------+")
+        if (bt.top_drawdowns.is_empty()) {
+            let _ld = outln("| (no drawdown episodes)")
+        } else {
+            for d_i in 0u64..bt.top_drawdowns.len() {
+                let dd = bt.top_drawdowns[d_i]
+                let rec = if (dd.recovery_ts_ns > 0) { vagus_report.fmt_date_from_ns(dd.recovery_ts_ns) } else { "open" }
+                let _ld = outln("|   #${d_i + 1}  ${vagus_report.fmt_date_from_ns(dd.peak_ts_ns)} -> ${vagus_report.fmt_date_from_ns(dd.trough_ts_ns)} (${rec})  -${vagus_report.fmt_pct(dd.depth_frac, 2)}  ${dd.duration_bars} bars")
+            }
+        }
+        let _lb = outln("+------------------------------------------------------------------------------+")
         0u8
     } catch {
         e => report_core_err(e),
@@ -476,36 +842,28 @@ fn cmd_serve(args: [str]) -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Fs, st
 pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
     if (args.is_empty()) {
-        let _ok = outln("vagus 0.1.0 (schema ${vagus_core.SCHEMA_VERSION})")
+        let _ok = outln("vagus 0.2.0 (schema ${vagus_core.SCHEMA_VERSION})")
         return 0u8
     }
     let cmd = args[0]
     if (cmd == "version" || cmd == "--version" || cmd == "-v") {
-        let _ok = outln("vagus 0.1.0 (schema ${vagus_core.SCHEMA_VERSION})")
+        let _ok = outln("vagus 0.2.0 (schema ${vagus_core.SCHEMA_VERSION})")
         return 0u8
     }
     if (cmd == "help" || cmd == "--help" || cmd == "-h") {
         print_usage()
         return 0u8
     }
-    if (cmd == "run") {
-        return cmd_run(args.view_of())
-    }
-    if (cmd == "plan") {
-        return cmd_plan(args.view_of())
-    }
-    if (cmd == "verify") {
-        return cmd_verify(args.view_of())
-    }
-    if (cmd == "bench") {
-        return cmd_bench(args.view_of())
-    }
-    if (cmd == "serve") {
-        return cmd_serve(args.view_of())
-    }
-    if (cmd == "mcp") {
-        return vagus_mcp.run_mcp_stdio()
-    }
+    if (cmd == "run") { return provide { std.tasks.PoolTasks } { cmd_run(args.view_of()) } }
+    if (cmd == "plan") { return cmd_plan(args.view_of()) }
+    if (cmd == "verify") { return cmd_verify(args.view_of()) }
+    if (cmd == "bench") { return provide { std.tasks.PoolTasks } { cmd_bench(args.view_of()) } }
+    if (cmd == "sweep") { return cmd_sweep(args.view_of()) }
+    if (cmd == "wfo") { return cmd_wfo(args.view_of()) }
+    if (cmd == "history") { return cmd_history(args.view_of()) }
+    if (cmd == "tui") { return provide { std.tasks.PoolTasks } { cmd_tui(args.view_of()) } }
+    if (cmd == "serve") { return cmd_serve(args.view_of()) }
+    if (cmd == "mcp") { return vagus_mcp.run_mcp_stdio() }
     errln("unknown command: ${cmd}")
     print_usage()
     2u8

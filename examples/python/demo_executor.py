@@ -1,20 +1,19 @@
 #!/usr/bin/env python3
-"""Zero-dependency Vagus C-ABI demo executor.
+"""Zero-dependency Vagus v0.2.0 Python C-ABI demo executor.
 
-Loads a real-data preset (defaults to crypto_binary_trend_rotation.json when
-present, otherwise tradfi_dual_momentum.json) plus crypto_spot_real.jsonl /
-tradfi_etfs_real.jsonl and account_sample.json, runs backtest + MCPT through
-dist/libvagus.so, prints sequenced ExecutionPlan intents (both normal and
---kill-switch modes), and verifies Phase 1 reduce_only ordering.
+Benchmarks BOTH `vagus_run_json` and zero-parse binary columnar `vagus_run_bin`
+(VGBN v1), asserts exact equity parity (`|eq_bin - eq_json| < 1e-6`), verifies
+Phase 1 reduce_only ordering (normal & --kill-switch), and renders SVG XML.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import time
 from pathlib import Path
 
-from vagus import VagusClient
+from vagus import VagusClient, pack_vgbn
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -67,10 +66,10 @@ def print_plan(title: str, plan: dict, kill_switch: bool) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Vagus Python C-ABI demo executor")
+    parser = argparse.ArgumentParser(description="Vagus v0.2.0 Python C-ABI demo executor")
     parser.add_argument("--preset", default="", help="Preset JSON filename or id under examples/presets/")
     parser.add_argument("--kill-switch", action="store_true", help="Only run kill-switch flatten plan")
-    parser.add_argument("--permutations", type=int, default=40, help="IS-MCPT permutations")
+    parser.add_argument("--permutations", type=int, default=20, help="IS-MCPT permutations")
     args = parser.parse_args()
 
     presets_dir = ROOT / "examples" / "presets"
@@ -92,31 +91,45 @@ def main() -> int:
         else json.loads((ROOT / "examples" / "data" / "account_sample.json").read_text("utf-8"))
     )
 
+    vgbn = pack_vgbn(bars)
+
     with VagusClient() as client:
         print(f"Loaded {client.lib_path} (ABI v{client.abi_version()}, version {client.version()})")
-        print(f"Preset: {preset_path.name}  |  Dataset: {data_file}")
+        print(f"Preset: {preset_path.name}  |  Dataset: {data_file}  |  VGBN: {len(vgbn):,} B")
         val = client.validate_strategy(spec)
         assert val.get("ok") is True, f"Strategy validation failed: {val}"
 
         mcpt_cfg = dict(spec.get("mcpt", {}))
         mcpt_cfg["permutations"] = args.permutations
-        res = client.run_backtest(spec, bars, account=account, mcpt=mcpt_cfg, kill_switch=False)
-        bt = res["backtest"]
+
+        t0 = time.perf_counter()
+        res_json = client.run_backtest(spec, bars, account=account, mcpt=mcpt_cfg, kill_switch=False)
+        json_ms = (time.perf_counter() - t0) * 1000.0
+
+        t1 = time.perf_counter()
+        res_bin = client.run_backtest_bin(spec, vgbn, account=account, mcpt=mcpt_cfg, kill_switch=False)
+        bin_ms = (time.perf_counter() - t1) * 1000.0
+
+        eq_json = res_json["backtest"]["final_equity"]
+        eq_bin = res_bin["backtest"]["final_equity"]
+        assert abs(eq_bin - eq_json) < 1e-6, f"VGBN vs JSON mismatch: {eq_bin} vs {eq_json}"
+
+        bt = res_bin["backtest"]
         m = bt["metrics"]
-        mc = res.get("mcpt") or {}
+        mc = res_bin.get("mcpt") or {}
+        speedup = json_ms / bin_ms if bin_ms > 0 else 0.0
         print(
-            f"\n=== Backtest & MCPT ({bt['strategy_id']}, {bt['bars_evaluated']} bars) ===\n"
-            f"  Final Equity : ${bt['final_equity']:,.2f} (from ${bt['initial_equity']:,.2f})\n"
-            f"  Total Return : {m['total_return_frac'] * 100:+.2f}%  "
-            f"(EW Bench: {bt.get('benchmark_return_frac', 0) * 100:+.2f}%)\n"
-            f"  Sharpe       : {m['sharpe']:.3f}  Sortino: {m['sortino']:.3f}  MDD: {m['max_drawdown_frac'] * 100:.2f}%\n"
-            f"  Trades       : {m['trade_count']}  Fees: ${m['total_fees']:,.2f}  "
-            f"Funding: ${m['total_funding']:,.2f}  Slippage: ${m['total_slippage']:,.2f}\n"
-            f"  MCPT         : p={mc.get('p_value', 0):.4f}  DSR={mc.get('deflated_sharpe', 0):.4f}  "
+            f"\n=== JSON vs VGBN Parity & Latency ({bt['strategy_id']}, {bt['bars_evaluated']} bars) ===\n"
+            f"  vagus_run_json : {json_ms:7.2f} ms  (equity=${eq_json:,.2f})\n"
+            f"  vagus_run_bin  : {bin_ms:7.2f} ms  (equity=${eq_bin:,.2f}, |diff|=${abs(eq_bin - eq_json):.6f}, {speedup:.2f}x faster)\n"
+            f"  Return / EW    : {m['total_return_frac'] * 100:+.2f}% / {bt.get('benchmark_return_frac', 0) * 100:+.2f}%\n"
+            f"  Exp/Vol Bench  : {bt.get('benchmark_exp_matched_return_frac', 0) * 100:+.2f}% / {bt.get('benchmark_vol_matched_return_frac', 0) * 100:+.2f}%\n"
+            f"  After-Tax (30%): {bt.get('after_tax_return_frac', 0) * 100:+.2f}% (est. tax ${bt.get('est_short_term_tax_paid', 0):,.2f})\n"
+            f"  Sharpe / MDD   : {m['sharpe']:.3f} / {m['max_drawdown_frac'] * 100:.2f}%  (top_drawdowns={len(bt.get('top_drawdowns', []))})\n"
+            f"  MCPT           : p={mc.get('p_value', 0):.4f}  DSR={mc.get('deflated_sharpe', 0):.4f}  "
             f"N={mc.get('permutations', 0)}  passed={mc.get('passed')}"
         )
 
-        # Use sample account (crypto) or terminal account (ETF) for live plan/kill-switch check.
         plan_acct = bt["final_account"] if is_etf else account
         if not args.kill_switch:
             normal_plan = client.plan_rebalance(spec, bars, plan_acct, venues=venues, kill_switch=False)

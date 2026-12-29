@@ -27,6 +27,18 @@
             <select id="preset-select" aria-label="Strategy preset"></select>
           </div>
 
+          <div class="select-wrap">
+            <label for="compare-select">Compare</label>
+            <select id="compare-select" aria-label="Compare Strategy B">
+              <option value="">None</option>
+            </select>
+          </div>
+
+          <button id="btn-upload-data" class="btn btn-sm" type="button" title="Load local .csv or .jsonl directly in-browser via Blood Wasm">
+            Upload CSV/JSONL
+          </button>
+          <input id="file-upload-input" type="file" accept=".csv,.jsonl,.json" hidden />
+
           <div id="mode-pill" class="mode-pill" data-mode="inspector" title="Backend connection state">
             <span class="status-dot"></span>
             <span id="mode-text">Probing…</span>
@@ -193,16 +205,40 @@
           </section>
 
           <section class="panel" aria-labelledby="editor-heading">
-            <div class="panel-head">
-              <h2 id="editor-heading">Strategy JSON</h2>
-              <span class="panel-tag">schema_version 1.0</span>
+            <div class="panel-head builder-head">
+              <h2 id="editor-heading">Strategy</h2>
+              <div class="seg-group" aria-label="Strategy editor view">
+                <button id="btn-tab-visual" class="seg-btn active" type="button">Visual Builder</button>
+                <button id="btn-tab-json" class="seg-btn" type="button">JSON</button>
+              </div>
             </div>
-            <textarea id="strategy-editor" class="json-editor" spellcheck="false" aria-label="Strategy specification JSON"></textarea>
-            <div class="editor-actions">
-              <span id="editor-msg" class="editor-msg" role="status"></span>
-              <div style="display: flex; gap: 6px">
-                <button id="btn-validate-json" class="btn btn-sm" type="button">Validate</button>
-                <button id="btn-apply-json" class="btn btn-primary btn-sm" type="button">Apply</button>
+
+            <div id="visual-builder" class="visual-builder">
+              <div class="vb-globals">
+                <label class="vb-field">
+                  <span>Rebal bars</span>
+                  <input id="vb-rebal" type="number" min="1" max="252" step="1" class="mono" />
+                </label>
+                <label class="vb-field">
+                  <span>Slip bps</span>
+                  <input id="vb-slip" type="number" min="0" max="100" step="0.5" class="mono" />
+                </label>
+              </div>
+              <div id="vb-sleeves" class="vb-sleeves"></div>
+              <div class="editor-actions">
+                <span id="vb-msg" class="editor-msg" role="status"></span>
+                <button id="btn-vb-apply" class="btn btn-primary btn-sm" type="button">Apply &amp; Run</button>
+              </div>
+            </div>
+
+            <div id="json-builder" hidden>
+              <textarea id="strategy-editor" class="json-editor" spellcheck="false" aria-label="Strategy specification JSON"></textarea>
+              <div class="editor-actions">
+                <span id="editor-msg" class="editor-msg" role="status"></span>
+                <div style="display: flex; gap: 6px">
+                  <button id="btn-validate-json" class="btn btn-sm" type="button">Validate</button>
+                  <button id="btn-apply-json" class="btn btn-primary btn-sm" type="button">Apply</button>
+                </div>
               </div>
             </div>
           </section>
@@ -255,6 +291,49 @@
               <div id="chart-tooltip" class="chart-tooltip mono" hidden></div>
             </div>
             <div id="chart-legend" class="chart-legend"></div>
+            <div id="compare-strip" class="compare-strip mono" hidden></div>
+          </section>
+
+          <section class="panel" aria-labelledby="inst-heading">
+            <div class="panel-head">
+              <h2 id="inst-heading">Institutional benchmarks &amp; drawdown anatomy</h2>
+              <span class="panel-tag">Pre-tax curve · 30% approx ST tax sensitivity</span>
+            </div>
+            <div class="inst-grid">
+              <div class="inst-kpis">
+                <div class="kpi-mini">
+                  <div class="k-label">Exposure-matched BM</div>
+                  <div id="inst-exp-bm" class="k-val mono">—</div>
+                </div>
+                <div class="kpi-mini">
+                  <div class="k-label">Vol-matched BM</div>
+                  <div id="inst-vol-bm" class="k-val mono">—</div>
+                </div>
+                <div class="kpi-mini">
+                  <div class="k-label">After-tax approx (30%)</div>
+                  <div id="inst-after-tax" class="k-val mono">—</div>
+                </div>
+                <div class="kpi-mini">
+                  <div class="k-label">Est. ST tax paid</div>
+                  <div id="inst-tax-paid" class="k-val mono">—</div>
+                </div>
+              </div>
+              <div class="dd-table-wrap">
+                <table class="tape-table">
+                  <thead>
+                    <tr>
+                      <th>#</th>
+                      <th>Peak → Trough</th>
+                      <th>Recovery</th>
+                      <th class="num">Depth</th>
+                      <th class="num">Bars</th>
+                    </tr>
+                  </thead>
+                  <tbody id="dd-episodes-tbody"></tbody>
+                </table>
+                <div id="dd-episodes-empty" class="tape-empty" style="padding:12px">No drawdown episodes recorded.</div>
+              </div>
+            </div>
           </section>
 
           <div class="row-2">
@@ -365,6 +444,13 @@
         <span>Vagus pure core (`caps: []`) · Blood v0.0.26 · Canonical schema v1.0</span>
         <span id="footer-source" class="mono">Source: loading…</span>
       </footer>
+    </div>
+
+    <div id="drop-overlay" class="drop-overlay" hidden>
+      <div class="drop-card">
+        <strong>Drop CSV or JSONL market data</strong>
+        <span>Parsed 100% client-side inside Blood Wasm (`pkg/csv`) and encoded to `VGBN v1`.</span>
+      </div>
     </div>
 
     <dialog id="svg-modal" class="svg-modal" aria-labelledby="svg-modal-title">
