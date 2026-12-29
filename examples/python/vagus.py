@@ -164,6 +164,8 @@ class VagusClient:
             "vagus_csv_to_bin",
             "vagus_sweep_json",
             "vagus_permute_bars_json",
+            "vagus_cscv_pbo_json",
+            "vagus_audit_json",
         ):
             if hasattr(self._lib, fn_name):
                 fn = getattr(self._lib, fn_name)
@@ -351,6 +353,30 @@ class VagusClient:
             }
         ).encode("utf-8")
         return json.loads(self._call_bytes("vagus_permute_bars_json", raw, 2_097_152).decode("utf-8"))
+
+    def cscv_pbo(
+        self,
+        trial_returns: list[list[float]],
+        n_blocks: int = 8,
+        annualization_bars: float = 252.0,
+    ) -> dict[str, Any]:
+        raw = json.dumps(
+            {
+                "trial_returns": trial_returns,
+                "n_blocks": n_blocks,
+                "annualization_bars": annualization_bars,
+            }
+        ).encode("utf-8")
+        return json.loads(self._call_bytes("vagus_cscv_pbo_json", raw, 262_144).decode("utf-8"))
+
+    def audit(
+        self,
+        spec: dict[str, Any],
+        bars: list[dict[str, Any]],
+        checks: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        raw = json.dumps({"strategy": spec, "dataset": bars, "checks": checks}).encode("utf-8")
+        return json.loads(self._call_bytes("vagus_audit_json", raw, 262_144).decode("utf-8"))
 
     def plan_rebalance(
         self,

@@ -1,0 +1,193 @@
+namespace vagus_stats
+
+// Exact Combinatorially Symmetric Cross-Validation (CSCV) & Probability of
+// Backtest Overfitting (PBO) — Bailey, Borwein, Lopez de Prado & Zhu (2014).
+// Uses O(S) block sufficient statistics so C(S, S/2) runs in microseconds.
+
+@derive(std.Json)
+pub struct CscvResult {
+    pub n_trials: u64,
+    pub n_bars: u64,
+    pub n_blocks: u64,
+    pub combinations: u64,
+    pub pbo: f64,
+    pub prob_oos_loss: f64,
+    pub mean_is_sharpe: f64,
+    pub mean_oos_sharpe: f64,
+    pub median_logit: f64,
+    pub logits: Vec<f64>,
+}
+
+fn cscv_empty(n_trials: u64, n_bars: u64) -> CscvResult {
+    CscvResult {
+        n_trials: n_trials,
+        n_bars: n_bars,
+        n_blocks: 0,
+        combinations: 0,
+        pbo: 0.0,
+        prob_oos_loss: 0.0,
+        mean_is_sharpe: 0.0,
+        mean_oos_sharpe: 0.0,
+        median_logit: 0.0,
+        logits: [],
+    }
+}
+
+fn sharpe_from_moments(sum: f64, sum2: f64, count: u64, ann_sqrt: f64) -> f64 {
+    if (count < 2) { return 0.0 }
+    let cf = count.to_f64()
+    let mean = sum / cf
+    let num = sum2 - cf * mean * mean
+    let var = if (num > 0.0) { num / (cf - 1.0) } else { 0.0 }
+    if (var <= 1e-24) { return 0.0 }
+    vagus_core.finite_or((mean / std.f64.sqrt(var)) * ann_sqrt, 0.0)
+}
+
+pub fn compute_cscv_pbo(
+    trial_returns: [Vec<f64>],
+    n_blocks_in: u64,
+    annualization_bars: f64,
+) -> CscvResult {
+    let n_trials = trial_returns.len()
+    if (n_trials < 2) { return cscv_empty(n_trials, 0) }
+    let min_len = trial_returns[0].len()
+    for k in 1u64..n_trials {
+        if (trial_returns[k].len() < min_len) { min_len = trial_returns[k].len() }
+    }
+    if (min_len < 8) { return cscv_empty(n_trials, min_len) }
+
+    // Clamp block count to an even integer in [4, 14] with >= 2 bars per block.
+    let s = if (n_blocks_in < 4) { 4u64 } else if (n_blocks_in > 14) { 14u64 } else { n_blocks_in }
+    s = (s / 2) * 2
+    while (s >= 4 && min_len < s * 2) {
+        s -= 2
+    }
+    if (s < 4) { return cscv_empty(n_trials, min_len) }
+
+    let blk_len = min_len / s
+    let used_bars = blk_len * s
+    let half = s / 2
+    let is_count = half * blk_len
+    let oos_count = (s - half) * blk_len
+    let ann_sqrt = if (annualization_bars > 0.0) { std.f64.sqrt(annualization_bars) } else { 1.0 }
+
+    let blk_sum: Vec<f64> = Vec.filled(n_trials * s, 0.0)
+    let blk_sum2: Vec<f64> = Vec.filled(n_trials * s, 0.0)
+    let tot_sum: Vec<f64> = Vec.filled(n_trials, 0.0)
+    let tot_sum2: Vec<f64> = Vec.filled(n_trials, 0.0)
+
+    for k in 0u64..n_trials {
+        let row = trial_returns[k]
+        let base = k * s
+        let ts = 0.0
+        let ts2 = 0.0
+        for b in 0u64..s {
+            let bs = 0.0
+            let bs2 = 0.0
+            let start = b * blk_len
+            for j in 0u64..blk_len {
+                let r = vagus_core.finite_or(row[start + j], 0.0)
+                bs += r
+                bs2 += r * r
+            }
+            blk_sum[base + b] = bs
+            blk_sum2[base + b] = bs2
+            ts += bs
+            ts2 += bs2
+        }
+        tot_sum[k] = ts
+        tot_sum2[k] = ts2
+    }
+
+    let comb: Vec<u64> = Vec.with_capacity(half)
+    for i in 0u64..half {
+        comb.push(i)
+    }
+
+    let oos_sr: Vec<f64> = Vec.filled(n_trials, 0.0)
+    let logits: Vec<f64> = []
+    let overfit_cnt: u64 = 0
+    let loss_cnt: u64 = 0
+    let sum_is = 0.0
+    let sum_oos = 0.0
+    let combos: u64 = 0
+
+    loop () {
+        let best_k: u64 = 0
+        let best_is = -1e300
+        for k in 0u64..n_trials {
+            let base = k * s
+            let is_s = 0.0
+            let is_s2 = 0.0
+            for j in 0u64..half {
+                let b = comb[j]
+                is_s += blk_sum[base + b]
+                is_s2 += blk_sum2[base + b]
+            }
+            let sr_is = sharpe_from_moments(is_s, is_s2, is_count, ann_sqrt)
+            let sr_oos = sharpe_from_moments(tot_sum[k] - is_s, tot_sum2[k] - is_s2, oos_count, ann_sqrt)
+            oos_sr[k] = sr_oos
+            if (sr_is > best_is) {
+                best_is = sr_is
+                best_k = k
+            }
+        }
+
+        let best_oos = oos_sr[best_k]
+        let lt_cnt: u64 = 0
+        let eq_cnt: u64 = 0
+        for k in 0u64..n_trials {
+            let d = oos_sr[k] - best_oos
+            if (d < -1e-12) {
+                lt_cnt += 1
+            } else if (d <= 1e-12) {
+                eq_cnt += 1
+            }
+        }
+        // Mid-rank percentile in (0, 1) so tied symmetric series yield w_bar = 0.5, logit = 0.0.
+        let w_raw = (lt_cnt.to_f64() + 0.5 * eq_cnt.to_f64()) / n_trials.to_f64()
+        let w_bar = vagus_core.clamp_f64(w_raw, 1e-6, 1.0 - 1e-6)
+        let logit = std.f64.ln(w_bar / (1.0 - w_bar))
+        logits.push(logit)
+        if (w_bar <= 0.5 + 1e-12) { overfit_cnt += 1 }
+        if (best_oos < 0.0) { loss_cnt += 1 }
+        sum_is += best_is
+        sum_oos += best_oos
+        combos += 1
+
+        // Advance lexicographic combination [0..s).
+        let pos_opt: Option<u64> = .None
+        let idx = half
+        while (idx > 0) {
+            idx -= 1
+            if (comb[idx] != idx + s - half) {
+                pos_opt = .Some(idx)
+                break
+            }
+        }
+        match pos_opt {
+            .Some(pos) => {
+                comb[pos] = comb[pos] + 1
+                for j in (pos + 1)..half {
+                    comb[j] = comb[j - 1] + 1
+                }
+            },
+            .None => break,
+        }
+    }
+
+    let sorted = sort_f64_asc(logits.view_of())
+    let cf = combos.to_f64()
+    CscvResult {
+        n_trials: n_trials,
+        n_bars: used_bars,
+        n_blocks: s,
+        combinations: combos,
+        pbo: overfit_cnt.to_f64() / cf,
+        prob_oos_loss: loss_cnt.to_f64() / cf,
+        mean_is_sharpe: sum_is / cf,
+        mean_oos_sharpe: sum_oos / cf,
+        median_logit: percentile_sorted(sorted.view_of(), 0.5),
+        logits: logits,
+    }
+}

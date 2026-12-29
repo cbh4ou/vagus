@@ -1,0 +1,9 @@
+[
+  { "kind": "prefix_invariance", "label": "no_lookahead", "cuts": [0.25, 0.5, 0.75], "tol": 1e-6 },
+  { "kind": "min_trades", "label": "sample_trades", "min_value": 50 },
+  { "kind": "psr", "label": "psr_vs_zero", "sr_benchmark_annual": 0.0, "min_value": 0.5 },
+  { "kind": "min_trl", "label": "min_track_record", "sr_benchmark_annual": 0.0, "confidence": 0.90 },
+  { "kind": "dsr", "label": "dsr_explicit_trials", "n_trials": 10, "trial_sr_var": 0.0, "min_value": 0.1 },
+  { "kind": "friction_stress", "label": "double_friction", "fee_mult": 2.0, "slip_mult": 2.0, "min_value": 0.0 },
+  { "kind": "tail_concentration", "label": "drop_top_1pct_bars", "drop_top_frac": 0.01, "min_value": 0.0 }
+]

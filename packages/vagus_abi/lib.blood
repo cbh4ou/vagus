@@ -1341,6 +1341,73 @@ pub fn vagus_permute_bars_json(input: [u8], mut out: [u8]) -> u64 {
     write_str_to_out(handle_permute_bars_json(text), mut out)
 }
 
+@derive(std.Json)
+struct CscvPboReq {
+    pub trial_returns: Vec<Vec<f64>>,
+    pub n_blocks: u64 = 8,
+    pub annualization_bars: f64 = 252.0,
+}
+
+pub fn handle_cscv_pbo_json(req_text: str) -> str {
+    let req = std.json.decode<CscvPboReq>(req_text) catch {
+        std.json.Bad { .. } => return json_err("invalid cscv_pbo JSON request"),
+    }
+    let res = vagus_stats.compute_cscv_pbo(req.trial_returns.view_of(), req.n_blocks, req.annualization_bars)
+    "{\"ok\":true,\"result\":${std.json.encode(res)}}"
+}
+
+@export("vagus_cscv_pbo_json")
+pub fn vagus_cscv_pbo_json(input: [u8], mut out: [u8]) -> u64 {
+    let text = utf8_from_slice(input) catch {
+        e => return write_str_to_out(json_err(core_err_msg(e)), mut out),
+    }
+    write_str_to_out(handle_cscv_pbo_json(text), mut out)
+}
+
+pub fn handle_audit_json(req_text: str) -> str {
+    let raw = std.bytes.of_str(req_text)
+    try {
+        let c = std.json.Cursor.new(raw.view_of())
+        let spec = match c.opt_field("strategy")? {
+            .Some(sc) => vagus_report.parse_strategy_cursor(sc)?,
+            .None => fail vagus_core.CoreError.BadJson { msg: "missing strategy field" },
+        }
+        let series_list: Vec<vagus_core.BarSeries> = match c.opt_field("dataset")? {
+            .Some(dc) => {
+                let mut_dc = dc
+                vagus_report.parse_dataset_cursor(mut mut_dc)?
+            },
+            .None => fail vagus_core.CoreError.BadJson { msg: "missing dataset field" },
+        }
+        let checks: Vec<vagus_audit.AuditCheckSpec> = match c.opt_field("checks")? {
+            .Some(cc) => {
+                let raw_checks = utf8_from_slice(cc.raw()?)?
+                std.json.decode<Vec<vagus_audit.AuditCheckSpec>>(raw_checks) catch {
+                    std.json.Bad { .. } => fail vagus_core.CoreError.BadJson { msg: "invalid checks array" },
+                }
+            },
+            .None => [],
+        }
+        let rep = vagus_audit.run_audit(spec, series_list.view_of(), checks.view_of())
+        "{\"ok\":true,\"report\":${std.json.encode(rep)}}"
+    } catch {
+        std.json.Bad { .. } => json_err("invalid audit JSON request"),
+        vagus_core.CoreError.BadJson { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidSpec { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidData { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidRisk { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidVenue { msg } => json_err(msg),
+    }
+}
+
+@export("vagus_audit_json")
+pub fn vagus_audit_json(input: [u8], mut out: [u8]) -> u64 {
+    let text = utf8_from_slice(input) catch {
+        e => return write_str_to_out(json_err(core_err_msg(e)), mut out),
+    }
+    write_str_to_out(handle_audit_json(text), mut out)
+}
+
 test "abi ready" {
     assert abi_version() == 2u32 && vagus_engine.ready()
 }
@@ -1363,4 +1430,15 @@ test "handle_permute_bars_json supports bar_perm, block_perm, stationary_bootstr
     assert r_sb.contains("\"ok\":true") && r_sb.contains("\"method\":\"stationary_bootstrap\"")
     let r_bad = handle_permute_bars_json("{\"dataset\":${ds},\"method\":\"bogus\"}")
     assert r_bad.contains("\"ok\":false") && r_bad.contains("unknown method")
+}
+
+test "handle_cscv_pbo_json and handle_audit_json work cleanly" {
+    let pbo_req = "{\"trial_returns\":[[0.01,0.02,0.015,0.005,0.012,0.018,0.009,0.011,0.014,0.008,0.016,0.013,0.01,0.012,0.015,0.009],[-0.01,-0.02,-0.01,-0.005,-0.012,-0.008,-0.009,-0.011,-0.014,-0.008,-0.016,-0.013,-0.01,-0.012,-0.015,-0.009]],\"n_blocks\":4,\"annualization_bars\":252.0}"
+    let pbo_out = handle_cscv_pbo_json(pbo_req)
+    assert pbo_out.contains("\"ok\":true") && pbo_out.contains("\"combinations\":6")
+
+    let spec = "{\"schema_version\":\"1.0\",\"id\":\"a1\",\"name\":\"A1\",\"timeframe\":\"1d\",\"annualization_bars\":252.0,\"initial_equity\":100000.0,\"quote_currency\":\"USD\",\"rebalance_every_bars\":1,\"fill_timing\":\"next_open\",\"slippage_bps\":2.0,\"sleeves\":[{\"id\":\"s1\",\"name\":\"S1\",\"kind\":\"buy_and_hold\",\"asset_class\":\"etf\",\"symbols\":[\"SPY\"],\"weight_frac\":1.0,\"enabled\":true,\"params\":[]}],\"risk\":{\"max_gross_leverage\":1.0,\"max_net_leverage\":1.0,\"max_symbol_weight_frac\":1.0,\"max_sleeve_weight_frac\":1.0,\"target_annual_vol_frac\":0.0,\"vol_lookback_bars\":20,\"max_drawdown_halt_frac\":0.25,\"drawdown_throttle_start_frac\":0.1,\"drawdown_throttle_min_scale\":0.25,\"max_turnover_frac_per_bar\":1.0,\"min_trade_notional\":10.0},\"venues\":[]}"
+    let ds = "[{\"symbol\":\"SPY\",\"asset_class\":\"etf\",\"timeframe\":\"1d\",\"bars\":[{\"open_ts_ns\":1,\"close_ts_ns\":2,\"open\":100.0,\"high\":102.0,\"low\":99.0,\"close\":101.0,\"volume\":1000.0,\"funding_rate_bps\":0.0},{\"open_ts_ns\":3,\"close_ts_ns\":4,\"open\":101.0,\"high\":104.0,\"low\":100.0,\"close\":103.0,\"volume\":1200.0,\"funding_rate_bps\":0.0},{\"open_ts_ns\":5,\"close_ts_ns\":6,\"open\":103.0,\"high\":105.0,\"low\":101.0,\"close\":102.0,\"volume\":900.0,\"funding_rate_bps\":0.0},{\"open_ts_ns\":7,\"close_ts_ns\":8,\"open\":102.0,\"high\":106.0,\"low\":101.5,\"close\":105.0,\"volume\":1100.0,\"funding_rate_bps\":0.0}]}]"
+    let audit_out = handle_audit_json("{\"strategy\":${spec},\"dataset\":${ds},\"checks\":[{\"kind\":\"min_bars\",\"min_value\":2.0},{\"kind\":\"dsr\",\"n_trials\":5,\"min_value\":0.0}]}")
+    assert audit_out.contains("\"ok\":true") && audit_out.contains("\"checks_run\":2") && audit_out.contains("\"all_passed\":true")
 }
