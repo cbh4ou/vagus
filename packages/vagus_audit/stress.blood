@@ -30,13 +30,14 @@ fn truncate_series_list(series_list: [vagus_core.BarSeries], cut: u64) -> Vec<va
     out
 }
 
-pub fn check_prefix_invariance(
+pub fn check_prefix_invariance_mv(
     spec: vagus_core.StrategySpec,
-    series_list: [vagus_core.BarSeries],
+    m: vagus_engine.MarketView,
     cut_fracs: [f64],
     tol: f64,
 ) -> PrefixInvarianceResult {
-    let full = vagus_engine.run_backtest(spec, series_list)
+    let root = vagus_engine.compile_strategy_spec(spec)
+    let full = vagus_engine.run_backtest_ast_mv(spec, root, m)
     let n_bars = full.equity_curve.len()
     let eff_tol = if (vagus_core.is_finite(tol) && tol > 0.0) { tol } else { 1e-6 }
     let fracs: Vec<f64> = []
@@ -59,8 +60,8 @@ pub fn check_prefix_invariance(
         let cf = vagus_core.clamp_f64(frac, 0.05, 0.99)
         let cut = std.f64.floor(n_bars.to_f64() * cf).to_u64()
         if (cut < 10 || cut >= n_bars) { continue }
-        let trunc = truncate_series_list(series_list, cut)
-        let sub = vagus_engine.run_backtest(spec, trunc.view_of())
+        let trunc_m = vagus_engine.slice_market_view(m, 0, cut)
+        let sub = vagus_engine.run_backtest_ast_mv(spec, root, trunc_m)
         let check_n = if (sub.equity_curve.len() < cut) { sub.equity_curve.len() } else { cut }
         for t in 0u64..check_n {
             let diff = vagus_core.abs_f64(full.equity_curve[t].equity - sub.equity_curve[t].equity)
@@ -83,6 +84,16 @@ pub fn check_prefix_invariance(
     }
 }
 
+pub fn check_prefix_invariance(
+    spec: vagus_core.StrategySpec,
+    series_list: [vagus_core.BarSeries],
+    cut_fracs: [f64],
+    tol: f64,
+) -> PrefixInvarianceResult {
+    let m = vagus_engine.build_market_view(series_list)
+    check_prefix_invariance_mv(spec, m, cut_fracs, tol)
+}
+
 @derive(std.Json, Copy)
 pub struct FrictionScenario {
     pub fee_mult: f64,
@@ -99,13 +110,14 @@ pub struct FrictionStressResult {
     pub scenarios: Vec<FrictionScenario>,
 }
 
-pub fn run_friction_stress(
+pub fn run_friction_stress_mv(
     spec: vagus_core.StrategySpec,
-    series_list: [vagus_core.BarSeries],
+    m: vagus_engine.MarketView,
     fee_mults: [f64],
     slip_mults: [f64],
 ) -> FrictionStressResult {
     let n = if (fee_mults.len() < slip_mults.len()) { fee_mults.len() } else { slip_mults.len() }
+    let root = vagus_engine.compile_strategy_spec(spec)
     let scenarios: Vec<FrictionScenario> = []
     for i in 0u64..n {
         let fm = vagus_core.max_f64(vagus_core.finite_or(fee_mults[i], 1.0), 0.0)
@@ -116,7 +128,7 @@ pub fn run_friction_stress(
             stressed.venues[vi].maker_fee_bps = stressed.venues[vi].maker_fee_bps * fm
             stressed.venues[vi].taker_fee_bps = stressed.venues[vi].taker_fee_bps * fm
         }
-        let bt = vagus_engine.run_backtest(stressed, series_list)
+        let bt = vagus_engine.run_backtest_ast_mv(stressed, root, m)
         scenarios.push(FrictionScenario {
             fee_mult: fm,
             slip_mult: sm,
@@ -128,6 +140,16 @@ pub fn run_friction_stress(
         })
     }
     FrictionStressResult { scenarios: scenarios }
+}
+
+pub fn run_friction_stress(
+    spec: vagus_core.StrategySpec,
+    series_list: [vagus_core.BarSeries],
+    fee_mults: [f64],
+    slip_mults: [f64],
+) -> FrictionStressResult {
+    let m = vagus_engine.build_market_view(series_list)
+    run_friction_stress_mv(spec, m, fee_mults, slip_mults)
 }
 
 @derive(std.Json, Copy)
@@ -255,15 +277,14 @@ pub struct ParamSensitivityResult {
     pub rows: Vec<ParamSensRow>,
 }
 
-pub fn run_param_sensitivity(
+pub fn run_param_sensitivity_mv(
     spec: vagus_core.StrategySpec,
-    series_list: [vagus_core.BarSeries],
+    m: vagus_engine.MarketView,
     param_key: str,
     base_value: f64,
     delta_fracs: [f64],
     metric: str,
 ) -> ParamSensitivityResult {
-    let m = vagus_engine.build_market_view(series_list)
     let ov_base: Vec<vagus_stats.ParamOverride> = [vagus_stats.ParamOverride { key: param_key.clone(), value: base_value }]
     let base_spec = vagus_stats.apply_param_overrides(spec, ov_base.view_of())
     let base_root = vagus_engine.compile_strategy_spec(base_spec)
@@ -311,4 +332,16 @@ pub fn run_param_sensitivity(
         retention_ratio: vagus_core.finite_or(retention, 0.0),
         rows: rows,
     }
+}
+
+pub fn run_param_sensitivity(
+    spec: vagus_core.StrategySpec,
+    series_list: [vagus_core.BarSeries],
+    param_key: str,
+    base_value: f64,
+    delta_fracs: [f64],
+    metric: str,
+) -> ParamSensitivityResult {
+    let m = vagus_engine.build_market_view(series_list)
+    run_param_sensitivity_mv(spec, m, param_key, base_value, delta_fracs, metric)
 }

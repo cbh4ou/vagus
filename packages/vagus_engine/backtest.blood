@@ -148,6 +148,16 @@ pub fn run_backtest_ast(
     run_backtest_ast_mv(spec, root_node, m)
 }
 
+pub fn run_backtest_with_externals(
+    spec: vagus_core.StrategySpec,
+    series_list: [vagus_core.BarSeries],
+    ext_list: [vagus_core.ExternalSeries],
+) -> vagus_core.BacktestResult {
+    let root = compile_strategy_spec(spec)
+    let m = build_market_view_with_externals(series_list, ext_list)
+    run_backtest_ast_mv(spec, root, m)
+}
+
 pub fn run_backtest_ast_mv(
     spec: vagus_core.StrategySpec,
     root_node: StrategyNode,
@@ -290,7 +300,8 @@ pub fn run_backtest_ast_mv(
                     // Closing or reducing existing position.
                     let closed_q = vagus_core.min_f64(vagus_core.abs_f64(old_q), exec_qty)
                     let old_sign = if (old_q > 0.0) { 1.0 } else { -1.0 }
-                    rpnl = (fill_px - avg_entries[si]) * old_sign * closed_q
+                    let entry_px = if (avg_entries[si] > 0.0) { avg_entries[si] } else { raw_px }
+                    rpnl = (fill_px - entry_px) * old_sign * closed_q
                     realized_pnl += rpnl
                     cash += rpnl
                     if (vagus_core.abs_f64(new_q) <= 1e-12) {
@@ -300,9 +311,12 @@ pub fn run_backtest_ast_mv(
                         // Flipped past zero.
                         avg_entries[si] = fill_px
                     }
-                    trade_pnls.push(rpnl - fee)
-                    if (avg_entries[si] > 0.0 || closed_q * raw_px > 0.0) {
-                        trade_ret_bps.push(((rpnl - fee) / (closed_q * raw_px)) * 10000.0)
+                    let close_frac = if (exec_qty > 0.0) { closed_q / exec_qty } else { 1.0 }
+                    let close_fee = fee * close_frac
+                    let closed_notional = closed_q * entry_px
+                    if (closed_notional > 1e-6) {
+                        trade_pnls.push(rpnl - close_fee)
+                        trade_ret_bps.push(((rpnl - close_fee) / closed_notional) * 10000.0)
                     }
                 } else {
                     // Opening or adding to position: update VWAP entry.
@@ -729,6 +743,11 @@ pub fn permute_market_view_into(
             dst.volumes[i] = src.volumes[i]
             dst.fundings[i] = src.fundings[i]
         }
+        for i in 0u64..src.ext_values.len() {
+            if (i < dst.ext_values.len()) {
+                dst.ext_values[i] = src.ext_values[i]
+            }
+        }
         return
     }
 
@@ -824,6 +843,148 @@ pub fn permute_market_view_into(
             dst.volumes[out_idx] = src.volumes[base + src_idx]
             dst.fundings[out_idx] = src.fundings[base + src_idx]
             prev_close = new_close
+        }
+    }
+
+    // Co-permute external series using the exact same bar-index mapping.
+    for e in 0u64..src.n_ext {
+        let base = e * n_bars
+        if (base + n_bars > dst.ext_values.len() || base + n_bars > src.ext_values.len()) { continue }
+        dst.ext_values[base] = src.ext_values[base]
+        for t in 1u64..n_bars {
+            let src_idx = perm[t - 1] + 1
+            dst.ext_values[base + t] = src.ext_values[base + src_idx]
+        }
+    }
+}
+
+// Zero-alloc synchronized multi-asset Politis-Romano (1994) stationary bootstrap
+// directly on flat row-major MarketView buffers, co-permuting external series in lockstep.
+pub fn stationary_bootstrap_market_view_into(
+    src: MarketView,
+    mut dst: MarketView,
+    seed: u64,
+    mean_block_len: f64,
+) {
+    let n_syms = src.n_syms
+    let n_bars = src.n_bars
+    if (n_syms == 0 || n_bars <= 2) {
+        let total = n_syms * n_bars
+        for i in 0u64..total {
+            dst.opens[i] = src.opens[i]
+            dst.highs[i] = src.highs[i]
+            dst.lows[i] = src.lows[i]
+            dst.closes[i] = src.closes[i]
+            dst.volumes[i] = src.volumes[i]
+            dst.fundings[i] = src.fundings[i]
+        }
+        for i in 0u64..src.ext_values.len() {
+            if (i < dst.ext_values.len()) {
+                dst.ext_values[i] = src.ext_values[i]
+            }
+        }
+        return
+    }
+
+    let n_steps = n_bars - 1
+    let p = vagus_core.clamp_f64(1.0 / vagus_core.max_f64(mean_block_len, 1.0), 1e-6, 1.0)
+    let rng = vagus_core.rng_seeded(seed)
+    let idx_seq: Vec<u64> = Vec.with_capacity(n_steps)
+    let cur = rng.below(n_steps)
+    for _step in 0u64..n_steps {
+        idx_seq.push(cur)
+        if (rng.next_f64() < p) {
+            cur = rng.below(n_steps)
+        } else {
+            cur = (cur + 1) % n_steps
+        }
+    }
+
+    for s in 0u64..n_syms {
+        let base = s * n_bars
+        let first_active: u64 = n_bars
+        for t in 0u64..n_bars {
+            if (src.closes[base + t] > 0.0) {
+                first_active = t
+                break
+            }
+        }
+        if (first_active >= n_bars) {
+            for t in 0u64..n_bars {
+                let idx = base + t
+                dst.opens[idx] = 0.0
+                dst.highs[idx] = 0.0
+                dst.lows[idx] = 0.0
+                dst.closes[idx] = 0.0
+                dst.volumes[idx] = 0.0
+                dst.fundings[idx] = 0.0
+            }
+            continue
+        }
+
+        for t in 0u64..first_active {
+            let idx = base + t
+            dst.opens[idx] = 0.0
+            dst.highs[idx] = 0.0
+            dst.lows[idx] = 0.0
+            dst.closes[idx] = 0.0
+            dst.volumes[idx] = 0.0
+            dst.fundings[idx] = 0.0
+        }
+
+        let a_idx = base + first_active
+        dst.opens[a_idx] = src.opens[a_idx]
+        dst.highs[a_idx] = src.highs[a_idx]
+        dst.lows[a_idx] = src.lows[a_idx]
+        dst.closes[a_idx] = src.closes[a_idx]
+        dst.volumes[a_idx] = src.volumes[a_idx]
+        dst.fundings[a_idx] = src.fundings[a_idx]
+        let prev_close = src.closes[a_idx]
+
+        for t in (first_active + 1)..n_bars {
+            let out_idx = base + t
+            let src_idx = idx_seq[t - 1] + 1
+            let orig_prev_c = src.closes[base + src_idx - 1]
+            let orig_c = src.closes[base + src_idx]
+            if (orig_prev_c <= 0.0 || orig_c <= 0.0) {
+                dst.opens[out_idx] = prev_close
+                dst.highs[out_idx] = prev_close
+                dst.lows[out_idx] = prev_close
+                dst.closes[out_idx] = prev_close
+                dst.volumes[out_idx] = 0.0
+                dst.fundings[out_idx] = 0.0
+                continue
+            }
+            let r_oc = src.opens[base + src_idx] / orig_prev_c
+            let r_cc = orig_c / orig_prev_c
+            let r_hi = src.highs[base + src_idx] / orig_c
+            let r_lo = src.lows[base + src_idx] / orig_c
+
+            let new_open = vagus_core.max_f64(prev_close * r_oc, 1e-6)
+            let new_close = vagus_core.max_f64(prev_close * r_cc, 1e-6)
+            let hi_cand = new_close * r_hi
+            let lo_cand = new_close * r_lo
+            let new_high = vagus_core.max_f64(hi_cand, vagus_core.max_f64(new_open, new_close))
+            let new_low = vagus_core.max_f64(vagus_core.min_f64(lo_cand, vagus_core.min_f64(new_open, new_close)), 1e-6)
+
+            dst.opens[out_idx] = new_open
+            dst.highs[out_idx] = new_high
+            dst.lows[out_idx] = new_low
+            dst.closes[out_idx] = new_close
+            dst.volumes[out_idx] = src.volumes[base + src_idx]
+            dst.fundings[out_idx] = src.fundings[base + src_idx]
+            prev_close = new_close
+        }
+    }
+
+    // Co-permute external series using the exact same geometric-block index sequence.
+    for e in 0u64..src.n_ext {
+        let base = e * n_bars
+        if (base + n_bars > dst.ext_values.len() || base + n_bars > src.ext_values.len()) { continue }
+        dst.ext_values[base] = src.ext_values[base]
+        for t in 1u64..n_bars {
+            let src_idx = idx_seq[t - 1] + 1
+            dst.ext_values[base + t] = src.ext_values[base + src_idx]
         }
     }
 }

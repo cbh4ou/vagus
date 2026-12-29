@@ -393,14 +393,14 @@ pub fn compute_block_bootstrap_ci(
     (percentile_sorted(sorted.view_of(), 0.025), percentile_sorted(sorted.view_of(), 0.975))
 }
 
-pub fn compute_walk_forward(
+pub fn compute_walk_forward_mv(
     spec: vagus_core.StrategySpec,
-    series_list: [vagus_core.BarSeries],
+    src_m: vagus_engine.MarketView,
     train_bars: u64,
     test_bars: u64,
     step_bars: u64,
 ) -> vagus_core.WalkForwardSummary {
-    if (series_list.is_empty() || test_bars < 2) {
+    if (src_m.n_syms == 0 || src_m.n_bars == 0 || test_bars < 2) {
         return vagus_core.WalkForwardSummary {
             fold_count: 0,
             mean_oos_return_frac: 0.0,
@@ -409,10 +409,8 @@ pub fn compute_walk_forward(
             folds: [],
         }
     }
-    let min_len = series_list[0].bars.len()
-    for i in 1u64..series_list.len() {
-        if (series_list[i].bars.len() < min_len) { min_len = series_list[i].bars.len() }
-    }
+    let root = vagus_engine.compile_strategy_spec(spec)
+    let min_len = src_m.n_bars
     let step = if (step_bars < 1) { test_bars } else { step_bars }
     let folds: Vec<vagus_core.WalkForwardFold> = []
     let sum_ret = 0.0
@@ -426,8 +424,8 @@ pub fn compute_walk_forward(
         let tr_end = cursor + train_bars
         let te_start = tr_end
         let te_end = te_start + test_bars
-        let oos_slice = slice_series_range(series_list, te_start, te_end)
-        let oos_res = vagus_engine.run_backtest(spec, oos_slice.view_of())
+        let oos_m = vagus_engine.slice_market_view(src_m, te_start, te_end)
+        let oos_res = vagus_engine.run_backtest_ast_mv(spec, root, oos_m)
         let r = oos_res.metrics.total_return_frac
         let sr = oos_res.metrics.sharpe
         if (r > 0.0) { pos_folds += 1 }
@@ -466,6 +464,17 @@ pub fn compute_walk_forward(
     }
 }
 
+pub fn compute_walk_forward(
+    spec: vagus_core.StrategySpec,
+    series_list: [vagus_core.BarSeries],
+    train_bars: u64,
+    test_bars: u64,
+    step_bars: u64,
+) -> vagus_core.WalkForwardSummary {
+    let m = vagus_engine.build_market_view(series_list)
+    compute_walk_forward_mv(spec, m, train_bars, test_bars, step_bars)
+}
+
 @overflow(wrap)
 fn mix_trial_seed(seed: u64, idx: u64) -> u64 {
     seed + (idx + 1) * 0x9e3779b97f4a7c15
@@ -480,65 +489,9 @@ pub fn run_is_mcpt(
     metric: str,
     alpha: f64,
 ) -> vagus_core.McptResult {
-    let n_perms = if (permutations < 1) { 1 } else { permutations }
-    let bs = if (block_size < 1) { 1 } else { block_size }
-    let a = if (alpha > 0.0 && alpha < 1.0) { alpha } else { 0.05 }
-
     let root = vagus_engine.compile_strategy_spec(spec)
     let src_m = vagus_engine.build_market_view(series_list)
-    let dst_m = vagus_engine.market_view_clone_shape(src_m)
-    let obs_res = vagus_engine.run_backtest_ast(spec, root, series_list)
-    let observed = extract_metric(obs_res, metric)
-    let obs_rets = bar_returns_from_result(obs_res)
-    let obs_sr_per_bar = if (spec.annualization_bars > 0.0) {
-        obs_res.metrics.sharpe / std.f64.sqrt(spec.annualization_bars)
-    } else {
-        0.0
-    }
-    let sk = vagus_signals.skewness(obs_rets.view_of())
-    let ek = vagus_signals.excess_kurtosis(obs_rets.view_of())
-    let dsr = vagus_signals.deflated_sharpe(obs_sr_per_bar, n_perms + 1, obs_rets.len(), sk, ek)
-    let (ci_lo, ci_hi) = compute_bootstrap_ci(obs_rets.view_of(), spec.annualization_bars, 200, seed ^ 0x5bd1e995, metric)
-
-    let null_scores: Vec<f64> = Vec.with_capacity(n_perms)
-    let exceed: u64 = 0
-    for i in 0u64..n_perms {
-        let trial_seed = mix_trial_seed(seed, i)
-        vagus_engine.permute_market_view_into(src_m, mut dst_m, trial_seed, bs)
-        let sc = vagus_engine.run_backtest_score_only(spec, root, dst_m, metric)
-        null_scores.push(sc)
-        if (sc >= observed) { exceed += 1 }
-    }
-
-    let sorted = sort_f64_asc(null_scores.view_of())
-    let p_val = (exceed + 1).to_f64() / (n_perms + 1).to_f64()
-    let hist = build_histogram(null_scores.view_of(), 12)
-
-    vagus_core.McptResult {
-        schema_version: vagus_core.SCHEMA_VERSION,
-        strategy_id: spec.id.clone(),
-        method: if (bs > 1) { "block_bootstrap" } else { "bar_return_perm" },
-        metric: metric.clone(),
-        seed: seed,
-        permutations: n_perms,
-        block_size: bs,
-        observed_score: observed,
-        null_mean: vagus_signals.mean(null_scores.view_of()),
-        null_std: vagus_signals.stddev(null_scores.view_of(), true),
-        null_p50: percentile_sorted(sorted.view_of(), 0.50),
-        null_p95: percentile_sorted(sorted.view_of(), 0.95),
-        null_p99: percentile_sorted(sorted.view_of(), 0.99),
-        exceed_count: exceed,
-        p_value: p_val,
-        deflated_sharpe: dsr,
-        ci_lower_95: ci_lo,
-        ci_upper_95: ci_hi,
-        passed: p_val < a,
-        alpha: a,
-        null_scores_sample: null_scores,
-        histogram: hist,
-        wf_summary: .None,
-    }
+    run_is_mcpt_mv(spec, root, src_m, permutations, seed, block_size, metric, alpha)
 }
 
 @derive(std.Json)
@@ -556,9 +509,9 @@ pub struct McptCurveBands {
 
 // Runs the exact same deterministic permutations as run_is_mcpt while capturing
 // per-bar percentile fan bands (p05/p25/p50/p75/p95) and up to max_sample_curves paths.
-pub fn run_is_mcpt_with_curves(
+pub fn run_is_mcpt_with_curves_mv(
     spec: vagus_core.StrategySpec,
-    series_list: [vagus_core.BarSeries],
+    src_m: vagus_engine.MarketView,
     permutations: u64,
     seed: u64,
     block_size: u64,
@@ -571,7 +524,6 @@ pub fn run_is_mcpt_with_curves(
     let a = if (alpha > 0.0 && alpha < 1.0) { alpha } else { 0.05 }
 
     let root = vagus_engine.compile_strategy_spec(spec)
-    let src_m = vagus_engine.build_market_view(series_list)
     let n_bars = src_m.n_bars
     let dst_m = vagus_engine.market_view_clone_shape(src_m)
     let obs_res = vagus_engine.run_backtest_ast_mv(spec, root, src_m)
@@ -684,9 +636,23 @@ pub fn run_is_mcpt_with_curves(
     (mcpt_res, bands)
 }
 
-pub fn run_wf_mcpt(
+pub fn run_is_mcpt_with_curves(
     spec: vagus_core.StrategySpec,
     series_list: [vagus_core.BarSeries],
+    permutations: u64,
+    seed: u64,
+    block_size: u64,
+    metric: str,
+    alpha: f64,
+    max_sample_curves: u64,
+) -> (vagus_core.McptResult, McptCurveBands) {
+    let src_m = vagus_engine.build_market_view(series_list)
+    run_is_mcpt_with_curves_mv(spec, src_m, permutations, seed, block_size, metric, alpha, max_sample_curves)
+}
+
+pub fn run_wf_mcpt_mv(
+    spec: vagus_core.StrategySpec,
+    src_m: vagus_engine.MarketView,
     permutations: u64,
     seed: u64,
     train_bars: u64,
@@ -698,10 +664,11 @@ pub fn run_wf_mcpt(
     let n_perms = if (permutations < 1) { 1 } else { permutations }
     let a = if (alpha > 0.0 && alpha < 1.0) { alpha } else { 0.05 }
 
-    let obs_wf = compute_walk_forward(spec, series_list, train_bars, test_bars, step_bars)
+    let root = vagus_engine.compile_strategy_spec(spec)
+    let obs_wf = compute_walk_forward_mv(spec, src_m, train_bars, test_bars, step_bars)
     let observed = if (metric == "total_return_frac") { obs_wf.mean_oos_return_frac } else { obs_wf.mean_oos_sharpe }
 
-    let obs_res = vagus_engine.run_backtest(spec, series_list)
+    let obs_res = vagus_engine.run_backtest_ast_mv(spec, root, src_m)
     let obs_rets = bar_returns_from_result(obs_res)
     let obs_sr_per_bar = if (spec.annualization_bars > 0.0) {
         obs_wf.mean_oos_sharpe / std.f64.sqrt(spec.annualization_bars)
@@ -713,12 +680,13 @@ pub fn run_wf_mcpt(
     let dsr = vagus_signals.deflated_sharpe(obs_sr_per_bar, n_perms + 1, obs_rets.len(), sk, ek)
     let (ci_lo, ci_hi) = compute_bootstrap_ci(obs_rets.view_of(), spec.annualization_bars, 200, seed ^ 0x27d4eb2d, metric)
 
+    let dst_m = vagus_engine.market_view_clone_shape(src_m)
     let null_scores: Vec<f64> = Vec.with_capacity(n_perms)
     let exceed: u64 = 0
     for i in 0u64..n_perms {
         let trial_seed = mix_trial_seed(seed, i)
-        let perm_series = permute_series_synchronized(series_list, trial_seed, 1)
-        let wf = compute_walk_forward(spec, perm_series.view_of(), train_bars, test_bars, step_bars)
+        vagus_engine.permute_market_view_into(src_m, mut dst_m, trial_seed, 1)
+        let wf = compute_walk_forward_mv(spec, dst_m, train_bars, test_bars, step_bars)
         let sc = if (metric == "total_return_frac") { wf.mean_oos_return_frac } else { wf.mean_oos_sharpe }
         null_scores.push(sc)
         if (sc >= observed) { exceed += 1 }
@@ -753,6 +721,21 @@ pub fn run_wf_mcpt(
         histogram: hist,
         wf_summary: .Some(obs_wf),
     }
+}
+
+pub fn run_wf_mcpt(
+    spec: vagus_core.StrategySpec,
+    series_list: [vagus_core.BarSeries],
+    permutations: u64,
+    seed: u64,
+    train_bars: u64,
+    test_bars: u64,
+    step_bars: u64,
+    metric: str,
+    alpha: f64,
+) -> vagus_core.McptResult {
+    let src_m = vagus_engine.build_market_view(series_list)
+    run_wf_mcpt_mv(spec, src_m, permutations, seed, train_bars, test_bars, step_bars, metric, alpha)
 }
 
 pub fn rollup_attribution(res: vagus_core.BacktestResult) -> vagus_core.Attribution {
