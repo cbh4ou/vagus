@@ -142,3 +142,47 @@ test "heapsort handles unsorted and duplicate scores accurately" {
     assert vagus_core.approx_eq(s[0], -4.4, 1e-12)
     assert vagus_core.approx_eq(s[s.len() - 1], 9.9, 1e-12)
 }
+
+test "verify.property: sharded MCPT matches single-thread bit-for-bit" {
+    let opts = verify.TrialOptions { seed: 202603, trials: 10, name: "mcpt_shard_parity" }
+    verify.property(opts, { mut tape =>
+        let sd = tape.uint_span(1, 50000)
+        let spec = mk_spec()
+        let root = vagus_engine.compile_strategy_spec(spec)
+        let list: Vec<vagus_core.BarSeries> = [
+            mk_series("BTC-PERP", "crypto_perp", 36, sd, 0.002, 0.025),
+            mk_series("ETH-PERP", "crypto_perp", 36, sd + 1, 0.001, 0.03),
+        ]
+        let m = vagus_engine.build_market_view(list.view_of())
+        let full = run_is_mcpt_shard_mv(spec, root, m, 0, 8, sd, 1, "sharpe")
+        let s0 = run_is_mcpt_shard_mv(spec, root, m, 0, 3, sd, 1, "sharpe")
+        let s1 = run_is_mcpt_shard_mv(spec, root, m, 3, 5, sd, 1, "sharpe")
+        if (full.len() != 8 || s0.len() != 3 || s1.len() != 5) { return false }
+        for i in 0u64..3 {
+            if (full[i] != s0[i]) { return false }
+        }
+        for i in 0u64..5 {
+            if (full[3 + i] != s1[i]) { return false }
+        }
+        true
+    })
+}
+
+test "param grid sweep and walk-forward optimization run cleanly" {
+    let spec = mk_spec()
+    let list: Vec<vagus_core.BarSeries> = [
+        mk_series("BTC-PERP", "crypto_perp", 80, 11, 0.003, 0.02),
+        mk_series("ETH-PERP", "crypto_perp", 80, 12, 0.001, 0.022),
+    ]
+    let m = vagus_engine.build_market_view(list.view_of())
+    let vals: Vec<f64> = [3.0, 5.0, 8.0]
+    let gr = run_param_grid(spec, m, "fast_len", vals.view_of(), "sharpe")
+    assert gr.rows.len() == 3
+    assert vagus_core.is_finite(gr.best_score)
+
+    let wfo = run_wfo(spec, m, "fast_len", vals.view_of(), 30, 20, 15, "sharpe")
+    assert wfo.fold_count >= 2
+    assert wfo.folds.len() == wfo.fold_count
+    assert !wfo.stitched_oos_equity.is_empty()
+    assert vagus_core.is_finite(wfo.stitched_oos_sharpe)
+}

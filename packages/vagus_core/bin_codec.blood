@@ -1,0 +1,264 @@
+namespace vagus_core
+
+// Stateless VGBN v1 binary columnar codec matching docs/binary_abi.md.
+// Zero-copy friendly little-endian, 8-byte-aligned numeric arrays.
+
+pub const VGBN_VERSION: u32 = 1
+pub const VGBN_HEADER_BYTES: u64 = 28
+
+pub struct VgbnMarket {
+    pub symbols: Vec<str>,
+    pub ext_names: Vec<str>,
+    pub timestamps: Vec<i64>,
+    // Row-major [sym_idx * n_bars + t]
+    pub opens: Vec<f64>,
+    pub highs: Vec<f64>,
+    pub lows: Vec<f64>,
+    pub closes: Vec<f64>,
+    pub volumes: Vec<f64>,
+    pub fundings: Vec<f64>,
+    // Row-major [ext_idx * n_bars + t] (NaN for missing/pre-start)
+    pub ext_values: Vec<f64>,
+    pub n_syms: u64,
+    pub n_bars: u64,
+    pub n_ext: u64,
+}
+
+@overflow(wrap)
+fn read_u16_le(bytes: [u8], off: u64) -> u16 {
+    let b0 = bytes[off].to_u16()
+    let b1 = bytes[off + 1].to_u16()
+    b0 | (b1 << 8)
+}
+
+@overflow(wrap)
+fn read_u32_le(bytes: [u8], off: u64) -> u32 {
+    let b0 = bytes[off].to_u32()
+    let b1 = bytes[off + 1].to_u32()
+    let b2 = bytes[off + 2].to_u32()
+    let b3 = bytes[off + 3].to_u32()
+    b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+@overflow(wrap)
+fn read_u64_le(bytes: [u8], off: u64) -> u64 {
+    let b0 = bytes[off].to_u64()
+    let b1 = bytes[off + 1].to_u64()
+    let b2 = bytes[off + 2].to_u64()
+    let b3 = bytes[off + 3].to_u64()
+    let b4 = bytes[off + 4].to_u64()
+    let b5 = bytes[off + 5].to_u64()
+    let b6 = bytes[off + 6].to_u64()
+    let b7 = bytes[off + 7].to_u64()
+    b0 | (b1 << 8) | (b2 << 16) | (b3 << 24) | (b4 << 32) | (b5 << 40) | (b6 << 48) | (b7 << 56)
+}
+
+fn read_i64_le(bytes: [u8], off: u64) -> i64 {
+    std.u64.cast_signed(read_u64_le(bytes, off))
+}
+
+fn read_f64_le(bytes: [u8], off: u64) -> f64 {
+    std.f64.from_bits(read_u64_le(bytes, off))
+}
+
+fn push_f64_le(mut out: std.bytes.Bytes, v: f64) {
+    out.push_u64_le(std.f64.to_bits(v))
+}
+
+fn push_i64_le(mut out: std.bytes.Bytes, v: i64) {
+    out.push_u64_le(std.i64.cast_unsigned(v))
+}
+
+fn checked_mul_u64(a: u64, b: u64) -> u64 fails { CoreError } {
+    std.u64.checked_mul(a, b) catch {
+        std.Overflow { .. } => fail .InvalidData { msg: "VGBN size overflow" }
+    }
+}
+
+fn checked_add_u64(a: u64, b: u64) -> u64 fails { CoreError } {
+    std.u64.checked_add(a, b) catch {
+        std.Overflow { .. } => fail .InvalidData { msg: "VGBN offset overflow" }
+    }
+}
+
+pub fn encode_vgbn(vb: VgbnMarket) -> Vec<u8> fails { CoreError } {
+    if (vb.n_syms == 0 || vb.n_bars == 0) {
+        fail .InvalidData { msg: "VGBN requires n_syms >= 1 and n_bars >= 1" }
+    }
+    if (vb.symbols.len() != vb.n_syms || vb.ext_names.len() != vb.n_ext || vb.timestamps.len() != vb.n_bars) {
+        fail .InvalidData { msg: "VGBN metadata length mismatch" }
+    }
+    let n_elem = checked_mul_u64(vb.n_syms, vb.n_bars)?
+    if (vb.opens.len() != n_elem || vb.highs.len() != n_elem || vb.lows.len() != n_elem ||
+        vb.closes.len() != n_elem || vb.volumes.len() != n_elem || vb.fundings.len() != n_elem) {
+        fail .InvalidData { msg: "VGBN OHLCV array length mismatch" }
+    }
+    let n_ext_elem = checked_mul_u64(vb.n_ext, vb.n_bars)?
+    if (vb.ext_values.len() != n_ext_elem) {
+        fail .InvalidData { msg: "VGBN ext_values length mismatch" }
+    }
+    for i in 1u64..vb.n_bars {
+        if (vb.timestamps[i] <= vb.timestamps[i - 1]) {
+            fail .InvalidData { msg: "VGBN timestamps must be strictly ascending" }
+        }
+    }
+
+    let meta_bytes: u64 = VGBN_HEADER_BYTES
+    for sym in vb.symbols {
+        let sl = sym.len()
+        if (sl > 65535) { fail .InvalidData { msg: "VGBN symbol name exceeds u16 length" } }
+        meta_bytes = checked_add_u64(meta_bytes, checked_add_u64(2, sl)?)?
+    }
+    for name in vb.ext_names {
+        let nl = name.len()
+        if (nl > 65535) { fail .InvalidData { msg: "VGBN ext name exceeds u16 length" } }
+        meta_bytes = checked_add_u64(meta_bytes, checked_add_u64(2, nl)?)?
+    }
+    let pad = (8 - (meta_bytes % 8)) % 8
+    let data_off = checked_add_u64(meta_bytes, pad)?
+    let num_words = checked_add_u64(vb.n_bars, checked_add_u64(checked_mul_u64(6, n_elem)?, n_ext_elem)?)?
+    let total_bytes = checked_add_u64(data_off, checked_mul_u64(8, num_words)?)?
+
+    let out = std.bytes.Bytes.with_capacity(total_bytes)
+    // Header (28 bytes)
+    out.push_byte(0x56) // 'V'
+    out.push_byte(0x47) // 'G'
+    out.push_byte(0x42) // 'B'
+    out.push_byte(0x4E) // 'N'
+    out.push_u32_le(VGBN_VERSION)
+    out.push_u32_le(0) // flags
+    out.push_u32_le(vb.n_syms.to_u32())
+    out.push_u32_le(vb.n_bars.to_u32())
+    out.push_u32_le(vb.n_ext.to_u32())
+    out.push_u32_le(0) // reserved
+
+    for sym in vb.symbols {
+        out.push_u16_le(sym.len().to_u16())
+        out.push_str(sym)
+    }
+    for name in vb.ext_names {
+        out.push_u16_le(name.len().to_u16())
+        out.push_str(name)
+    }
+    for _p in 0u64..pad {
+        out.push_byte(0)
+    }
+
+    for t in vb.timestamps { push_i64_le(mut out, t) }
+    for x in vb.opens { push_f64_le(mut out, x) }
+    for x in vb.highs { push_f64_le(mut out, x) }
+    for x in vb.lows { push_f64_le(mut out, x) }
+    for x in vb.closes { push_f64_le(mut out, x) }
+    for x in vb.volumes { push_f64_le(mut out, x) }
+    for x in vb.fundings { push_f64_le(mut out, x) }
+    for x in vb.ext_values { push_f64_le(mut out, x) }
+
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn decode_vgbn(bytes: [u8]) -> VgbnMarket fails { CoreError } {
+    let total_len = bytes.len()
+    if (total_len < VGBN_HEADER_BYTES) {
+        fail .InvalidData { msg: "VGBN buffer shorter than 28-byte header" }
+    }
+    if (bytes[0] != 0x56 || bytes[1] != 0x47 || bytes[2] != 0x42 || bytes[3] != 0x4E) {
+        fail .InvalidData { msg: "VGBN invalid magic bytes" }
+    }
+    let version = read_u32_le(bytes, 4)
+    if (version != VGBN_VERSION) {
+        fail .InvalidData { msg: "VGBN unsupported version" }
+    }
+    let flags = read_u32_le(bytes, 8)
+    if (flags != 0) {
+        fail .InvalidData { msg: "VGBN unsupported non-zero flags" }
+    }
+    let n_syms = read_u32_le(bytes, 12).to_u64()
+    let n_bars = read_u32_le(bytes, 16).to_u64()
+    let n_ext = read_u32_le(bytes, 20).to_u64()
+    if (n_syms == 0 || n_bars == 0) {
+        fail .InvalidData { msg: "VGBN requires n_syms >= 1 and n_bars >= 1" }
+    }
+
+    let off: u64 = VGBN_HEADER_BYTES
+    let symbols: Vec<str> = Vec.with_capacity(n_syms)
+    for _s in 0u64..n_syms {
+        let next2 = checked_add_u64(off, 2)?
+        if (next2 > total_len) { fail .InvalidData { msg: "VGBN truncated symbol length" } }
+        let slen = read_u16_le(bytes, off).to_u64()
+        off = next2
+        let end = checked_add_u64(off, slen)?
+        if (end > total_len) { fail .InvalidData { msg: "VGBN truncated symbol bytes" } }
+        let name = std.text.from_utf8_slice(bytes[off..end]) catch {
+            std.Malformed { .. } => fail .InvalidData { msg: "VGBN invalid UTF-8 symbol" }
+        }
+        symbols.push(name)
+        off = end
+    }
+
+    let ext_names: Vec<str> = Vec.with_capacity(n_ext)
+    for _e in 0u64..n_ext {
+        let next2 = checked_add_u64(off, 2)?
+        if (next2 > total_len) { fail .InvalidData { msg: "VGBN truncated ext name length" } }
+        let nlen = read_u16_le(bytes, off).to_u64()
+        off = next2
+        let end = checked_add_u64(off, nlen)?
+        if (end > total_len) { fail .InvalidData { msg: "VGBN truncated ext name bytes" } }
+        let name = std.text.from_utf8_slice(bytes[off..end]) catch {
+            std.Malformed { .. } => fail .InvalidData { msg: "VGBN invalid UTF-8 ext name" }
+        }
+        ext_names.push(name)
+        off = end
+    }
+
+    let pad = (8 - (off % 8)) % 8
+    let data_off = checked_add_u64(off, pad)?
+    let n_elem = checked_mul_u64(n_syms, n_bars)?
+    let n_ext_elem = checked_mul_u64(n_ext, n_bars)?
+    let num_words = checked_add_u64(n_bars, checked_add_u64(checked_mul_u64(6, n_elem)?, n_ext_elem)?)?
+    let expected = checked_add_u64(data_off, checked_mul_u64(8, num_words)?)?
+    if (expected != total_len) {
+        fail .InvalidData { msg: "VGBN buffer length does not match header" }
+    }
+
+    let cursor = data_off
+    let timestamps: Vec<i64> = Vec.with_capacity(n_bars)
+    for t in 0u64..n_bars {
+        let ts = read_i64_le(bytes, cursor)
+        cursor += 8
+        if (t > 0 && ts <= timestamps[t - 1]) {
+            fail .InvalidData { msg: "VGBN timestamps must be strictly ascending" }
+        }
+        timestamps.push(ts)
+    }
+
+    let opens: Vec<f64> = Vec.with_capacity(n_elem)
+    for _i in 0u64..n_elem { opens.push(read_f64_le(bytes, cursor)); cursor += 8 }
+    let highs: Vec<f64> = Vec.with_capacity(n_elem)
+    for _i in 0u64..n_elem { highs.push(read_f64_le(bytes, cursor)); cursor += 8 }
+    let lows: Vec<f64> = Vec.with_capacity(n_elem)
+    for _i in 0u64..n_elem { lows.push(read_f64_le(bytes, cursor)); cursor += 8 }
+    let closes: Vec<f64> = Vec.with_capacity(n_elem)
+    for _i in 0u64..n_elem { closes.push(read_f64_le(bytes, cursor)); cursor += 8 }
+    let volumes: Vec<f64> = Vec.with_capacity(n_elem)
+    for _i in 0u64..n_elem { volumes.push(read_f64_le(bytes, cursor)); cursor += 8 }
+    let fundings: Vec<f64> = Vec.with_capacity(n_elem)
+    for _i in 0u64..n_elem { fundings.push(read_f64_le(bytes, cursor)); cursor += 8 }
+    let ext_values: Vec<f64> = Vec.with_capacity(n_ext_elem)
+    for _i in 0u64..n_ext_elem { ext_values.push(read_f64_le(bytes, cursor)); cursor += 8 }
+
+    VgbnMarket {
+        symbols: symbols,
+        ext_names: ext_names,
+        timestamps: timestamps,
+        opens: opens,
+        highs: highs,
+        lows: lows,
+        closes: closes,
+        volumes: volumes,
+        fundings: fundings,
+        ext_values: ext_values,
+        n_syms: n_syms,
+        n_bars: n_bars,
+        n_ext: n_ext,
+    }
+}

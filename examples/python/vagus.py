@@ -1,17 +1,23 @@
-"""Zero-dependency Python ctypes bridge for Vagus (dist/libvagus.so).
+"""Zero-dependency Python ctypes bridge for Vagus v0.2.0 (dist/libvagus.so).
 
-Follows the generated C11 ABI in dist/vagus.h:
+Follows the generated C11 ABI in dist/vagus.h and docs/binary_abi.md (VGBN v1):
   - Registers foreign threads via blood_thread_enter() / blood_thread_leave().
   - Uses caller-owned byte buffers with the two-call sizing protocol.
-  - Checks blood_last_trap_code() after every call.
+  - Supports both canonical JSON (`vagus_run_json`) and zero-parse binary
+    columnar (`vagus_run_bin`) entry points plus native CSV parsing.
 """
 
 from __future__ import annotations
 
 import ctypes
 import json
+import math
+import struct
 from pathlib import Path
 from typing import Any
+
+VGBN_MAGIC = b"VGBN"
+VGBN_VERSION = 1
 
 _DEFAULT_LIB_CANDIDATES = (
     Path(__file__).resolve().parents[2] / "dist" / "libvagus.so",
@@ -22,6 +28,102 @@ _DEFAULT_LIB_CANDIDATES = (
 
 class VagusAbiError(RuntimeError):
     """Raised when a Vagus C-ABI call traps or returns invalid output."""
+
+
+def pack_vgbn(
+    series_list: list[dict[str, Any]],
+    ext_series: list[dict[str, Any]] | None = None,
+) -> bytes:
+    """Pack BarSeries[] (+ optional ExternalSeries[]) into exact VGBN v1 bytes.
+
+    Matches docs/binary_abi.md byte-for-byte with an 8-byte aligned numeric
+    data section so C/Wasm/NumPy can read arrays without reparsing JSON.
+    """
+    ext_list = ext_series or []
+    ts_set: set[int] = set()
+    for s in series_list:
+        for b in s.get("bars", []):
+            ts_set.add(int(b["close_ts_ns"]))
+    timestamps = sorted(ts_set)
+    ts_index = {ts: i for i, ts in enumerate(timestamps)}
+
+    n_syms = len(series_list)
+    n_bars = len(timestamps)
+    n_ext = len(ext_list)
+
+    meta = bytearray()
+    for s in series_list:
+        sb = s["symbol"].encode("utf-8")
+        meta += struct.pack("<H", len(sb)) + sb
+    for ex in ext_list:
+        eb = ex["name"].encode("utf-8")
+        meta += struct.pack("<H", len(eb)) + eb
+
+    header_len = 28
+    pad_len = (8 - ((header_len + len(meta)) % 8)) % 8
+    header = struct.pack("<4sIIIIII", VGBN_MAGIC, VGBN_VERSION, 0, n_syms, n_bars, n_ext, 0)
+
+    total_cells = n_syms * n_bars
+    opens = [0.0] * total_cells
+    highs = [0.0] * total_cells
+    lows = [0.0] * total_cells
+    closes = [0.0] * total_cells
+    volumes = [0.0] * total_cells
+    fundings = [0.0] * total_cells
+
+    for s_idx, s in enumerate(series_list):
+        base = s_idx * n_bars
+        bars = sorted(s.get("bars", []), key=lambda b: int(b["close_ts_ns"]))
+        first_active = -1
+        for b in bars:
+            t_idx = ts_index[int(b["close_ts_ns"])]
+            opens[base + t_idx] = float(b["open"])
+            highs[base + t_idx] = float(b["high"])
+            lows[base + t_idx] = float(b["low"])
+            closes[base + t_idx] = float(b["close"])
+            volumes[base + t_idx] = float(b.get("volume", 0.0))
+            fundings[base + t_idx] = float(b.get("funding_rate_bps", 0.0))
+            if first_active < 0:
+                first_active = t_idx
+        # Forward-fill interior gaps strictly after first listed bar (leading stays 0.0).
+        if first_active >= 0:
+            for t in range(first_active + 1, n_bars):
+                if closes[base + t] <= 0.0:
+                    prev_c = closes[base + t - 1]
+                    opens[base + t] = prev_c
+                    highs[base + t] = prev_c
+                    lows[base + t] = prev_c
+                    closes[base + t] = prev_c
+                    volumes[base + t] = 0.0
+                    fundings[base + t] = 0.0
+
+    ext_vals: list[float] = [math.nan] * (n_ext * n_bars)
+    for e_idx, ex in enumerate(ext_list):
+        ebase = e_idx * n_bars
+        ets = ex.get("timestamps", [])
+        evals = ex.get("values", [])
+        for k in range(min(len(ets), len(evals))):
+            idx = ts_index.get(int(ets[k]))
+            if idx is not None:
+                ext_vals[ebase + idx] = float(evals[k])
+
+    out = bytearray()
+    out += header
+    out += meta
+    out += b"\x00" * pad_len
+    if n_bars:
+        out += struct.pack(f"<{n_bars}q", *timestamps)
+    if total_cells:
+        fmt = f"<{total_cells}d"
+        out += struct.pack(fmt, *opens)
+        out += struct.pack(fmt, *highs)
+        out += struct.pack(fmt, *lows)
+        out += struct.pack(fmt, *closes)
+        out += struct.pack(fmt, *volumes)
+        out += struct.pack(fmt, *fundings)
+    if ext_vals:
+        out += struct.pack(f"<{len(ext_vals)}d", *ext_vals)
+    return bytes(out)
 
 
 class VagusClient:
@@ -58,10 +160,25 @@ class VagusClient:
             "vagus_plan_json",
             "vagus_dashboard_svg_json",
             "vagus_tearsheet_md_json",
+            "vagus_parse_csv_json",
+            "vagus_csv_to_bin",
+            "vagus_sweep_json",
         ):
-            fn = getattr(self._lib, fn_name)
-            fn.argtypes = [u8_p, ctypes.c_size_t, u8_p, ctypes.c_size_t]
-            fn.restype = ctypes.c_uint64
+            if hasattr(self._lib, fn_name):
+                fn = getattr(self._lib, fn_name)
+                fn.argtypes = [u8_p, ctypes.c_size_t, u8_p, ctypes.c_size_t]
+                fn.restype = ctypes.c_uint64
+
+        if hasattr(self._lib, "vagus_run_bin"):
+            self._lib.vagus_run_bin.argtypes = [
+                u8_p,
+                ctypes.c_size_t,
+                u8_p,
+                ctypes.c_size_t,
+                u8_p,
+                ctypes.c_size_t,
+            ]
+            self._lib.vagus_run_bin.restype = ctypes.c_uint64
 
         self._lib.blood_thread_enter.argtypes = []
         self._lib.blood_thread_enter.restype = ctypes.c_int32
@@ -105,6 +222,7 @@ class VagusClient:
         in_ptr = ctypes.cast(in_buf, ctypes.POINTER(ctypes.c_uint8))
 
         cap = max(1024, initial_cap)
+        needed = 0
         for _ in range(4):
             out_buf = (ctypes.c_uint8 * cap)()
             out_ptr = ctypes.cast(out_buf, ctypes.POINTER(ctypes.c_uint8))
@@ -114,6 +232,31 @@ class VagusClient:
                 return bytes(out_buf[:needed])
             cap = needed + 64
         raise VagusAbiError(f"{fn_name} output exceeded buffer growth retries (needed={needed})")
+
+    def _call_bin(self, req_payload: bytes, bin_payload: bytes, initial_cap: int = 1_048_576) -> bytes:
+        req_len = len(req_payload)
+        req_buf = (ctypes.c_uint8 * max(1, req_len))()
+        if req_len:
+            ctypes.memmove(req_buf, req_payload, req_len)
+        req_ptr = ctypes.cast(req_buf, ctypes.POINTER(ctypes.c_uint8))
+
+        bin_len = len(bin_payload)
+        bin_buf = (ctypes.c_uint8 * max(1, bin_len))()
+        if bin_len:
+            ctypes.memmove(bin_buf, bin_payload, bin_len)
+        bin_ptr = ctypes.cast(bin_buf, ctypes.POINTER(ctypes.c_uint8))
+
+        cap = max(1024, initial_cap)
+        needed = 0
+        for _ in range(4):
+            out_buf = (ctypes.c_uint8 * cap)()
+            out_ptr = ctypes.cast(out_buf, ctypes.POINTER(ctypes.c_uint8))
+            needed = int(self._lib.vagus_run_bin(req_ptr, req_len, bin_ptr, bin_len, out_ptr, cap))
+            self._check_trap()
+            if needed <= cap:
+                return bytes(out_buf[:needed])
+            cap = needed + 64
+        raise VagusAbiError(f"vagus_run_bin output exceeded buffer growth retries (needed={needed})")
 
     def abi_version(self) -> int:
         v = int(self._lib.vagus_abi_version())
@@ -130,6 +273,14 @@ class VagusClient:
         raw = json.dumps(spec).encode("utf-8")
         return json.loads(self._call_bytes("vagus_validate_json", raw, 4096).decode("utf-8"))
 
+    def parse_csv(self, csv_text: str) -> list[dict[str, Any]]:
+        raw = csv_text.encode("utf-8")
+        return json.loads(self._call_bytes("vagus_parse_csv_json", raw, 1_048_576).decode("utf-8"))
+
+    def csv_to_bin(self, csv_text: str) -> bytes:
+        raw = csv_text.encode("utf-8")
+        return self._call_bytes("vagus_csv_to_bin", raw, 1_048_576)
+
     def run_backtest(
         self,
         spec: dict[str, Any],
@@ -144,7 +295,42 @@ class VagusClient:
         if mcpt is not None:
             req["mcpt"] = mcpt
         raw = json.dumps(req).encode("utf-8")
-        return json.loads(self._call_bytes("vagus_run_json", raw, 1_048_576).decode("utf-8"))
+        return json.loads(self._call_bytes("vagus_run_json", raw, 2_097_152).decode("utf-8"))
+
+    def run_backtest_bin(
+        self,
+        spec: dict[str, Any],
+        vgbn_bytes: bytes,
+        account: dict[str, Any] | None = None,
+        mcpt: dict[str, Any] | None = None,
+        kill_switch: bool = False,
+    ) -> dict[str, Any]:
+        req: dict[str, Any] = {"strategy": spec, "kill_switch": kill_switch}
+        if account is not None:
+            req["account"] = account
+        if mcpt is not None:
+            req["mcpt"] = mcpt
+        raw = json.dumps(req).encode("utf-8")
+        return json.loads(self._call_bin(raw, vgbn_bytes, 2_097_152).decode("utf-8"))
+
+    def sweep(
+        self,
+        spec: dict[str, Any],
+        bars: list[dict[str, Any]],
+        param_key: str,
+        values: list[float],
+        metric: str = "sharpe",
+    ) -> dict[str, Any]:
+        raw = json.dumps(
+            {
+                "strategy": spec,
+                "dataset": bars,
+                "param_key": param_key,
+                "values": values,
+                "metric": metric,
+            }
+        ).encode("utf-8")
+        return json.loads(self._call_bytes("vagus_sweep_json", raw, 131_072).decode("utf-8"))
 
     def plan_rebalance(
         self,
@@ -202,7 +388,7 @@ class VagusClient:
         return self._call_bytes("vagus_tearsheet_md_json", raw, 65_536).decode("utf-8")
 
 
-# Module-level convenience functions matching docs/quickstarts.
+# Module-level convenience functions.
 def run_backtest(
     spec: dict[str, Any],
     bars: list[dict[str, Any]],
@@ -213,6 +399,23 @@ def run_backtest(
 ) -> dict[str, Any]:
     with VagusClient(lib_path) as client:
         return client.run_backtest(spec, bars, account=account, mcpt=mcpt, kill_switch=kill_switch)
+
+
+def run_backtest_bin(
+    spec: dict[str, Any],
+    vgbn_bytes: bytes,
+    account: dict[str, Any] | None = None,
+    mcpt: dict[str, Any] | None = None,
+    kill_switch: bool = False,
+    lib_path: str | Path | None = None,
+) -> dict[str, Any]:
+    with VagusClient(lib_path) as client:
+        return client.run_backtest_bin(spec, vgbn_bytes, account=account, mcpt=mcpt, kill_switch=kill_switch)
+
+
+def parse_csv(csv_text: str, lib_path: str | Path | None = None) -> list[dict[str, Any]]:
+    with VagusClient(lib_path) as client:
+        return client.parse_csv(csv_text)
 
 
 def plan_rebalance(

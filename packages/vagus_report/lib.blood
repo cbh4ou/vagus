@@ -183,7 +183,7 @@ pub fn render_dashboard_svg(
     // Header bar
     svg.push("<rect x=\"24\" y=\"18\" width=\"1152\" height=\"64\" rx=\"10\" fill=\"#111926\" stroke=\"#223044\"/>")
     svg.push("<text x=\"44\" y=\"46\" fill=\"#f1f5f9\" font-size=\"20\" font-weight=\"700\" font-family=\"ui-sans-serif, system-ui, sans-serif\">${xml_escape(spec.name)}</text>")
-    let sub = "Vagus v${xml_escape(vagus_core.SCHEMA_VERSION)}  |  ${xml_escape(spec.id)}  |  ${xml_escape(spec.timeframe)}  |  ${bt.bars_evaluated} bars  |  ${fmt_date_from_ns(bt.start_ts_ns)} to ${fmt_date_from_ns(bt.end_ts_ns)}"
+    let sub = "Vagus v0.2  |  ${xml_escape(spec.id)}  |  ${xml_escape(spec.timeframe)}  |  ${bt.bars_evaluated} bars  |  ${fmt_date_from_ns(bt.start_ts_ns)} to ${fmt_date_from_ns(bt.end_ts_ns)}  |  After-tax(30%): ${fmt_signed_pct(bt.after_tax_return_frac, 1)}"
     svg.push("<text x=\"44\" y=\"67\" fill=\"#8ea0b8\" font-size=\"12\" font-family=\"ui-monospace, monospace\">${sub}</text>")
 
     // Header KPIs + status pill
@@ -470,6 +470,9 @@ pub fn render_tearsheet_md(
     md.push("| Metric | Strategy | Benchmark | Delta |\n")
     md.push("| --- | ---: | ---: | ---: |\n")
     md.push("| Total Return | ${fmt_signed_pct(bt.metrics.total_return_frac, 2)} | ${fmt_signed_pct(bt.benchmark_return_frac, 2)} | ${fmt_signed_pct(bench_delta, 2)} |\n")
+    md.push("| Exposure-Matched Benchmark | ${fmt_signed_pct(bt.metrics.total_return_frac, 2)} | ${fmt_signed_pct(bt.benchmark_exp_matched_return_frac, 2)} | ${fmt_signed_pct(bt.metrics.total_return_frac - bt.benchmark_exp_matched_return_frac, 2)} |\n")
+    md.push("| Vol-Matched Benchmark | ${fmt_signed_pct(bt.metrics.total_return_frac, 2)} | ${fmt_signed_pct(bt.benchmark_vol_matched_return_frac, 2)} | ${fmt_signed_pct(bt.metrics.total_return_frac - bt.benchmark_vol_matched_return_frac, 2)} |\n")
+    md.push("| After-Tax Return (~30% ST) | ${fmt_signed_pct(bt.after_tax_return_frac, 2)} | — | est. tax ${fmt_usd(bt.est_short_term_tax_paid)} |\n")
     md.push("| Sharpe Ratio | ${fmt_fixed(bt.metrics.sharpe, 3)} | ${fmt_fixed(bt.benchmark_sharpe, 3)} | ${fmt_fixed(sharpe_delta, 3)} |\n")
     md.push("| CAGR | ${fmt_signed_pct(bt.metrics.cagr_frac, 2)} | — | — |\n")
     md.push("| Annual Volatility | ${fmt_pct(bt.metrics.annual_vol_frac, 2)} | — | — |\n")
@@ -482,6 +485,18 @@ pub fn render_tearsheet_md(
     md.push("| Avg Trade Return (bps) | ${fmt_fixed(bt.metrics.avg_trade_return_bps, 1)} | — | — |\n")
     md.push("| Trade Count | ${bt.metrics.trade_count} | — | — |\n")
     md.push("| Total Turnover | ${fmt_fixed(bt.metrics.total_turnover_frac, 2)}x | — | — |\n\n")
+
+    if (!bt.top_drawdowns.is_empty()) {
+        md.push("## Top-5 Drawdown Episodes\n\n")
+        md.push("| # | Peak | Trough | Recovery | Depth | Duration (bars) |\n")
+        md.push("| ---: | --- | --- | --- | ---: | ---: |\n")
+        for idx in 0u64..bt.top_drawdowns.len() {
+            let dd = bt.top_drawdowns[idx]
+            let rec = if (dd.recovery_ts_ns > 0) { fmt_date_from_ns(dd.recovery_ts_ns) } else { "open" }
+            md.push("| ${idx + 1} | ${fmt_date_from_ns(dd.peak_ts_ns)} | ${fmt_date_from_ns(dd.trough_ts_ns)} | ${rec} | -${fmt_pct(dd.depth_frac, 2)} | ${dd.duration_bars} |\n")
+        }
+        md.push("\n")
+    }
 
     md.push("## Safety & Vagal Brake Gauges\n\n")
     md.push("| Gauge | Current | Limit |\n")

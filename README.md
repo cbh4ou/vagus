@@ -47,20 +47,41 @@ Core invariants are verified with deterministic property tests and `pkg/verify`:
 - **Deterministic statistics:** Re-running MCPT with the same `seed: u64` reproduces identical p-values and null distributions.
 - **No unaudited crypto/TLS:** Vagus deliberately keeps exchange I/O and credentials outside the pure core; external routers exchange the documented JSON contracts in [docs/schemas.md](docs/schemas.md).
 
+## What's New in `v0.2.0`
+
+- **Binary Columnar ABI (`VGBN v1`, [docs/binary_abi.md](docs/binary_abi.md)):** Little-endian, 8-byte-aligned zero-copy container eliminating multi-MB JSON bar parsing across Wasm (`vagus_run_bin`), C11 (`libvagus.so`), Python (`pack_vgbn`), and JS (`encodeMarketVgbn`).
+- **Native `pkg/csv` Loader & In-Browser Drag-and-Drop:** `parse_ohlcv_csv` works identically in CLI (`--data file.csv`), Python (`parse_csv`), and client-side Wasm (`vagus_parse_csv_json`) with zero server upload.
+- **Multicore Deterministic Parallel MCPT (`std.tasks.PoolTasks`):** `--workers N` shards permutations across worker threads with bit-exact equality against `--workers 1`.
+- **Quant Research Suite:** `vagus sweep` (parameter-grid sweep), `vagus wfo` (rolling walk-forward optimization), `pkg/bsqlite` run history (`--save-db` / `vagus history`), `vagus tui --snapshot`, `ExternalSeries` (strictly 1-bar lagged macro features), exposure- & vol-matched benchmarks, 30% approx after-tax sensitivity, and Top-5 Drawdown Episodes.
+- **Vagus Studio v0.2 ([https://cbh4ou.github.io/vagus/](https://cbh4ou.github.io/vagus/)):** Visual Strategy Tree Builder synced two-way with JSON, Strategy A vs Strategy B overlay & delta strip, CSV/JSONL drag-and-drop upload, `VGBN` fast-path timing badge, and Institutional Benchmarks & Drawdown Anatomy panel.
+- **Zero-Dep Python Package (`examples/python/pyproject.toml`):** `pip install ./examples/python` with pure-stdlib `pack_vgbn` and optional `[numpy]`.
+
+### Ecosystem Positioning
+
+| Tool | Language / Runtime | Pure Sandbox / Wasm | Built-in MCPT / WFO | Risk Governor / Kill Switch | Visual Builder + Compare |
+| --- | --- | :---: | :---: | :---: | :---: |
+| **Vagus `v0.2.0`** | **Blood `v0.0.26`** (native + C11 + Wasm) | **Yes (`caps: []`, `<1 MB` Wasm)** | **Yes (parallel + Wasm)** | **Yes (Vagal Brake)** | **Yes (zero-server)** |
+| VectorBT | Python + Numba | No | Manual | No | No |
+| Numba `@njit` | Python + LLVM JIT | No | Manual | No | No |
+| NautilusTrader | Rust + Python | No | External | Execution engine | No |
+| Composer | Cloud SaaS | No (proprietary) | Limited | Basic | Yes (cloud) |
+| QuantStats | Python | No | No | No | Tearsheets only |
+
 ## Performance & Parity Benchmarks
 
 Measured on **real public multi-year daily OHLCV** (`crypto_spot_real.jsonl`: `2,182` bars × `10` Coinbase majors `2021–2026`; `tradfi_etfs_real.jsonl`: `2,009` bars × `6` US ETFs `2019–2026`) comparing **Blood `v0.0.26`** (pure `caps: []`, zero Numba, zero Python) against **Numba `@njit`** and **VectorBT `1.2.2`**.
 
 ### Speed & Memory (`crypto_binary_trend_rotation`, `2,182 × 10` real Coinbase bars)
 
-| Benchmark | Blood `v0.0.26` (Native) | Numba `@njit` | VectorBT `1.2.2` |
+| Benchmark | Blood `v0.2.0` (Pure, NO Numba) | Numba `@njit` | VectorBT `1.2.2` |
 | --- | ---: | ---: | ---: |
-| **Cold-start CLI** *(incl. 500-perm MCPT + SVG/MD/JSON writes)* | **`318.9 ms`** | `676.0 ms` (`2.1×`) | `4,081.7 ms` (`12.8×`) |
-| **Warm single backtest** (`score_only` / minimal kernel) | **`0.437 ms`** *(`full` `2.621 ms`)* | `0.338 ms` | `14.470 ms` (`33.1×`) |
-| **Warm 500-perm IS-MCPT** | **`293.8 ms`** *(`1,701 perms/s`; Wasm V8 `1,178.8 ms`)* | `208.3 ms` | `21,662.8 ms` est. (`73.7×`) |
-| **Peak RSS memory** *(fresh process)* | **`12.4 MB`** | `171.5 MB` (`13.8×`) | `425.3 MB` (`34.3×`) |
+| **Cold-start CLI** *(Blood 8w incl. 500-perm MCPT + SVG/MD/JSON)* | **`114.1 ms`** | `872.5 ms` (`7.6×`) | `3,247.8 ms` (`28.5×`) |
+| **Warm single backtest** (`score_only` / minimal loop) | **`0.447 ms`** *(`full` `2.054 ms`)* | `0.332 ms` | `16.396 ms` (`36.7×`) |
+| **Warm single backtest (`VGBN` vs JSON)** | **`20.42 ms`** *(Wasm V8 `VGBN`)* / **`23.97 ms`** *(`.so VGBN`)* / `80.54 ms` *(`.so JSON`)* | — | — |
+| **Warm 500-perm IS-MCPT** *(bit-identical `p = 0.0359`)* | **`61.0 ms`** *(8w; `vagus bench`: `54.7 ms`, `9,143 perms/s`)* / `109.6 ms` *(4w)* / `298.6 ms` *(1w)* / `1,250.1 ms` *(Wasm V8)* | `209.1 ms` *(1c, `3.4×`)* | `24,948.4 ms` est. *(`409×`)* |
+| **Peak RSS memory** *(fresh process)* | **`23.2 MB`** *(8w + `bsqlite`)* | `170.9 MB` (`7.4×`) | `394.0 MB` (`17.0×`) |
 
-*Blood's `score_only` kernel runs the full risk-aware causal engine (lot rounding, drift deadband, tiered slippage, Vagal Brake) while landing within `1.29×` of a stripped Numba loop, `73.7×` faster than VectorBT on 500-perm MCPT, and `34.3×` smaller in RAM.*
+*Blood's 8-worker `std.tasks.PoolTasks` IS-MCPT is **`3.4×` faster than single-core Numba `@njit`** and **`409×` faster than VectorBT** with bit-identical `p = 0.0359`. `VGBN v1` cuts ABI latency by **`3.36×–3.94×`** vs JSON.*
 
 ### Apples-to-Apples Parity vs VectorBT `1.2.2`
 
@@ -100,13 +121,17 @@ blood check && blood lint
 blood test
 ```
 
-### 1. CLI & Benchmark
+### 1. CLI, Research Suite & Benchmark
 
 ```sh
 blood build vagus_cli.main -o vagus
-./vagus run   examples/presets/crypto_binary_trend_rotation.json --data examples/data/crypto_spot_real.jsonl --permutations 500
-./vagus bench examples/presets/crypto_binary_trend_rotation.json --data examples/data/crypto_spot_real.jsonl --permutations 500 --runs 5
-./vagus plan  examples/presets/crypto_binary_trend_rotation.json --data examples/data/crypto_spot_real.jsonl --account examples/data/account_sample.json
+./vagus run     examples/presets/crypto_binary_trend_rotation.json --data examples/data/crypto_spot_real.jsonl --permutations 500 --workers 4 --save-db runs.db
+./vagus history runs.db
+./vagus bench   examples/presets/crypto_binary_trend_rotation.json --data examples/data/crypto_spot_real.jsonl --permutations 500 --runs 5 --workers 8
+./vagus sweep   examples/presets/crypto_binary_trend_rotation.json --data examples/data/crypto_spot_real.jsonl --param gate_sma_len=50,100,150,200
+./vagus wfo     examples/presets/crypto_binary_trend_rotation.json --data examples/data/crypto_spot_real.jsonl --param gate_sma_len=50,100,150 --train 500 --test 180 --step 180
+./vagus tui     examples/presets/crypto_binary_trend_rotation.json --data examples/data/crypto_spot_real.jsonl --snapshot
+./vagus plan    examples/presets/crypto_binary_trend_rotation.json --data examples/data/crypto_spot_real.jsonl --account examples/data/account_sample.json
 ```
 
 ### 2. Python C-ABI Bridge (`cdylib` + Header)

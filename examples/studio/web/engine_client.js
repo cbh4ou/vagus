@@ -109,7 +109,167 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 2500) {
   }
 }
 
-function parseJsonlLossless(text) {
+export const VGBN_VERSION = 1;
+export const VGBN_HEADER_BYTES = 28;
+
+function toBigIntTs(ts) {
+  if (typeof ts === "bigint") return ts;
+  return BigInt(String(ts));
+}
+
+/**
+ * Encode `BarSeries[]` (+ optional `ExternalSeries[]`) into an exact little-endian,
+ * 8-byte-aligned `VGBN v1` binary columnar container matching `docs/binary_abi.md`.
+ * Handles staggered listing starts cleanly (0.0 pre-listing, causal forward-fill
+ * on missing intermediate close bars, NaN on missing external feature values).
+ */
+export function encodeMarketVgbn(seriesList, extList = []) {
+  const validSeries = (seriesList || []).filter((s) => s && Array.isArray(s.bars) && s.bars.length > 0);
+  if (!validSeries.length) {
+    throw new Error("encodeMarketVgbn: need at least one non-empty BarSeries");
+  }
+  const encoder = new TextEncoder();
+
+  // Build strictly ascending unified close_ts_ns timeline (BigInt)
+  const tsSet = new Set();
+  for (const s of validSeries) {
+    for (const b of s.bars) {
+      tsSet.add(toBigIntTs(b.close_ts_ns).toString());
+    }
+  }
+  const tsList = Array.from(tsSet, (x) => BigInt(x)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const nSyms = validSeries.length;
+  const nBars = tsList.length;
+  const nExt = Array.isArray(extList) ? extList.length : 0;
+
+  const symBytes = validSeries.map((s) => encoder.encode(String(s.symbol)));
+  const extBytes = (extList || []).map((e) => encoder.encode(String(e.name)));
+
+  let metaLen = VGBN_HEADER_BYTES;
+  for (const b of symBytes) metaLen += 2 + b.length;
+  for (const b of extBytes) metaLen += 2 + b.length;
+  const pad = (8 - (metaLen % 8)) % 8;
+  const dataOffset = metaLen + pad;
+
+  const nCells = nSyms * nBars;
+  const totalBytes = dataOffset + 8 * nBars + 6 * 8 * nCells + 8 * nExt * nBars;
+  const buf = new ArrayBuffer(totalBytes);
+  const bytes = new Uint8Array(buf);
+  const dv = new DataView(buf);
+
+  // Header (28B LE)
+  bytes[0] = 0x56; // 'V'
+  bytes[1] = 0x47; // 'G'
+  bytes[2] = 0x42; // 'B'
+  bytes[3] = 0x4e; // 'N'
+  dv.setUint32(4, VGBN_VERSION, true);
+  dv.setUint32(8, 0, true); // flags
+  dv.setUint32(12, nSyms, true);
+  dv.setUint32(16, nBars, true);
+  dv.setUint32(20, nExt, true);
+  dv.setUint32(24, 0, true); // reserved
+
+  let off = VGBN_HEADER_BYTES;
+  for (const b of symBytes) {
+    dv.setUint16(off, b.length, true);
+    off += 2;
+    bytes.set(b, off);
+    off += b.length;
+  }
+  for (const b of extBytes) {
+    dv.setUint16(off, b.length, true);
+    off += 2;
+    bytes.set(b, off);
+    off += b.length;
+  }
+  // Explicit zero padding to 8-byte boundary (ArrayBuffer starts zeroed)
+  off = dataOffset;
+
+  // Aligned typed views
+  const tsArr = new BigInt64Array(buf, off, nBars);
+  for (let i = 0; i < nBars; i += 1) tsArr[i] = tsList[i];
+  off += 8 * nBars;
+
+  const opens = new Float64Array(buf, off, nCells);
+  off += 8 * nCells;
+  const highs = new Float64Array(buf, off, nCells);
+  off += 8 * nCells;
+  const lows = new Float64Array(buf, off, nCells);
+  off += 8 * nCells;
+  const closes = new Float64Array(buf, off, nCells);
+  off += 8 * nCells;
+  const volumes = new Float64Array(buf, off, nCells);
+  off += 8 * nCells;
+  const fundings = new Float64Array(buf, off, nCells);
+  off += 8 * nCells;
+
+  for (let sIdx = 0; sIdx < nSyms; sIdx += 1) {
+    const bars = validSeries[sIdx].bars;
+    const base = sIdx * nBars;
+    let bi = 0;
+    let lastClose = 0.0;
+    let listed = false;
+    for (let t = 0; t < nBars; t += 1) {
+      const targetTs = tsList[t];
+      while (bi < bars.length && toBigIntTs(bars[bi].close_ts_ns) < targetTs) {
+        lastClose = Number(bars[bi].close || lastClose);
+        listed = lastClose > 0;
+        bi += 1;
+      }
+      if (bi < bars.length && toBigIntTs(bars[bi].close_ts_ns) === targetTs) {
+        const b = bars[bi];
+        const o = Number(b.open);
+        const h = Number(b.high);
+        const l = Number(b.low);
+        const c = Number(b.close);
+        opens[base + t] = o;
+        highs[base + t] = h;
+        lows[base + t] = l;
+        closes[base + t] = c;
+        volumes[base + t] = Number(b.volume || 0);
+        fundings[base + t] = Number(b.funding_rate_bps || 0);
+        lastClose = c;
+        listed = c > 0;
+        bi += 1;
+      } else if (listed) {
+        // Causal forward-fill after listing
+        opens[base + t] = lastClose;
+        highs[base + t] = lastClose;
+        lows[base + t] = lastClose;
+        closes[base + t] = lastClose;
+        volumes[base + t] = 0.0;
+        fundings[base + t] = 0.0;
+      }
+      // Pre-listing stays 0.0
+    }
+  }
+
+  if (nExt > 0) {
+    const extArr = new Float64Array(buf, off, nExt * nBars);
+    extArr.fill(Number.NaN);
+    for (let k = 0; k < nExt; k += 1) {
+      const e = extList[k];
+      const eTs = e.timestamps || [];
+      const eVal = e.values || [];
+      const base = k * nBars;
+      let ei = 0;
+      let lastVal = Number.NaN;
+      for (let t = 0; t < nBars; t += 1) {
+        const targetTs = tsList[t];
+        while (ei < eTs.length && toBigIntTs(eTs[ei]) <= targetTs) {
+          const v = Number(eVal[ei]);
+          if (Number.isFinite(v)) lastVal = v;
+          ei += 1;
+        }
+        extArr[base + t] = lastVal;
+      }
+    }
+  }
+
+  return bytes;
+}
+
+export function parseJsonlLossless(text) {
   return text
     .split(/\r?\n/)
     .map((line) => line.trim())
@@ -159,6 +319,46 @@ export class VagusEngineClient {
     this.onEvent = typeof opts.onEvent === "function" ? opts.onEvent : () => {};
     this._decoder = new TextDecoder();
     this._encoder = new TextEncoder();
+    this._vgbnCache = new WeakMap();
+  }
+
+  getOrEncodeVgbn(seriesList) {
+    if (!seriesList || !Array.isArray(seriesList)) return null;
+    let cached = this._vgbnCache.get(seriesList);
+    if (!cached) {
+      cached = encodeMarketVgbn(seriesList);
+      this._vgbnCache.set(seriesList, cached);
+    }
+    return cached;
+  }
+
+  supportsBinaryRun() {
+    return this.mode === "wasm" && typeof this.wasmExports?.vagus_run_bin === "function";
+  }
+
+  /**
+   * Parse uploaded OHLCV CSV text directly inside pure-Blood `vagus.wasm` (`pkg/csv`).
+   */
+  parseCsvWasm(csvText) {
+    if (this.mode !== "wasm" || typeof this.wasmExports?.vagus_parse_csv_json !== "function") {
+      return {
+        source: this.mode,
+        series: null,
+        error: "CSV parsing requires vagus.wasm with `vagus_parse_csv_json` export.",
+      };
+    }
+    const out = this._invokeWasmJson("vagus_parse_csv_json", String(csvText));
+    if (out.error) {
+      return { source: "wasm", series: null, error: out.error };
+    }
+    if (out.result && out.result.ok === false) {
+      return { source: "wasm", series: null, error: out.result.error || "Invalid CSV" };
+    }
+    const arr = Array.isArray(out.result) ? out.result : out.result?.series || [];
+    if (!arr.length) {
+      return { source: "wasm", series: null, error: "CSV contained no valid OHLCV bars." };
+    }
+    return { source: "wasm", series: arr };
   }
 
   async connect() {
@@ -332,7 +532,7 @@ export class VagusEngineClient {
    * Call POST /api/run on `vagus serve` or invoke Wasm export if available.
    * Returns `{ source: "http_ws" | "wasm" | "unavailable", result, error? }`.
    */
-  async runStrategy({ strategy, dataset, account, mcpt, kill_switch }) {
+  async runStrategy({ strategy, dataset, vgbnBytes, account, mcpt, kill_switch }) {
     const bodyObj = { strategy, dataset, account, mcpt };
     if (typeof kill_switch === "boolean") bodyObj.kill_switch = kill_switch;
 
@@ -349,23 +549,45 @@ export class VagusEngineClient {
         );
         const text = await res.text();
         if (!res.ok) {
-          return { source: "http_ws", result: null, error: `HTTP ${res.status}: ${text}` };
+          return { source: "http_ws", fastPath: "http", result: null, error: `HTTP ${res.status}: ${text}` };
         }
-        return { source: "http_ws", result: parseJsonLossless(text) };
+        return { source: "http_ws", fastPath: "http", result: parseJsonLossless(text) };
       } catch (err) {
-        return { source: "http_ws", result: null, error: String(err) };
+        return { source: "http_ws", fastPath: "http", result: null, error: String(err) };
       }
     }
 
     if (this.mode === "wasm") {
-      return this._invokeWasmJson("vagus_run_json", bodyObj);
+      if (this.supportsBinaryRun() && (vgbnBytes || Array.isArray(dataset))) {
+        const binBuf = vgbnBytes || this.getOrEncodeVgbn(dataset);
+        const reqObj = { strategy };
+        if (account) reqObj.account = account;
+        if (mcpt) reqObj.mcpt = mcpt;
+        if (typeof kill_switch === "boolean") reqObj.kill_switch = kill_switch;
+        const out = this._invokeWasmBinJson("vagus_run_bin", reqObj, binBuf);
+        if (out.result && out.result.ok !== false && !out.result.error) {
+          return { source: "wasm", fastPath: "vgbn", result: out.result };
+        }
+        // If vagus_run_bin returned a structured error, surface it cleanly
+        if (out.result?.error) {
+          return { source: "wasm", fastPath: "vgbn", result: out.result, error: out.result.error };
+        }
+        return { source: "wasm", fastPath: "vgbn", result: null, error: out.error };
+      }
+      const out = this._invokeWasmJson("vagus_run_json", bodyObj);
+      return { ...out, fastPath: "json" };
     }
 
     return {
       source: "unavailable",
+      fastPath: "none",
       result: null,
       error: "No Blood engine connected. Start `vagus serve` or place `vagus.wasm` beside index.html.",
     };
+  }
+
+  supportsBinaryRun() {
+    return this.mode === "wasm" && typeof this.wasmExports?.vagus_run_bin === "function";
   }
 
   /**
@@ -510,6 +732,60 @@ export class VagusEngineClient {
         try {
           if (outPtr) free(outPtr, outCap);
           free(inPtr, inCap);
+        } catch {
+          // Ignore optional arity mismatch on free
+        }
+      }
+    }
+  }
+
+  _invokeWasmBinJson(fnName, reqObj, binBytes) {
+    const exp = this.wasmExports;
+    if (!exp || typeof exp[fnName] !== "function") {
+      return { source: "wasm", result: null, error: `Export \`${fnName}\` not present.` };
+    }
+    const alloc = exp.blood_alloc || exp.malloc;
+    const free = exp.blood_free || exp.free;
+    const mem = exp.memory;
+    if (typeof alloc !== "function" || !mem) {
+      return { source: "wasm", result: null, error: "vagus.wasm missing memory or blood_alloc export." };
+    }
+    const isBloodAlloc = typeof exp.blood_alloc === "function";
+    const allocBuf = (size) => (isBloodAlloc ? alloc(size, 16) >>> 0 : alloc(size) >>> 0);
+    const reqBytes = this._encoder.encode(stringifyBigIntFields(reqObj));
+    const binView = binBytes instanceof Uint8Array ? binBytes : new Uint8Array(binBytes);
+    const reqCap = Math.max(1, reqBytes.length);
+    const binCap = Math.max(1, binView.length);
+    const reqPtr = allocBuf(reqCap);
+    const binPtr = allocBuf(binCap);
+    let outCap = 1_048_576;
+    let outPtr = 0;
+    try {
+      new Uint8Array(mem.buffer, reqPtr, reqBytes.length).set(reqBytes);
+      new Uint8Array(mem.buffer, binPtr, binView.length).set(binView);
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        outPtr = allocBuf(outCap);
+        if (!outPtr) {
+          return { source: "wasm", result: null, error: "Wasm output allocation failed." };
+        }
+        const needed = Number(exp[fnName](reqPtr, reqBytes.length, binPtr, binView.length, outPtr, outCap));
+        if (needed <= outCap) {
+          const outText = this._decoder.decode(new Uint8Array(mem.buffer, outPtr, needed));
+          return { source: "wasm", result: parseJsonLossless(outText) };
+        }
+        if (typeof free === "function") free(outPtr, outCap);
+        outPtr = 0;
+        outCap = needed + 64;
+      }
+      return { source: "wasm", result: null, error: `${fnName} output exceeded buffer retries.` };
+    } catch (err) {
+      return { source: "wasm", result: null, error: `Wasm binary call failed: ${String(err)}` };
+    } finally {
+      if (typeof free === "function") {
+        try {
+          if (outPtr) free(outPtr, outCap);
+          free(binPtr, binCap);
+          free(reqPtr, reqCap);
         } catch {
           // Ignore optional arity mismatch on free
         }

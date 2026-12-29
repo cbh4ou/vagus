@@ -11,7 +11,27 @@ namespace vagus_abi
 // `blood_alloc(n, 16)` and release with `blood_free(ptr, n)`.
 
 pub fn abi_version() -> u32 {
-    1u32
+    2u32
+}
+
+fn core_err_msg(err: vagus_core.CoreError) -> str {
+    match err {
+        vagus_core.CoreError.BadJson { msg } => msg.clone(),
+        vagus_core.CoreError.InvalidSpec { msg } => msg.clone(),
+        vagus_core.CoreError.InvalidData { msg } => msg.clone(),
+        vagus_core.CoreError.InvalidRisk { msg } => msg.clone(),
+        vagus_core.CoreError.InvalidVenue { msg } => msg.clone(),
+    }
+}
+
+fn write_bytes_to_out(bytes: [u8], mut out: [u8]) -> u64 {
+    let total = bytes.len()
+    let cap = out.len()
+    let copy_n = if (total < cap) { total } else { cap }
+    for i in 0u64..copy_n {
+        out[i] = bytes[i]
+    }
+    total
 }
 
 fn write_str_to_out(s: str, mut out: [u8]) -> u64 {
@@ -364,6 +384,142 @@ pub fn handle_tearsheet_md_json(req_text: str) -> str {
     }
 }
 
+pub fn handle_run_bin(req_text: str, bin_data: [u8]) -> str {
+    let raw = std.bytes.of_str(req_text)
+    try {
+        let vb = vagus_core.decode_vgbn(bin_data)?
+        let market = vagus_engine.market_view_from_vgbn(vb)
+        let c = std.json.Cursor.new(raw.view_of())
+        let spec = match c.opt_field("strategy")? {
+            .Some(sc) => vagus_report.parse_strategy_cursor(sc)?,
+            .None => vagus_report.parse_strategy_cursor(c)?,
+        }
+        let kill_override = c.bool_or("kill_switch", false)?
+        if (kill_override) {
+            spec.risk.kill_switch = true
+        }
+        let (acct_opt, acct_ks): (Option<vagus_core.AccountState>, bool) = match c.opt_field("account")? {
+            .Some(ac) => {
+                let (a, ks) = vagus_report.parse_account_cursor(ac)?
+                (.Some(a), ks)
+            },
+            .None => (.None, false),
+        }
+        if (acct_ks) {
+            spec.risk.kill_switch = true
+        }
+        let root = vagus_engine.compile_strategy_spec(spec)
+        let bt = vagus_engine.run_backtest_ast_mv(spec, root, market)
+
+        let mcpt_json = "null"
+        match c.opt_field("mcpt")? {
+            .Some(mc) => {
+                let cfg = vagus_report.parse_mcpt_cursor(mc)
+                if (cfg.permutations > 0) {
+                    let mr = vagus_stats.run_is_mcpt_mv(
+                        spec,
+                        root,
+                        market,
+                        cfg.permutations,
+                        cfg.seed,
+                        cfg.block_size,
+                        cfg.metric,
+                        cfg.alpha,
+                    )
+                    mcpt_json = vagus_core.encode_mcpt_result(mr)
+                }
+            },
+            .None => {},
+        }
+
+        // Latest prices directly from flat MarketView (zero JSON bar decoding).
+        let (tgt_syms, tgt_weights) = vagus_report.compute_default_target_weights(spec)
+        let ref_prices: Vec<f64> = []
+        let latest_ts: i64 = if (market.n_bars > 0) { market.timestamps[market.n_bars - 1] } else { 0 }
+        for sym in tgt_syms {
+            let p = match vagus_engine.market_find_sym(market, sym) {
+                .Some(s_idx) => {
+                    if (market.n_bars > 0) {
+                        let px = vagus_engine.market_close(market, s_idx, market.n_bars - 1)
+                        if (px > 0.0) { px } else { 1.0 }
+                    } else {
+                        1.0
+                    }
+                },
+                .None => 1.0,
+            }
+            ref_prices.push(p)
+        }
+        let plan_acct = match acct_opt {
+            .Some(a) => a,
+            .None => bt.final_account.clone(),
+        }
+        let plan = vagus_risk.plan_rebalance(
+            spec.id,
+            if (plan_acct.as_of_ts_ns > 0) { plan_acct.as_of_ts_ns } else { latest_ts },
+            plan_acct,
+            tgt_syms.view_of(),
+            tgt_weights.view_of(),
+            ref_prices.view_of(),
+            spec.venues.view_of(),
+            spec.risk,
+        )
+
+        let bt_json = vagus_core.encode_backtest_result(bt)
+        let plan_json = vagus_core.encode_execution_plan(plan)
+        "{\"backtest\":${bt_json},\"mcpt\":${mcpt_json},\"plan\":${plan_json}}"
+    } catch {
+        std.json.Bad { .. } => json_err("malformed run_bin request JSON"),
+        e => json_err(core_err_msg(e)),
+    }
+}
+
+pub fn handle_parse_csv_json(csv_text: str) -> str {
+    let series = vagus_core.parse_ohlcv_csv(csv_text, "ASSET", "1d") catch {
+        e => return json_err(core_err_msg(e)),
+    }
+    vagus_core.encode_bar_series_list(series)
+}
+
+pub fn handle_sweep_json(req_text: str) -> str {
+    let raw = std.bytes.of_str(req_text)
+    try {
+        let c = std.json.Cursor.new(raw.view_of())
+        let spec = match c.opt_field("strategy")? {
+            .Some(sc) => vagus_report.parse_strategy_cursor(sc)?,
+            .None => fail vagus_core.CoreError.BadJson { msg: "missing strategy field" },
+        }
+        let ds = match c.opt_field("dataset")? {
+            .Some(dc) => {
+                let mdc = dc
+                vagus_report.parse_dataset_cursor(mut mdc)?
+            },
+            .None => fail vagus_core.CoreError.BadJson { msg: "missing dataset field" },
+        }
+        let param_key = c.str_or("param_key", "lookback")?
+        let metric = c.str_or("metric", "sharpe")?
+        let values: Vec<f64> = []
+        match c.opt_field("values")? {
+            .Some(vc) => {
+                let arr = vc
+                loop {
+                    match arr.next_elem()? {
+                        .Some(item) => values.push(item.as_f64()?),
+                        .None => break,
+                    }
+                }
+            },
+            .None => fail vagus_core.CoreError.BadJson { msg: "missing values array" },
+        }
+        let market = vagus_engine.build_market_view(ds.view_of())
+        let grid = vagus_stats.run_param_grid(spec, market, param_key, values.view_of(), metric)
+        std.json.encode(grid)
+    } catch {
+        std.json.Bad { .. } => json_err("malformed sweep request JSON"),
+        e => json_err(core_err_msg(e)),
+    }
+}
+
 // --- C11 / Wasm32 exported ABI symbols ---
 
 @export("vagus_abi_version")
@@ -373,7 +529,56 @@ pub fn vagus_abi_version() -> u32 {
 
 @export("vagus_version")
 pub fn vagus_version(mut out: [u8]) -> u64 {
-    write_str_to_out("0.1.0 (schema 1.0)", mut out)
+    write_str_to_out("0.2.0 (schema 1.0)", mut out)
+}
+
+@export("vagus_run_bin")
+pub fn vagus_run_bin(req: [u8], bin_data: [u8], mut out: [u8]) -> u64 {
+    let text = utf8_from_slice(req) catch {
+        e => return write_str_to_out(json_err(core_err_msg(e)), mut out),
+    }
+    write_str_to_out(handle_run_bin(text, bin_data), mut out)
+}
+
+@export("vagus_parse_csv_json")
+pub fn vagus_parse_csv_json(input: [u8], mut out: [u8]) -> u64 {
+    let text = utf8_from_slice(input) catch {
+        e => return write_str_to_out(json_err(core_err_msg(e)), mut out),
+    }
+    write_str_to_out(handle_parse_csv_json(text), mut out)
+}
+
+@export("vagus_csv_to_bin")
+pub fn vagus_csv_to_bin(input: [u8], mut out: [u8]) -> u64 {
+    let text = utf8_from_slice(input) catch {
+        e => {
+            let _ignore = core_err_msg(e)
+            return 0
+        },
+    }
+    let series = vagus_core.parse_ohlcv_csv(text, "ASSET", "1d") catch {
+        e => {
+            let _ignore = core_err_msg(e)
+            return 0
+        },
+    }
+    let m = vagus_engine.build_market_view(series.view_of())
+    let vb = vagus_engine.vgbn_from_market_view(m)
+    let encoded = vagus_core.encode_vgbn(vb) catch {
+        e => {
+            let _ignore = core_err_msg(e)
+            return 0
+        },
+    }
+    write_bytes_to_out(encoded.view_of(), mut out)
+}
+
+@export("vagus_sweep_json")
+pub fn vagus_sweep_json(input: [u8], mut out: [u8]) -> u64 {
+    let text = utf8_from_slice(input) catch {
+        e => return write_str_to_out(json_err(core_err_msg(e)), mut out),
+    }
+    write_str_to_out(handle_sweep_json(text), mut out)
 }
 
 @export("vagus_validate_json")
@@ -437,7 +642,7 @@ pub fn vagus_tearsheet_md_json(input: [u8], mut out: [u8]) -> u64 {
 }
 
 test "abi ready" {
-    assert abi_version() == 1u32 && vagus_engine.ready()
+    assert abi_version() == 2u32 && vagus_engine.ready()
 }
 
 test "handle_validate_json validates and rejects bad spec" {

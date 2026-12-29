@@ -15,6 +15,9 @@ pub struct MarketView {
     pub fundings: Vec<f64>,
     pub n_syms: u64,
     pub n_bars: u64,
+    pub ext_names: Vec<str> = [],
+    pub ext_values: Vec<f64> = [],
+    pub n_ext: u64 = 0,
 }
 
 pub struct CachedSeries {
@@ -28,6 +31,9 @@ pub struct IndicatorCache {
     pub ret_vols: Map<str, CachedSeries>,
     pub n_syms: u64,
     pub n_bars: u64,
+    pub ext_names: Vec<str> = [],
+    pub ext_values: Vec<f64> = [],
+    pub n_ext: u64 = 0,
 }
 
 pub fn build_market_view(series_list: [vagus_core.BarSeries]) -> MarketView {
@@ -91,7 +97,80 @@ pub fn build_market_view(series_list: [vagus_core.BarSeries]) -> MarketView {
         fundings: fundings,
         n_syms: n_syms,
         n_bars: n_bars,
+        ext_names: [],
+        ext_values: [],
+        n_ext: 0,
     }
+}
+
+// Align external macro series to MarketView.timestamps (NaN before first observation; causal carry-forward).
+pub fn attach_external_series(mut m: MarketView, ext_list: [vagus_core.ExternalSeries]) {
+    let n_bars = m.n_bars
+    for es in ext_list {
+        let vals: Vec<f64> = Vec.filled(n_bars, std.f64.NAN)
+        let e_idx: u64 = 0
+        let ne = if (es.timestamps.len() < es.values.len()) { es.timestamps.len() } else { es.values.len() }
+        let last_v = std.f64.NAN
+        for t in 0u64..n_bars {
+            let cur_ts = m.timestamps[t]
+            while (e_idx < ne && es.timestamps[e_idx] <= cur_ts) {
+                let candidate = es.values[e_idx]
+                if (vagus_core.is_finite(candidate)) {
+                    last_v = candidate
+                }
+                e_idx += 1
+            }
+            vals[t] = last_v
+        }
+        m.ext_names.push(es.name.clone())
+        for v in vals {
+            m.ext_values.push(v)
+        }
+        m.n_ext += 1
+    }
+}
+
+pub fn market_view_from_vgbn(vb: vagus_core.VgbnMarket) -> MarketView {
+    MarketView {
+        symbols: vb.symbols.clone(),
+        timestamps: vb.timestamps.clone(),
+        opens: vb.opens.clone(),
+        highs: vb.highs.clone(),
+        lows: vb.lows.clone(),
+        closes: vb.closes.clone(),
+        volumes: vb.volumes.clone(),
+        fundings: vb.fundings.clone(),
+        n_syms: vb.n_syms,
+        n_bars: vb.n_bars,
+        ext_names: vb.ext_names.clone(),
+        ext_values: vb.ext_values.clone(),
+        n_ext: vb.n_ext,
+    }
+}
+
+pub fn vgbn_from_market_view(m: MarketView) -> vagus_core.VgbnMarket {
+    vagus_core.VgbnMarket {
+        symbols: m.symbols.clone(),
+        ext_names: m.ext_names.clone(),
+        timestamps: m.timestamps.clone(),
+        opens: m.opens.clone(),
+        highs: m.highs.clone(),
+        lows: m.lows.clone(),
+        closes: m.closes.clone(),
+        volumes: m.volumes.clone(),
+        fundings: m.fundings.clone(),
+        ext_values: m.ext_values.clone(),
+        n_syms: m.n_syms,
+        n_bars: m.n_bars,
+        n_ext: m.n_ext,
+    }
+}
+
+pub fn market_find_ext(m: MarketView, name: str) -> Option<u64> {
+    for i in 0u64..m.n_ext {
+        if (m.ext_names[i] == name) { return .Some(i) }
+    }
+    .None
 }
 
 pub fn market_view_clone_shape(src: MarketView) -> MarketView {
@@ -100,6 +179,10 @@ pub fn market_view_clone_shape(src: MarketView) -> MarketView {
     for s in src.symbols { syms.push(s.clone()) }
     let ts: Vec<i64> = Vec.with_capacity(src.n_bars)
     for x in src.timestamps { ts.push(x) }
+    let enames: Vec<str> = Vec.with_capacity(src.n_ext)
+    for n in src.ext_names { enames.push(n.clone()) }
+    let evals: Vec<f64> = Vec.with_capacity(src.ext_values.len())
+    for v in src.ext_values { evals.push(v) }
     MarketView {
         symbols: syms,
         timestamps: ts,
@@ -111,6 +194,9 @@ pub fn market_view_clone_shape(src: MarketView) -> MarketView {
         fundings: Vec.filled(total, 0.0),
         n_syms: src.n_syms,
         n_bars: src.n_bars,
+        ext_names: enames,
+        ext_values: evals,
+        n_ext: src.n_ext,
     }
 }
 
@@ -211,6 +297,7 @@ pub fn indicator_key(ind: IndicatorSpec) -> str {
         .DonchianPos { symbol, period } => "dp:${symbol}:${period}",
         .RelStrength { symbol, benchmark, period } => "rs:${symbol}:${benchmark}:${period}",
         .Breadth { symbols, period, threshold } => "br:${symbols.len()}:${period}:${threshold}",
+        .External { series, period } => "ext:${series}:${period}",
     }
 }
 
@@ -454,6 +541,33 @@ pub fn precompute_indicator_series(m: MarketView, ind: IndicatorSpec) -> CachedS
                 if (valid_c > 0) {
                     cs.values[t] = hits.to_f64() / valid_c.to_f64()
                     cs.valid[t] = true
+                }
+            }
+            cs
+        },
+        .External { series, period } => {
+            // Strictly 1-bar lagged causal lookup: bar t reads ext_values[<= t - 1].
+            let .Some(ei) = market_find_ext(m, series) else { return cs }
+            let p = if (period < 1) { 1 } else { period }
+            let base = ei * n
+            if (p <= 1) {
+                for t in 1u64..n {
+                    let v = m.ext_values[base + t - 1]
+                    if (vagus_core.is_finite(v)) {
+                        cs.values[t] = v
+                        cs.valid[t] = true
+                    }
+                }
+            } else {
+                let sma = vagus_signals.sma_new(p)
+                for t in 1u64..n {
+                    let v = m.ext_values[base + t - 1]
+                    if (vagus_core.is_finite(v)) {
+                        if (sma.update(v) is .Some(sm)) {
+                            cs.values[t] = sm
+                            cs.valid[t] = true
+                        }
+                    }
                 }
             }
             cs
