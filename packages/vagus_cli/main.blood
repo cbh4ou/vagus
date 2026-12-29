@@ -47,7 +47,7 @@ fn print_usage() needs { std.sys.Stdio } {
     outln("  vagus run <strategy.json> --data <file.jsonl> [--out <dir>] [--permutations <N>] [--seed <S>] [--account <file.json>]")
     outln("  vagus plan <strategy.json> --data <file.jsonl> --account <account.json> [--venue <venue.json>] [--kill-switch]")
     outln("  vagus verify <strategy.json> --data <file.jsonl> [--permutations <N>] [--seed <S>]")
-    outln("  vagus serve [--port 8787] [--studio examples/studio/web] [--presets examples/presets] [--data examples/data]")
+    outln("  vagus serve [--host 127.0.0.1] [--port 8787] [--studio examples/studio/web] [--presets examples/presets] [--data examples/data]")
     outln("  vagus mcp")
 }
 
@@ -325,22 +325,22 @@ fn cmd_verify(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     }
 }
 
-fn cmd_serve(args: [str]) -> u8 needs { std.sys.Net, std.sys.Fs, std.sys.Stdio } {
-    let port: u16 = 8787u16
-    let studio = "examples/studio/web"
+fn cmd_serve(args: [str]) -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Stdio } {
+    let (host, port, studio, _has_port) = vagus_server.resolve_server_defaults("examples/studio/web")
     let presets = "examples/presets"
     let data = "examples/data"
     let i: u64 = 1
     loop {
         if (i >= args.len()) { break }
         let a = args[i]
-        if (a == "--port" && i + 1 < args.len()) { port = std.num.parse_u16(args[i + 1]) catch { _ => 8787u16 }; i += 2; continue }
-        if (a == "--studio" && i + 1 < args.len()) { studio = args[i + 1]; i += 2; continue }
+        if (a == "--host" && i + 1 < args.len()) { host = args[i + 1].clone(); i += 2; continue }
+        if (a == "--port" && i + 1 < args.len()) { port = std.num.parse_u16(args[i + 1]) catch { _ => port }; i += 2; continue }
+        if (a == "--studio" && i + 1 < args.len()) { studio = args[i + 1].clone(); i += 2; continue }
         if (a == "--presets" && i + 1 < args.len()) { presets = args[i + 1]; i += 2; continue }
         if (a == "--data" && i + 1 < args.len()) { data = args[i + 1]; i += 2; continue }
         i += 1
     }
-    vagus_server.run_server(port, studio, presets, data)
+    vagus_server.run_server_on(host, port, studio, presets, data)
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Stdio } {

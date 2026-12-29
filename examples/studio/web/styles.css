@@ -984,3 +984,39 @@ input[type="range"].slider {
     transition: none !important;
   }
 }
+
+/* ── Dashboard SVG preview modal ── */
+.svg-modal {
+  width: min(1160px, 94vw);
+  max-height: 92vh;
+  padding: 0;
+  background: var(--bg-panel);
+  color: var(--ink-primary);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+}
+
+.svg-modal::backdrop {
+  background: rgba(4, 8, 11, 0.78);
+}
+
+.svg-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.svg-modal-body {
+  padding: 12px;
+  overflow: auto;
+  background: var(--bg-sunken);
+}
+
+.svg-modal-body svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}

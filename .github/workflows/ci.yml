@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_VERSION: "0.0.26"
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Clang and lld (wasm-ld)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld
+
+      - name: Install Blood v${{ env.BLOOD_VERSION }}
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Show toolchain versions
+        run: |
+          clang --version | head -n 2
+          wasm-ld --version | head -n 2
+          blood --version
+
+      - name: Blood check and test
+        run: |
+          blood check
+          blood test
+
+      - name: Build native CLI, C ABI library, and Wasm32 module
+        run: |
+          mkdir -p dist
+          blood build vagus_cli.main -o dist/vagus
+          blood build vagus_abi --emit cdylib --emit-header dist/vagus.h -o dist/libvagus.so
+          blood build vagus_abi --emit cdylib --target wasm32-unknown -o dist/vagus.wasm
+          ls -lh dist/
+
+      - name: Python C-ABI smoke test
+        run: python3 examples/python/demo_executor.py --permutations 10
+
+      - name: Node.js Wasm smoke check
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Verify Wasm exports and execution
+        run: |
+          node --input-type=module -e '
+            import fs from "node:fs";
+            const bytes = fs.readFileSync("dist/vagus.wasm");
+            const { instance } = await WebAssembly.instantiate(bytes, { env: {} });
+            const e = instance.exports;
+            const abi = e.vagus_abi_version();
+            if (abi !== 1) throw new Error(`unexpected ABI version: ${abi}`);
+            const cap = 64;
+            const ptr = e.blood_alloc(cap, 16) >>> 0;
+            try {
+              const n = Number(e.vagus_version(ptr, cap));
+              const ver = new TextDecoder().decode(new Uint8Array(e.memory.buffer, ptr, n));
+              console.log(`vagus.wasm OK: abi=${abi}, version="${ver}", size=${bytes.byteLength}B`);
+              if (!ver.includes("schema 1.0")) throw new Error(`unexpected version string: ${ver}`);
+            } finally {
+              e.blood_free(ptr, cap);
+            }
+          '

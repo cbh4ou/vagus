@@ -1,5 +1,7 @@
 # Vagus
 
+**Live Web App:** [https://cbh4ou.github.io/vagus/](https://cbh4ou.github.io/vagus/) *(100% client-side in-browser Blood WebAssembly — zero server required)*
+
 **Brain → Vagal Brake → Blood.**
 
 Vagus is a zero-lookahead multi-sleeve TradFi & Crypto quantitative strategy engine, safety governor, statistical verifier (MCPT / Deflated Sharpe / walk-forward), and dark-mode live web studio built in [Blood](https://github.com/anomalyco/blood) (`v0.0.26`).
@@ -96,7 +98,9 @@ lib = ctypes.CDLL("./libvagus.so")
 # (pure caps: [], zero ambient I/O; pass JSON bytes matching docs/schemas.md v1.0).
 ```
 
-### 3. Live Web Strategy Studio (HTTP/WS or Wasm)
+### 3. Live Web Strategy Studio (GitHub Pages Wasm or Cloud Run / Antigravity Apps)
+
+- **Try it immediately in the browser:** [https://cbh4ou.github.io/vagus/](https://cbh4ou.github.io/vagus/) — runs the compiled freestanding `vagus.wasm` engine directly client-side (preset switching, JSON validation, Vagal Brake sliders, Kill Switch, MCPT histogram, and 4-panel Dashboard SVG export).
 
 ```sh
 # Option A: serve live engine + studio via `vagus serve`
@@ -104,7 +108,10 @@ blood build vagus_server.main -o vagus-server
 ./vagus-server --port 8787
 # Open http://127.0.0.1:8787
 
-# Option B: compile freestanding Wasm32 core and place beside index.html
+# Option B: Cloud Run / Antigravity Apps (binds 0.0.0.0:$PORT automatically)
+PORT=8080 ./dist/vagus serve --studio examples/studio/web
+
+# Option C: compile freestanding Wasm32 core and serve statically
 blood build --emit cdylib --target wasm32-unknown -o examples/studio/web/vagus.wasm
 python3 -m http.server 8080 -d examples
 # Open http://127.0.0.1:8080/studio/web/

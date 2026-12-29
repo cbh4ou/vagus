@@ -35,6 +35,14 @@
           <div id="health-badge" class="health-badge mono" data-status="HEALTHY" aria-live="polite">
             <span id="health-text">HEALTHY</span>
           </div>
+
+          <button id="btn-export-svg" class="btn btn-sm" type="button" title="Render &amp; download 4-panel Dashboard SVG">
+            Dashboard SVG
+          </button>
+
+          <a class="btn btn-sm" href="https://github.com/cbh4ou/vagus" target="_blank" rel="noopener noreferrer" style="text-decoration: none">
+            GitHub
+          </a>
         </div>
       </header>
 
@@ -338,6 +346,17 @@
         <span id="footer-source" class="mono">Source: loading…</span>
       </footer>
     </div>
+
+    <dialog id="svg-modal" class="svg-modal" aria-labelledby="svg-modal-title">
+      <div class="svg-modal-head">
+        <strong id="svg-modal-title">Blood Dashboard SVG (1200×720)</strong>
+        <div style="display: flex; gap: 6px">
+          <button id="btn-download-svg" class="btn btn-primary btn-sm" type="button">Download .svg</button>
+          <button id="btn-close-svg" class="btn btn-sm" type="button">Close</button>
+        </div>
+      </div>
+      <div id="svg-modal-body" class="svg-modal-body"></div>
+    </dialog>
 
     <script type="module" src="./app.js"></script>
   </body>

@@ -719,16 +719,22 @@ fn handle_connection(fd: std.os.Fd, studio_dir: str, presets_dir: str, data_dir:
     send_json(fd, 405u16, "Method Not Allowed", "{\"error\":\"method not allowed\"}")
 }
 
-pub fn run_server(port: u16, studio_dir: str, presets_dir: str, data_dir: str) -> u8 needs { std.sys.Net, std.sys.Fs, std.sys.Stdio } {
-    let addr = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([127u8, 0u8, 0u8, 1u8]), port)
+pub fn run_server_on(host: str, port: u16, studio_dir: str, presets_dir: str, data_dir: str) -> u8 needs { std.sys.Net, std.sys.Fs, std.sys.Stdio } {
+    let ip = std.sys.Ipv4Addr.parse(host) catch {
+        std.Malformed { .. } => {
+            log_err("invalid --host IPv4 address: ${host}")
+            return 2u8
+        },
+    }
+    let addr = std.sys.SocketAddr.v4(ip, port)
     let opts = std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 64, v6_only: .None }
     let listener = std.sys.Net.listen(addr, opts) catch {
         std.sys.IoError { .. } => {
-            log_err("failed to bind 127.0.0.1:${port}")
+            log_err("failed to bind ${host}:${port}")
             return 1u8
         },
     }
-    log_err("listening on http://127.0.0.1:${port} (loopback only, studio=${studio_dir})")
+    log_err("listening on http://${host}:${port} (studio=${studio_dir})")
     let running = true
     loop {
         if (!running) { break }
@@ -742,23 +748,58 @@ pub fn run_server(port: u16, studio_dir: str, presets_dir: str, data_dir: str) -
     0u8
 }
 
+pub fn run_server(port: u16, studio_dir: str, presets_dir: str, data_dir: str) -> u8 needs { std.sys.Net, std.sys.Fs, std.sys.Stdio } {
+    run_server_on("127.0.0.1", port, studio_dir, presets_dir, data_dir)
+}
+
+pub fn resolve_server_defaults(studio_fallback: str) -> (str, u16, str, bool) needs { std.sys.Env, std.sys.Fs } {
+    let port_env = std.sys.Env.var("PORT")
+    let has_port_env = match port_env {
+        .Some(p) => !p.trim().is_empty(),
+        .None => false,
+    }
+    let host = if (has_port_env) { "0.0.0.0" } else { "127.0.0.1" }
+    let port: u16 = match port_env {
+        .Some(p) => {
+            let trimmed = p.trim()
+            if (trimmed.is_empty()) { 8787u16 } else { std.num.parse_u16(trimmed) catch { _ => 8080u16 } }
+        },
+        .None => 8787u16,
+    }
+    let studio = match std.sys.Env.var("VAGUS_STUDIO_DIR") {
+        .Some(s) => {
+            if (!s.trim().is_empty()) { s.trim().clone() } else { studio_fallback.clone() }
+        },
+        .None => {
+            let has_default = std.sys.Fs.exists(studio_fallback) catch { _ => false }
+            let has_site = std.sys.Fs.exists("./_site") catch { _ => false }
+            if (has_default) { studio_fallback.clone() } else if (has_site) { "./_site" } else { studio_fallback.clone() }
+        },
+    }
+    (host, port, studio, has_port_env)
+}
+
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
-    let port: u16 = 8787u16
-    let studio = "examples/studio/web"
+    let (host, port, studio, _has_port) = resolve_server_defaults("examples/studio/web")
     let presets = "examples/presets"
     let data = "examples/data"
     let i: u64 = 0
     loop {
         if (i >= args.len()) { break }
         let a = args[i]
+        if (a == "--host" && i + 1 < args.len()) {
+            host = args[i + 1].clone()
+            i += 2
+            continue
+        }
         if (a == "--port" && i + 1 < args.len()) {
-            port = std.num.parse_u16(args[i + 1]) catch { _ => 8787u16 }
+            port = std.num.parse_u16(args[i + 1]) catch { _ => port }
             i += 2
             continue
         }
         if (a == "--studio" && i + 1 < args.len()) {
-            studio = args[i + 1]
+            studio = args[i + 1].clone()
             i += 2
             continue
         }
@@ -774,5 +815,5 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Stdio 
         }
         i += 1
     }
-    run_server(port, studio, presets, data)
+    run_server_on(host, port, studio, presets, data)
 }

@@ -148,6 +148,11 @@ function bindElements() {
     "tape-tbody",
     "tape-empty",
     "footer-source",
+    "btn-export-svg",
+    "svg-modal",
+    "svg-modal-body",
+    "btn-download-svg",
+    "btn-close-svg",
   ];
   for (const id of ids) {
     el[id] = document.getElementById(id);
@@ -234,7 +239,7 @@ function updateModeUI(mode, detail) {
     el["hero-tag"].textContent = "Blood BacktestResult";
     el["hero-tag"].className = "panel-tag live";
   } else if (mode === "wasm") {
-    el["mode-text"].textContent = "Blood Wasm";
+    el["mode-text"].textContent = "Blood Wasm · client-side";
     el["disconnect-banner"].hidden = true;
     el["gauges-tag"].textContent = "Live Wasm";
     el["gauges-tag"].className = "panel-tag live";
@@ -305,6 +310,35 @@ function computeBarSeriesIndex() {
  * - Otherwise, compute transparent read-only inspection metrics directly from
  *   the real `examples/data/` bar closes and `account_h5.json` positions.
  */
+const CHART_PAD = { l: 74, r: 38, t: 16, b: 28 };
+
+function isH5Preset(strategy = state.strategy) {
+  return strategy?.id === "h5_spot_perp_ls";
+}
+
+function activeAccountForPreset() {
+  return isH5Preset() ? state.account : null;
+}
+
+function isSpotOrEtfSymbol(symbol) {
+  if (
+    symbol === "BTC-SPOT" ||
+    symbol === "USDC" ||
+    symbol === "SHY" ||
+    symbol === "SPY" ||
+    symbol === "QQQ" ||
+    symbol === "EFA" ||
+    symbol === "TLT" ||
+    symbol === "GLD"
+  ) {
+    return true;
+  }
+  const venue =
+    (state.strategy?.venues || []).find((v) => v.symbol === symbol) ||
+    (state.venues || []).find((v) => v.symbol === symbol);
+  return venue?.asset_class === "crypto_spot" || venue?.asset_class === "etf" || venue?.asset_class === "equity";
+}
+
 function buildFrameMetrics(idx) {
   const risk = state.strategy?.risk || {};
   const mrFloor = Number.isFinite(risk.margin_ratio_floor) ? risk.margin_ratio_floor : 0.5;
@@ -321,18 +355,28 @@ function buildFrameMetrics(idx) {
       .reduce((acc, p) => Math.max(acc, p.equity), bt.initial_equity || pt.equity);
     const dd = Number.isFinite(pt.drawdown_frac) ? pt.drawdown_frac : 0;
     const planAtBar = state.engineRun?.plans_by_bar?.[i] || state.engineRun?.plan || null;
-    const g = planAtBar?.gauges || pt.gauges || {};
-    const mr = Number.isFinite(g.margin_ratio) ? g.margin_ratio : Math.max(0.15, 0.9 - pt.gross_leverage * 0.22);
-    const liq = Number.isFinite(g.liq_buffer_pct)
-      ? g.liq_buffer_pct / 100
-      : Math.max(0, Math.min(1, mr - 0.12));
+    const g = planAtBar?.risk_gauges || bt.risk_gauges || planAtBar?.gauges || pt.risk_gauges || pt.gauges || {};
+    const hasPerps = (bt.final_account?.positions || []).some((p) => !isSpotOrEtfSymbol(p.symbol));
+    const rawMr = Number.isFinite(g.margin_ratio) ? g.margin_ratio : hasPerps ? Math.max(0.15, 0.9 - pt.gross_leverage * 0.22) : 1.0;
+    const mr = Math.max(0, Math.min(1, rawMr));
+    const rawLiq = Number.isFinite(g.liq_buffer_pct)
+      ? g.liq_buffer_pct > 1.5
+        ? g.liq_buffer_pct / 100
+        : g.liq_buffer_pct
+      : hasPerps
+        ? Math.max(0, Math.min(1, mr - 0.12))
+        : 1.0;
+    const liq = Math.max(0, Math.min(1, rawLiq));
+    const engineHealth = planAtBar?.health_status || planAtBar?.risk_gauges?.health_status || bt.risk_gauges?.health_status;
     const status = kill
       ? "KILL_SWITCH"
-      : planAtBar?.halted || dd >= hwmHalt
-        ? "HALTED"
-        : mr < mrFloor || liq < minLiqBuf || dd >= (risk.drawdown_throttle_start_frac ?? hwmHalt * 0.5)
-          ? "THROTTLED"
-          : "HEALTHY";
+      : engineHealth
+        ? String(engineHealth)
+        : planAtBar?.halted || dd >= hwmHalt
+          ? "HALTED"
+          : (hasPerps && (mr < mrFloor || liq < minLiqBuf)) || dd >= (risk.drawdown_throttle_start_frac ?? hwmHalt * 0.5)
+            ? "THROTTLED"
+            : "HEALTHY";
     return {
       source: "engine",
       date: nsToIsoDate(pt.ts_ns),
@@ -495,7 +539,7 @@ function renderEquityChart() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, width, height);
 
-  const pad = { l: 56, r: 16, t: 16, b: 28 };
+  const pad = CHART_PAD;
   const plotW = width - pad.l - pad.r;
   const plotH = height - pad.t - pad.b;
 
@@ -711,8 +755,15 @@ function renderEquityChart() {
 }
 
 function renderAllocationAndPerps() {
-  const acct = state.engineRun?.backtest?.final_account || state.account;
-  if (!acct) return;
+  const acct = state.engineRun?.backtest?.final_account || activeAccountForPreset();
+  if (!acct) {
+    el["alloc-tag"].textContent = "—";
+    el["perp-tag"].textContent = "—";
+    el["alloc-bar"].innerHTML = "";
+    el["alloc-tbody"].innerHTML = "";
+    el["perp-svg"].innerHTML = `<text x="210" y="98" fill="#6f8794" font-size="12" text-anchor="middle">No open perp positions</text>`;
+    return;
+  }
   el["alloc-tag"].textContent = state.engineRun ? "Engine account" : "account_h5.json";
   el["perp-tag"].textContent = state.engineRun ? "Live positions" : "account_h5.json";
 
@@ -724,7 +775,7 @@ function renderAllocationAndPerps() {
 
   for (const p of positions) {
     const n = Number(p.notional || 0);
-    if (p.symbol === "BTC-SPOT" || p.symbol === "USDC" || p.symbol === "SHY") {
+    if (isSpotOrEtfSymbol(p.symbol)) {
       spotVal += Math.abs(n);
     } else {
       if (n >= 0) longPerpVal += n;
@@ -733,17 +784,23 @@ function renderAllocationAndPerps() {
     }
   }
 
+  const eq = Math.max(1, acct.equity || 100000);
   const freeCollateral = Number.isFinite(acct.free_collateral)
-    ? acct.free_collateral
-    : Math.max(0, (acct.equity || 100000) - spotVal - (longPerpVal + shortPerpVal) * 0.25);
+    ? Math.max(0, acct.free_collateral)
+    : perps.length > 0
+      ? Math.max(0, eq - spotVal - (longPerpVal + shortPerpVal) * 0.25)
+      : Math.max(0, eq - spotVal);
 
-  const denom = Math.max(1, spotVal + freeCollateral + longPerpVal + shortPerpVal);
-  const buckets = [
-    { key: "spot", label: "Spot", val: spotVal, cls: "spot", color: "var(--spot)" },
-    { key: "collateral", label: "Free USDC", val: freeCollateral, cls: "collateral", color: "var(--collateral)" },
+  const cashLabel = perps.length > 0 ? "Free USDC" : "Cash";
+  const spotLabel = perps.length > 0 ? "Spot" : "Spot / ETF";
+  const allBuckets = [
+    { key: "spot", label: spotLabel, val: spotVal, cls: "spot", color: "var(--spot)" },
+    { key: "collateral", label: cashLabel, val: freeCollateral, cls: "collateral", color: "var(--collateral)" },
     { key: "long", label: "Long Perps", val: longPerpVal, cls: "long-perp", color: "var(--vagal)" },
     { key: "short", label: "Short Perps", val: shortPerpVal, cls: "short-perp", color: "var(--coral)" },
   ];
+  const buckets = perps.length > 0 ? allBuckets : allBuckets.slice(0, 2);
+  const denom = Math.max(1, buckets.reduce((a, b) => a + b.val, 0));
 
   el["alloc-bar"].innerHTML = buckets
     .map((b) => {
@@ -753,7 +810,6 @@ function renderAllocationAndPerps() {
     })
     .join("");
 
-  const eq = Math.max(1, acct.equity || 100000);
   el["alloc-tbody"].innerHTML = buckets
     .map(
       (b) => `<tr>
@@ -800,7 +856,9 @@ function renderAllocationAndPerps() {
 
 function renderMcpt() {
   const mcpt = state.engineRun?.mcpt || null;
-  if (!mcpt || !Array.isArray(mcpt.null_scores_sample) || mcpt.null_scores_sample.length === 0) {
+  const hasBins = Array.isArray(mcpt?.histogram) && mcpt.histogram.length > 0;
+  const hasSamples = Array.isArray(mcpt?.null_scores_sample) && mcpt.null_scores_sample.length > 0;
+  if (!mcpt || (!hasSamples && !hasBins)) {
     el["mcpt-empty"].hidden = false;
     el["mcpt-svg"].innerHTML = "";
     el["mcpt-pval"].textContent = "—";
@@ -818,38 +876,52 @@ function renderMcpt() {
   el["mcpt-verdict"].textContent = mcpt.passed ? "PASS" : "REJECT";
   el["mcpt-verdict"].style.color = mcpt.passed ? "var(--vagal)" : "var(--coral)";
 
-  const scores = mcpt.null_scores_sample;
   const obs = mcpt.observed_score;
-  let minV = Math.min(...scores, obs);
-  let maxV = Math.max(...scores, obs);
-  if (maxV <= minV) maxV = minV + 1;
-  const bins = 20;
-  const counts = new Array(bins).fill(0);
-  for (const s of scores) {
-    const b = Math.min(bins - 1, Math.max(0, Math.floor(((s - minV) / (maxV - minV)) * bins)));
-    counts[b] += 1;
+  let minV;
+  let maxV;
+  let counts;
+  if (hasBins) {
+    minV = Math.min(...mcpt.histogram.map((b) => b.lo ?? b.bin_low ?? 0), obs);
+    maxV = Math.max(...mcpt.histogram.map((b) => b.hi ?? b.bin_high ?? 0), obs);
+    counts = mcpt.histogram.map((b) => b.count);
+  } else {
+    const scores = mcpt.null_scores_sample;
+    minV = Math.min(...scores, obs);
+    maxV = Math.max(...scores, obs);
+    const bins = 20;
+    counts = new Array(bins).fill(0);
+    const denom = Math.max(1e-9, maxV - minV);
+    for (const s of scores) {
+      const b = Math.min(bins - 1, Math.max(0, Math.floor(((s - minV) / denom) * bins)));
+      counts[b] += 1;
+    }
   }
+  if (!Number.isFinite(minV)) minV = 0;
+  if (!Number.isFinite(maxV) || maxV <= minV) maxV = minV + 1;
   const maxC = Math.max(1, ...counts);
   const W = 420;
   const H = 185;
-  const padL = 24;
-  const padR = 16;
-  const padT = 18;
+  const padL = 34;
+  const padR = 26;
+  const padT = 22;
   const padB = 26;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
-  const bw = plotW / bins;
+  const bw = plotW / counts.length;
 
   let out = "";
-  for (let i = 0; i < bins; i += 1) {
+  for (let i = 0; i < counts.length; i += 1) {
     const h = (counts[i] / maxC) * plotH;
     const x = padL + i * bw + 1;
     const y = padT + plotH - h;
     out += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${Math.max(1, bw - 2).toFixed(1)}" height="${h.toFixed(1)}" rx="2" fill="#2d4c5c" />`;
   }
-  const obsX = padL + ((obs - minV) / (maxV - minV)) * plotW;
+  const obsFrac = Math.max(0, Math.min(1, (obs - minV) / (maxV - minV)));
+  const obsX = padL + obsFrac * plotW;
+  const obsAnchor = obsFrac > 0.72 ? "end" : "start";
+  const obsLabelX = obsAnchor === "end" ? obsX - 5 : obsX + 5;
   out += `<line x1="${obsX.toFixed(1)}" y1="${padT}" x2="${obsX.toFixed(1)}" y2="${padT + plotH}" stroke="#2ec4b6" stroke-width="2" />`;
-  out += `<text x="${Math.min(W - 60, Math.max(padL + 4, obsX + 5)).toFixed(1)}" y="${padT + 10}" fill="#2ec4b6" font-size="10" font-family="JetBrains Mono, ui-monospace, monospace">obs ${obs.toFixed(2)}</text>`;
+  out += `<text x="${obsLabelX.toFixed(1)}" y="${padT - 6}" fill="#2ec4b6" font-size="10" font-family="JetBrains Mono, ui-monospace, monospace" text-anchor="${obsAnchor}">obs ${obs.toFixed(2)}</text>`;
   out += `<text x="${padL}" y="${H - 8}" fill="#6f8794" font-size="9.5" font-family="JetBrains Mono, ui-monospace, monospace">${minV.toFixed(2)}</text>`;
   out += `<text x="${W - padR}" y="${H - 8}" fill="#6f8794" font-size="9.5" font-family="JetBrains Mono, ui-monospace, monospace" text-anchor="end">${maxV.toFixed(2)}</text>`;
   el["mcpt-svg"].innerHTML = out;
@@ -952,28 +1024,98 @@ async function runActiveStrategy() {
     return;
   }
   el["editor-msg"].className = "editor-msg";
-  el["editor-msg"].textContent = "Running on Blood engine…";
+  el["editor-msg"].textContent = state.client.mode === "wasm" ? "Running in Blood Wasm…" : "Running on Blood engine…";
+  const mcptCfg = state.strategy.mcpt
+    ? {
+        ...state.strategy.mcpt,
+        permutations:
+          state.client.mode === "wasm"
+            ? Math.min(state.strategy.mcpt.permutations || 50, 50)
+            : state.strategy.mcpt.permutations,
+      }
+    : null;
+  const acct = activeAccountForPreset();
   const res = await state.client.runStrategy({
     strategy: state.strategy,
     dataset: state.dataset.series,
-    account: state.account,
-    mcpt: state.strategy.mcpt || null,
+    ...(acct ? { account: acct } : {}),
+    mcpt: mcptCfg,
+    kill_switch: Boolean(state.strategy.risk?.kill_switch),
   });
-  if (res.result) {
+  if (res.result && !res.result.error && res.result.ok !== false) {
     state.engineRun = res.result;
     if (res.result.backtest?.equity_curve?.length) {
       state.totalBars = res.result.backtest.equity_curve.length;
       state.barIndex = Math.min(state.barIndex, state.totalBars - 1);
     }
     el["editor-msg"].className = "editor-msg ok";
-    el["editor-msg"].textContent = `Run OK via ${res.source}`;
+    el["editor-msg"].textContent = `Run OK via ${res.source === "wasm" ? "Blood Wasm" : res.source}`;
   } else {
     state.engineRun = null;
     el["editor-msg"].className = "editor-msg err";
-    el["editor-msg"].textContent = res.error || "Engine run failed";
+    el["editor-msg"].textContent = res.result?.error || res.error || "Engine run failed";
   }
   renderRegimeStrip();
   renderFrame();
+}
+
+async function refreshPlanOnly() {
+  if (!state.strategy || !state.dataset || state.client.mode === "inspector") {
+    renderFrame();
+    return;
+  }
+  const planAcct = state.engineRun?.backtest?.final_account || activeAccountForPreset() || undefined;
+  const res = await state.client.planRebalance({
+    strategy: state.strategy,
+    account: planAcct,
+    dataset: state.dataset.series,
+    kill_switch: Boolean(state.strategy.risk?.kill_switch),
+  });
+  if (res.plan && !res.plan.error && state.engineRun) {
+    state.engineRun.plan = res.plan;
+  }
+  renderFrame();
+}
+
+let lastDashboardSvg = null;
+
+async function openDashboardSvgModal() {
+  if (!state.strategy || !state.dataset) return;
+  el["svg-modal-body"].textContent = "Rendering Dashboard SVG via Blood…";
+  if (typeof el["svg-modal"].showModal === "function") {
+    el["svg-modal"].showModal();
+  }
+  const mcptCfg = state.strategy.mcpt
+    ? { ...state.strategy.mcpt, permutations: Math.min(state.strategy.mcpt.permutations || 20, 20) }
+    : null;
+  const svg = await state.client.fetchDashboardSvg(state.activePresetId, {
+    strategy: state.strategy,
+    dataset: state.dataset.series,
+    account: activeAccountForPreset() || undefined,
+    mcpt: mcptCfg,
+    kill_switch: Boolean(state.strategy.risk?.kill_switch),
+  });
+  if (svg && svg.trim().startsWith("<svg")) {
+    lastDashboardSvg = svg;
+    el["svg-modal-body"].innerHTML = svg;
+  } else {
+    lastDashboardSvg = null;
+    el["svg-modal-body"].textContent =
+      "Dashboard SVG requires Blood Wasm (`./vagus.wasm`) or `vagus serve`.";
+  }
+}
+
+function downloadLastSvg() {
+  if (!lastDashboardSvg) return;
+  const blob = new Blob([lastDashboardSvg], { type: "image/svg+xml;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${state.activePresetId || "vagus"}-dashboard.svg`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
 }
 
 async function selectPreset(presetId) {
@@ -1063,7 +1205,13 @@ function attachEvents() {
       el["strategy-editor"].value = JSON.stringify(state.strategy, null, 2);
     }
     state.client.sendWsCommand({ type: "set_kill_switch", kill_switch: armed });
-    renderFrame();
+    refreshPlanOnly();
+  });
+
+  el["btn-export-svg"].addEventListener("click", openDashboardSvgModal);
+  el["btn-download-svg"].addEventListener("click", downloadLastSvg);
+  el["btn-close-svg"].addEventListener("click", () => {
+    if (typeof el["svg-modal"].close === "function") el["svg-modal"].close();
   });
 
   el["btn-apply-risk"].addEventListener("click", () => {
@@ -1077,6 +1225,15 @@ function attachEvents() {
       if (errs.length) {
         el["editor-msg"].className = "editor-msg err";
         el["editor-msg"].textContent = errs[0];
+      } else if (state.client.mode === "wasm") {
+        const wres = state.client.validateStrategyWasm(parsed);
+        if (wres?.result?.ok) {
+          el["editor-msg"].className = "editor-msg ok";
+          el["editor-msg"].textContent = "Valid via Blood Wasm";
+        } else {
+          el["editor-msg"].className = "editor-msg err";
+          el["editor-msg"].textContent = wres?.result?.error || wres?.error || "Validation failed";
+        }
       } else {
         el["editor-msg"].className = "editor-msg ok";
         el["editor-msg"].textContent = "Valid StrategySpec v1.0";
@@ -1113,8 +1270,8 @@ function attachEvents() {
     if (state.totalBars < 2) return;
     const rect = canvas.getBoundingClientRect();
     const x = e.clientX - rect.left;
-    const plotW = Math.max(1, rect.width - 56 - 16);
-    const frac = Math.max(0, Math.min(1, (x - 56) / plotW));
+    const plotW = Math.max(1, rect.width - CHART_PAD.l - CHART_PAD.r);
+    const frac = Math.max(0, Math.min(1, (x - CHART_PAD.l) / plotW));
     state.hoverIndex = Math.round(frac * (state.totalBars - 1));
     renderEquityChart();
   });
