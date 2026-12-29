@@ -1,0 +1,81 @@
+{
+  "as_of_ts_ns": 1745712000000000000,
+  "cash": 93717.23,
+  "equity": 100000.0,
+  "peak_equity": 103450.0,
+  "drawdown_frac": 0.033349,
+  "realized_pnl": 4820.5,
+  "unrealized_pnl": 6282.77,
+  "fees_paid": 612.4,
+  "funding_paid": 384.15,
+  "halted": false,
+  "positions": [
+    {
+      "symbol": "BTC-SPOT",
+      "sleeve_id": "spot_btc_core",
+      "qty": 0.6218,
+      "avg_entry_price": 69477.31,
+      "mark_price": 72372.2,
+      "notional": 45001.03,
+      "unrealized_pnl": 1800.04
+    },
+    {
+      "symbol": "PUMP-PERP",
+      "sleeve_id": "perp_crypto_ls",
+      "qty": 3835979.0,
+      "avg_entry_price": 0.00344,
+      "mark_price": 0.00378,
+      "notional": 14500.0,
+      "unrealized_pnl": 1304.23
+    },
+    {
+      "symbol": "VVV-PERP",
+      "sleeve_id": "perp_crypto_ls",
+      "qty": 1637.9,
+      "avg_entry_price": 7.381,
+      "mark_price": 7.937,
+      "notional": 13000.01,
+      "unrealized_pnl": 910.67
+    },
+    {
+      "symbol": "XYZ-GOLD",
+      "sleeve_id": "perp_tradfi_metals",
+      "qty": 3.71,
+      "avg_entry_price": 2876.83,
+      "mark_price": 2965.8,
+      "notional": 11003.12,
+      "unrealized_pnl": 330.08
+    },
+    {
+      "symbol": "XYZ-SILVER",
+      "sleeve_id": "perp_tradfi_metals",
+      "qty": 259.5,
+      "avg_entry_price": 27.45,
+      "mark_price": 28.9,
+      "notional": 7499.55,
+      "unrealized_pnl": 376.27
+    },
+    {
+      "symbol": "XRP-PERP",
+      "sleeve_id": "perp_crypto_ls",
+      "qty": -6117.0,
+      "avg_entry_price": 2.08,
+      "mark_price": 1.9619,
+      "notional": -12000.94,
+      "unrealized_pnl": 722.42
+    },
+    {
+      "symbol": "SUI-PERP",
+      "sleeve_id": "perp_crypto_ls",
+      "qty": -5110.0,
+      "avg_entry_price": 2.219,
+      "mark_price": 2.0548,
+      "notional": -10500.03,
+      "unrealized_pnl": 839.06
+    }
+  ],
+  "free_collateral": 37873.06,
+  "maintenance_margin": 4932.26,
+  "margin_ratio": 0.8698,
+  "kill_switch": false
+}

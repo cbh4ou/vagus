@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "vagus": {
+      "command": "vagus",
+      "args": ["mcp"],
+      "env": {
+        "VAGUS_PRESETS_DIR": "./examples/presets",
+        "VAGUS_DATA_DIR": "./examples/data"
+      }
+    }
+  }
+}

@@ -1,0 +1,236 @@
+{
+  "schema_version": "1.0",
+  "id": "h5_spot_perp_ls",
+  "name": "H5 Spot BTC + Long/Short Perp Sleeve",
+  "description": "Anonymized multi-sleeve showcase combining core Spot BTC, free USDC collateral reserve, a crypto alt long/short perp sleeve (PUMP, VVV, ETH, SOL vs XRP, SUI), and TradFi metal perps (XYZ-GOLD, XYZ-SILVER) protected by Vagal Brake margin floor, liquidation buffer, 25% HWM drawdown halt, and kill switch.",
+  "timeframe": "1d",
+  "annualization_bars": 365.0,
+  "initial_equity": 100000.0,
+  "quote_currency": "USDC",
+  "rebalance_every_bars": 1,
+  "fill_timing": "next_open",
+  "slippage_bps": 5.0,
+  "sleeves": [
+    {
+      "id": "spot_btc_core",
+      "name": "Spot BTC Core & USDC Reserve",
+      "kind": "buy_and_hold",
+      "asset_class": "crypto_spot",
+      "symbols": [
+        "BTC-SPOT"
+      ],
+      "weight_frac": 0.45,
+      "enabled": true,
+      "params": [
+        { "key": "target_alloc_frac", "value": 0.45 },
+        { "key": "free_collateral_reserve_frac", "value": 0.25 }
+      ]
+    },
+    {
+      "id": "perp_crypto_ls",
+      "name": "Crypto Alt Long/Short Perps",
+      "kind": "vol_carry",
+      "asset_class": "crypto_perp",
+      "symbols": [
+        "PUMP-PERP",
+        "VVV-PERP",
+        "ETH-PERP",
+        "SOL-PERP",
+        "XRP-PERP",
+        "SUI-PERP"
+      ],
+      "weight_frac": 0.35,
+      "enabled": true,
+      "params": [
+        { "key": "lookback_bars", "value": 21.0 },
+        { "key": "top_k_long", "value": 2.0 },
+        { "key": "top_k_short", "value": 2.0 },
+        { "key": "rank_buffer_mult", "value": 1.5 },
+        { "key": "gross_exposure", "value": 0.70 },
+        { "key": "net_bias_frac", "value": 0.15 },
+        { "key": "weight_inertia", "value": 0.25 },
+        { "key": "inverse_vol", "value": 1.0 }
+      ]
+    },
+    {
+      "id": "perp_tradfi_metals",
+      "name": "TradFi Metal Perps Trend Hedge",
+      "kind": "trend_ema",
+      "asset_class": "commodity",
+      "symbols": [
+        "XYZ-GOLD",
+        "XYZ-SILVER"
+      ],
+      "weight_frac": 0.20,
+      "enabled": true,
+      "params": [
+        { "key": "fast_len", "value": 10.0 },
+        { "key": "slow_len", "value": 30.0 },
+        { "key": "hysteresis_frac", "value": 0.015 },
+        { "key": "max_leverage", "value": 2.0 }
+      ]
+    }
+  ],
+  "risk": {
+    "max_gross_leverage": 1.60,
+    "max_net_leverage": 0.85,
+    "max_symbol_weight_frac": 0.45,
+    "max_sleeve_weight_frac": 0.55,
+    "target_annual_vol_frac": 0.28,
+    "vol_lookback_bars": 20,
+    "max_drawdown_halt_frac": 0.25,
+    "drawdown_throttle_start_frac": 0.12,
+    "drawdown_throttle_min_scale": 0.25,
+    "max_turnover_frac_per_bar": 0.60,
+    "min_trade_notional": 50.0,
+    "margin_ratio_floor": 0.50,
+    "min_liq_buffer_frac": 0.20,
+    "drift_deadband_frac": 0.02,
+    "kill_switch": false
+  },
+  "venues": [
+    {
+      "symbol": "BTC-SPOT",
+      "venue": "spot_sim",
+      "asset_class": "crypto_spot",
+      "allow_short": false,
+      "tick_size": 0.1,
+      "lot_size": 0.0001,
+      "min_qty": 0.0001,
+      "min_notional": 10.0,
+      "maker_fee_bps": 1.5,
+      "taker_fee_bps": 4.0,
+      "max_leverage": 1.0,
+      "funding_interval_hours": 0,
+      "maintenance_margin_rate": 0.0
+    },
+    {
+      "symbol": "PUMP-PERP",
+      "venue": "perp_sim",
+      "asset_class": "crypto_perp",
+      "allow_short": true,
+      "tick_size": 0.00001,
+      "lot_size": 100.0,
+      "min_qty": 100.0,
+      "min_notional": 10.0,
+      "maker_fee_bps": 2.0,
+      "taker_fee_bps": 5.0,
+      "max_leverage": 5.0,
+      "funding_interval_hours": 1,
+      "maintenance_margin_rate": 0.10
+    },
+    {
+      "symbol": "VVV-PERP",
+      "venue": "perp_sim",
+      "asset_class": "crypto_perp",
+      "allow_short": true,
+      "tick_size": 0.001,
+      "lot_size": 0.1,
+      "min_qty": 0.1,
+      "min_notional": 10.0,
+      "maker_fee_bps": 2.0,
+      "taker_fee_bps": 5.0,
+      "max_leverage": 5.0,
+      "funding_interval_hours": 1,
+      "maintenance_margin_rate": 0.10
+    },
+    {
+      "symbol": "ETH-PERP",
+      "venue": "perp_sim",
+      "asset_class": "crypto_perp",
+      "allow_short": true,
+      "tick_size": 0.1,
+      "lot_size": 0.001,
+      "min_qty": 0.001,
+      "min_notional": 10.0,
+      "maker_fee_bps": 1.5,
+      "taker_fee_bps": 4.5,
+      "max_leverage": 10.0,
+      "funding_interval_hours": 1,
+      "maintenance_margin_rate": 0.05
+    },
+    {
+      "symbol": "SOL-PERP",
+      "venue": "perp_sim",
+      "asset_class": "crypto_perp",
+      "allow_short": true,
+      "tick_size": 0.01,
+      "lot_size": 0.01,
+      "min_qty": 0.01,
+      "min_notional": 10.0,
+      "maker_fee_bps": 1.5,
+      "taker_fee_bps": 4.5,
+      "max_leverage": 10.0,
+      "funding_interval_hours": 1,
+      "maintenance_margin_rate": 0.05
+    },
+    {
+      "symbol": "XRP-PERP",
+      "venue": "perp_sim",
+      "asset_class": "crypto_perp",
+      "allow_short": true,
+      "tick_size": 0.0001,
+      "lot_size": 1.0,
+      "min_qty": 1.0,
+      "min_notional": 10.0,
+      "maker_fee_bps": 2.0,
+      "taker_fee_bps": 5.0,
+      "max_leverage": 8.0,
+      "funding_interval_hours": 1,
+      "maintenance_margin_rate": 0.0625
+    },
+    {
+      "symbol": "SUI-PERP",
+      "venue": "perp_sim",
+      "asset_class": "crypto_perp",
+      "allow_short": true,
+      "tick_size": 0.0001,
+      "lot_size": 1.0,
+      "min_qty": 1.0,
+      "min_notional": 10.0,
+      "maker_fee_bps": 2.0,
+      "taker_fee_bps": 5.0,
+      "max_leverage": 6.0,
+      "funding_interval_hours": 1,
+      "maintenance_margin_rate": 0.0833
+    },
+    {
+      "symbol": "XYZ-GOLD",
+      "venue": "perp_sim",
+      "asset_class": "commodity",
+      "allow_short": true,
+      "tick_size": 0.1,
+      "lot_size": 0.01,
+      "min_qty": 0.01,
+      "min_notional": 25.0,
+      "maker_fee_bps": 1.0,
+      "taker_fee_bps": 3.5,
+      "max_leverage": 10.0,
+      "funding_interval_hours": 8,
+      "maintenance_margin_rate": 0.04
+    },
+    {
+      "symbol": "XYZ-SILVER",
+      "venue": "perp_sim",
+      "asset_class": "commodity",
+      "allow_short": true,
+      "tick_size": 0.01,
+      "lot_size": 0.1,
+      "min_qty": 0.1,
+      "min_notional": 25.0,
+      "maker_fee_bps": 1.0,
+      "taker_fee_bps": 3.5,
+      "max_leverage": 8.0,
+      "funding_interval_hours": 8,
+      "maintenance_margin_rate": 0.05
+    }
+  ],
+  "mcpt": {
+    "method": "bar_return_perm",
+    "metric": "sharpe",
+    "seed": 20260101,
+    "permutations": 250,
+    "block_size": 5,
+    "alpha": 0.05
+  }
+}

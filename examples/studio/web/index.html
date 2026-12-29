@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Vagus Strategy Studio</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="2 12 6 12 9 5 13 19 16 12 22 12" />
+            </svg>
+          </div>
+          <div class="brand-title">
+            <h1>Vagus Studio</h1>
+            <span class="brand-sub">Pure-Blood strategy &amp; Vagal Brake monitor</span>
+          </div>
+        </div>
+
+        <div class="topbar-controls">
+          <div class="select-wrap">
+            <label for="preset-select">Preset</label>
+            <select id="preset-select" aria-label="Strategy preset"></select>
+          </div>
+
+          <div id="mode-pill" class="mode-pill" data-mode="inspector" title="Backend connection state">
+            <span class="status-dot"></span>
+            <span id="mode-text">Probing…</span>
+          </div>
+
+          <div id="health-badge" class="health-badge mono" data-status="HEALTHY" aria-live="polite">
+            <span id="health-text">HEALTHY</span>
+          </div>
+        </div>
+      </header>
+
+      <div id="disconnect-banner" class="notice-banner" hidden>
+        <span>
+          <strong>Data Inspector mode:</strong> no Blood engine connected. Displaying real
+          <code>examples/data/</code> market bars and <code>account_h5.json</code> snapshot — backtest &amp; MCPT require
+          <code>vagus serve</code> or <code>./vagus.wasm</code>.
+        </span>
+        <button id="btn-retry-connect" class="btn btn-sm" type="button">Retry connect</button>
+      </div>
+
+      <section class="transport" aria-label="Playback timeline">
+        <div class="transport-btns">
+          <button id="btn-reset" class="btn btn-sm" type="button" title="Reset to bar 0">Reset</button>
+          <button id="btn-step-back" class="btn btn-sm" type="button" title="Previous bar">Prev</button>
+          <button id="btn-play" class="btn btn-primary btn-sm" type="button">Play</button>
+          <button id="btn-step-fwd" class="btn btn-sm" type="button" title="Next bar">Next</button>
+          <select id="speed-select" aria-label="Playback speed">
+            <option value="0.5">0.5×</option>
+            <option value="1" selected>1×</option>
+            <option value="2">2×</option>
+            <option value="4">4×</option>
+            <option value="8">8×</option>
+          </select>
+        </div>
+
+        <div class="scrubber-wrap">
+          <div class="scrubber-track-box">
+            <div id="regime-strip" class="regime-strip" aria-hidden="true"></div>
+            <input id="scrubber" class="scrubber" type="range" min="0" max="0" value="0" aria-label="Timeline bar scrubber" />
+          </div>
+        </div>
+
+        <div class="transport-meta mono">
+          <span id="bar-date">—</span>
+          <span id="bar-index">0 / 0</span>
+          <span id="regime-chip" class="regime-chip">—</span>
+        </div>
+      </section>
+
+      <main class="workspace">
+        <aside class="sidebar">
+          <section id="brake-panel" class="panel" aria-labelledby="brake-heading">
+            <div class="panel-head">
+              <h2 id="brake-heading">Vagal Brake controls</h2>
+              <span id="brake-tag" class="panel-tag">Schema v1.0</span>
+            </div>
+
+            <div class="control-group">
+              <div class="control-label">
+                <label for="mr-floor-slider">Margin ratio floor</label>
+                <span id="mr-floor-val" class="mono">0.50</span>
+              </div>
+              <input id="mr-floor-slider" class="slider" type="range" min="0.15" max="0.95" step="0.01" value="0.50" />
+            </div>
+
+            <div class="control-group">
+              <div class="control-label">
+                <label for="hwm-halt-slider">HWM drawdown halt</label>
+                <span id="hwm-halt-val" class="mono">25%</span>
+              </div>
+              <input id="hwm-halt-slider" class="slider" type="range" min="0.05" max="0.50" step="0.01" value="0.25" />
+            </div>
+
+            <div id="kill-row" class="kill-row">
+              <div>
+                <div class="kill-title">Kill switch</div>
+                <div class="kill-desc">Emit reduce-only flatten intents only</div>
+              </div>
+              <label class="switch" aria-label="Toggle kill switch">
+                <input id="kill-switch-toggle" type="checkbox" />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+
+            <button id="btn-apply-risk" class="btn btn-primary" type="button" style="width: 100%">
+              Apply controls &amp; run
+            </button>
+          </section>
+
+          <section class="panel" aria-labelledby="gauges-heading">
+            <div class="panel-head">
+              <h2 id="gauges-heading">Safety &amp; risk gauges</h2>
+              <span id="gauges-tag" class="panel-tag preview">Preview</span>
+            </div>
+
+            <div class="gauge-list">
+              <div class="gauge-item">
+                <div class="gauge-top">
+                  <span class="g-name">Margin ratio</span>
+                  <span id="g-mr-val" class="mono">—</span>
+                </div>
+                <div class="gauge-bar">
+                  <div id="g-mr-fill" class="gauge-fill" style="width: 0%"></div>
+                  <div id="g-mr-mark" class="gauge-marker" style="left: 50%"></div>
+                </div>
+                <div class="gauge-sub mono">
+                  <span>0.00</span>
+                  <span id="g-mr-floor-note">floor 0.50</span>
+                  <span>1.00</span>
+                </div>
+              </div>
+
+              <div class="gauge-item">
+                <div class="gauge-top">
+                  <span class="g-name">Liquidation buffer</span>
+                  <span id="g-liq-val" class="mono">—</span>
+                </div>
+                <div class="gauge-bar">
+                  <div id="g-liq-fill" class="gauge-fill" style="width: 0%"></div>
+                  <div id="g-liq-mark" class="gauge-marker" style="left: 20%"></div>
+                </div>
+                <div class="gauge-sub mono">
+                  <span>0%</span>
+                  <span id="g-liq-floor-note">min 20%</span>
+                  <span>100%</span>
+                </div>
+              </div>
+
+              <div class="gauge-item">
+                <div class="gauge-top">
+                  <span class="g-name">Drawdown vs HWM</span>
+                  <span id="g-dd-val" class="mono">—</span>
+                </div>
+                <div class="gauge-bar">
+                  <div id="g-dd-fill" class="gauge-fill" style="width: 0%"></div>
+                  <div id="g-dd-mark" class="gauge-marker" style="left: 50%"></div>
+                </div>
+                <div class="gauge-sub mono">
+                  <span>0%</span>
+                  <span id="g-dd-halt-note">halt 25%</span>
+                  <span>50%</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="kpi-pair">
+              <div class="kpi-mini">
+                <div class="k-label">Gross leverage</div>
+                <div id="g-gross-lev" class="k-val mono">—</div>
+              </div>
+              <div class="kpi-mini">
+                <div class="k-label">Net exposure</div>
+                <div id="g-net-exp" class="k-val mono">—</div>
+              </div>
+            </div>
+          </section>
+
+          <section class="panel" aria-labelledby="editor-heading">
+            <div class="panel-head">
+              <h2 id="editor-heading">Strategy JSON</h2>
+              <span class="panel-tag">schema_version 1.0</span>
+            </div>
+            <textarea id="strategy-editor" class="json-editor" spellcheck="false" aria-label="Strategy specification JSON"></textarea>
+            <div class="editor-actions">
+              <span id="editor-msg" class="editor-msg" role="status"></span>
+              <div style="display: flex; gap: 6px">
+                <button id="btn-validate-json" class="btn btn-sm" type="button">Validate</button>
+                <button id="btn-apply-json" class="btn btn-primary btn-sm" type="button">Apply</button>
+              </div>
+            </div>
+          </section>
+        </aside>
+
+        <section class="stage">
+          <section class="panel" aria-labelledby="hero-heading">
+            <div class="panel-head">
+              <h2 id="hero-heading">Equity curve &amp; regime playback</h2>
+              <span id="hero-tag" class="panel-tag preview">Inspecting real bar history</span>
+            </div>
+
+            <div class="equity-kpis">
+              <div class="equity-kpi">
+                <div id="kpi-1-label" class="label">Account / Index</div>
+                <div id="kpi-1-val" class="val mono">—</div>
+              </div>
+              <div class="equity-kpi">
+                <div id="kpi-2-label" class="label">Cumulative return</div>
+                <div id="kpi-2-val" class="val mono">—</div>
+              </div>
+              <div class="equity-kpi">
+                <div id="kpi-3-label" class="label">Drawdown</div>
+                <div id="kpi-3-val" class="val mono">—</div>
+              </div>
+              <div class="equity-kpi">
+                <div id="kpi-4-label" class="label">Sharpe (engine)</div>
+                <div id="kpi-4-val" class="val mono">—</div>
+              </div>
+              <div class="equity-kpi">
+                <div id="kpi-5-label" class="label">Peak / HWM</div>
+                <div id="kpi-5-val" class="val mono">—</div>
+              </div>
+            </div>
+
+            <div class="chart-box">
+              <canvas id="equity-canvas" aria-label="Equity curve and benchmark chart"></canvas>
+            </div>
+            <div id="chart-legend" class="chart-legend"></div>
+          </section>
+
+          <div class="row-2">
+            <section class="panel" aria-labelledby="alloc-heading">
+              <div class="panel-head">
+                <h2 id="alloc-heading">Allocation &amp; exposure</h2>
+                <span id="alloc-tag" class="panel-tag">account_h5.json</span>
+              </div>
+              <div id="alloc-bar" class="alloc-bar" aria-label="Allocation breakdown"></div>
+              <table class="alloc-table">
+                <thead>
+                  <tr>
+                    <th>Bucket</th>
+                    <th>Notional</th>
+                    <th>Weight</th>
+                  </tr>
+                </thead>
+                <tbody id="alloc-tbody"></tbody>
+              </table>
+            </section>
+
+            <section class="panel" aria-labelledby="perp-heading">
+              <div class="panel-head">
+                <h2 id="perp-heading">Perp sleeve long / short</h2>
+                <span id="perp-tag" class="panel-tag">Account snapshot</span>
+              </div>
+              <div class="svg-wrap">
+                <svg id="perp-svg" viewBox="0 0 420 198" role="img" aria-label="Diverging bar chart of long and short perpetual positions"></svg>
+              </div>
+            </section>
+          </div>
+
+          <div class="row-2">
+            <section class="panel" aria-labelledby="mcpt-heading">
+              <div class="panel-head">
+                <h2 id="mcpt-heading">MCPT null distribution</h2>
+                <span id="mcpt-tag" class="panel-tag">Anti-overfitting</span>
+              </div>
+
+              <div class="mcpt-box">
+                <svg id="mcpt-svg" viewBox="0 0 420 185" role="img" aria-label="MCPT permutation histogram"></svg>
+                <div id="mcpt-empty" class="mcpt-empty">
+                  <strong>Waiting for Blood engine</strong>
+                  <p>
+                    Start <code>vagus serve</code> or drop compiled <code>vagus.wasm</code> beside this page to compute
+                    exact seeded MCPT permutations and Deflated Sharpe.
+                  </p>
+                </div>
+              </div>
+
+              <div class="mcpt-stats">
+                <div class="mcpt-stat">
+                  <div class="label">p-value</div>
+                  <div id="mcpt-pval" class="val mono">—</div>
+                </div>
+                <div class="mcpt-stat">
+                  <div class="label">Observed</div>
+                  <div id="mcpt-obs" class="val mono">—</div>
+                </div>
+                <div class="mcpt-stat">
+                  <div class="label">DSR</div>
+                  <div id="mcpt-dsr" class="val mono">—</div>
+                </div>
+                <div class="mcpt-stat">
+                  <div class="label">Verdict</div>
+                  <div id="mcpt-verdict" class="val mono">—</div>
+                </div>
+              </div>
+            </section>
+
+            <section class="panel" aria-labelledby="tape-heading">
+              <div class="panel-head">
+                <h2 id="tape-heading">Sequenced ExecutionPlan</h2>
+                <span id="tape-tag" class="panel-tag">TradeIntent[]</span>
+              </div>
+              <div class="tape-scroll">
+                <table class="tape-table">
+                  <thead>
+                    <tr>
+                      <th>Phase</th>
+                      <th>Symbol</th>
+                      <th>Side</th>
+                      <th class="num">Qty</th>
+                      <th class="num">Notional</th>
+                      <th>Reason</th>
+                    </tr>
+                  </thead>
+                  <tbody id="tape-tbody"></tbody>
+                </table>
+                <div id="tape-empty" class="tape-empty">
+                  No ExecutionPlan emitted yet. Connect a Blood backend to inspect live Phase 1 reduce-only closes and
+                  Phase 3 opens.
+                </div>
+              </div>
+            </section>
+          </div>
+        </section>
+      </main>
+
+      <footer class="footer">
+        <span>Vagus pure core (`caps: []`) · Blood v0.0.26 · Canonical schema v1.0</span>
+        <span id="footer-source" class="mono">Source: loading…</span>
+      </footer>
+    </div>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,485 @@
+namespace vagus_core
+
+// Canonical v1.0 contract types matching docs/schemas.md.
+
+@derive(std.Json)
+pub struct ParamKV {
+    pub key: str,
+    pub value: f64,
+}
+
+@derive(std.Json)
+pub struct SleeveSpec {
+    pub id: str,
+    pub name: str,
+    pub kind: str,
+    pub asset_class: str,
+    pub symbols: Vec<str>,
+    pub weight_frac: f64,
+    pub enabled: bool,
+    pub params: Vec<ParamKV>,
+}
+
+@derive(std.Json)
+pub struct VenueRules {
+    pub symbol: str,
+    pub venue: str,
+    pub asset_class: str,
+    pub allow_short: bool,
+    pub tick_size: f64,
+    pub lot_size: f64,
+    pub min_qty: f64,
+    pub min_notional: f64,
+    pub maker_fee_bps: f64,
+    pub taker_fee_bps: f64,
+    pub max_leverage: f64,
+    pub funding_interval_hours: u64,
+    pub maint_margin_rate: f64 = 0.05,
+    pub lot_step: f64 = 0.0,
+    pub min_notional_usd: f64 = 0.0,
+}
+
+@derive(std.Json)
+pub struct RiskConfig {
+    pub max_gross_leverage: f64,
+    pub max_net_leverage: f64,
+    pub max_symbol_weight_frac: f64,
+    pub max_sleeve_weight_frac: f64,
+    pub target_annual_vol_frac: f64,
+    pub vol_lookback_bars: u64,
+    pub max_drawdown_halt_frac: f64,
+    pub drawdown_throttle_start_frac: f64,
+    pub drawdown_throttle_min_scale: f64,
+    pub max_turnover_frac_per_bar: f64,
+    pub min_trade_notional: f64,
+    pub margin_ratio_floor: f64 = 0.0,
+    pub min_liq_buffer_pct: f64 = 0.0,
+    pub max_drawdown_halt_pct: f64 = 0.0,
+    pub kill_switch: bool = false,
+    pub drift_deadband_pct: f64 = 0.0,
+    pub min_notional_usd: f64 = 0.0,
+}
+
+@derive(std.Json)
+pub struct StrategySpec {
+    pub schema_version: str,
+    pub id: str,
+    pub name: str,
+    pub timeframe: str,
+    pub annualization_bars: f64,
+    pub initial_equity: f64,
+    pub quote_currency: str,
+    pub rebalance_every_bars: u64,
+    pub fill_timing: str,
+    pub slippage_bps: f64,
+    pub sleeves: Vec<SleeveSpec>,
+    pub risk: RiskConfig,
+    pub venues: Vec<VenueRules>,
+}
+
+@derive(std.Json, Copy)
+pub struct Bar {
+    pub open_ts_ns: i64,
+    pub close_ts_ns: i64,
+    pub open: f64,
+    pub high: f64,
+    pub low: f64,
+    pub close: f64,
+    pub volume: f64,
+    pub funding_rate_bps: f64,
+}
+
+@derive(std.Json)
+pub struct BarSeries {
+    pub symbol: str,
+    pub asset_class: str,
+    pub timeframe: str,
+    pub bars: Vec<Bar>,
+}
+
+@derive(std.Json)
+pub struct PositionState {
+    pub symbol: str,
+    pub sleeve_id: str,
+    pub qty: f64,
+    pub avg_entry_price: f64,
+    pub mark_price: f64,
+    pub notional: f64,
+    pub unrealized_pnl: f64,
+}
+
+// PositionState is also referred to as Position in design docs.
+
+@derive(std.Json)
+pub struct AccountState {
+    pub as_of_ts_ns: i64,
+    pub cash: f64,
+    pub equity: f64,
+    pub peak_equity: f64,
+    pub drawdown_frac: f64,
+    pub realized_pnl: f64,
+    pub unrealized_pnl: f64,
+    pub fees_paid: f64,
+    pub funding_paid: f64,
+    pub halted: bool,
+    pub positions: Vec<PositionState>,
+}
+
+@derive(std.Json, std.Eq, Copy)
+pub enum HealthStatus {
+    @std.Json(rename: "HEALTHY")
+    Healthy,
+    @std.Json(rename: "THROTTLED")
+    Throttled,
+    @std.Json(rename: "HALTED")
+    Halted,
+    @std.Json(rename: "KILL_SWITCH")
+    KillSwitch,
+}
+
+pub fn health_status_str(s: HealthStatus) -> str {
+    match s {
+        .Healthy => "HEALTHY",
+        .Throttled => "THROTTLED",
+        .Halted => "HALTED",
+        .KillSwitch => "KILL_SWITCH",
+    }
+}
+
+@derive(std.Json)
+pub struct RiskGauges {
+    pub margin_ratio: f64,
+    pub liq_buffer_pct: f64,
+    pub drawdown_vs_hwm_pct: f64,
+    pub gross_leverage: f64,
+    pub net_exposure: f64,
+    pub equity: f64,
+    pub used_margin: f64,
+    pub free_collateral: f64,
+    pub health_status: HealthStatus,
+}
+
+@derive(std.Json)
+pub struct TradeIntent {
+    pub symbol: str,
+    pub venue: str,
+    pub side: str,
+    pub order_type: str,
+    pub qty: f64,
+    pub limit_price: f64,
+    pub estimated_notional: f64,
+    pub target_weight_frac: f64,
+    pub current_weight_frac: f64,
+    pub reduce_only: bool,
+    pub reason: str,
+    pub phase: u64 = 3,
+    pub client_order_id: str = "",
+}
+
+@derive(std.Json)
+pub struct RejectedIntent {
+    pub symbol: str,
+    pub reason: str,
+    pub raw_notional: f64,
+}
+
+@derive(std.Json)
+pub struct ExecutionPlan {
+    pub schema_version: str,
+    pub strategy_id: str,
+    pub as_of_ts_ns: i64,
+    pub equity: f64,
+    pub scale_applied: f64,
+    pub gross_target_weight: f64,
+    pub net_target_weight: f64,
+    pub halted: bool,
+    pub governor_notes: Vec<str>,
+    pub intents: Vec<TradeIntent>,
+    pub rejected: Vec<RejectedIntent>,
+    pub kill_switch: bool = false,
+    pub risk_gauges: Option<RiskGauges>,
+}
+
+@derive(std.Json)
+pub struct PerfMetrics {
+    pub total_return_frac: f64,
+    pub cagr_frac: f64,
+    pub annual_vol_frac: f64,
+    pub sharpe: f64,
+    pub sortino: f64,
+    pub calmar: f64,
+    pub max_drawdown_frac: f64,
+    pub max_drawdown_bars: u64,
+    pub win_rate_frac: f64,
+    pub profit_factor: f64,
+    pub avg_trade_return_bps: f64,
+    pub total_turnover_frac: f64,
+    pub total_fees: f64,
+    pub total_funding: f64,
+    pub total_slippage: f64,
+    pub trade_count: u64,
+}
+
+@derive(std.Json, Copy)
+pub struct EquityPoint {
+    pub ts_ns: i64,
+    pub equity: f64,
+    pub cash: f64,
+    pub drawdown_frac: f64,
+    pub gross_leverage: f64,
+    pub net_leverage: f64,
+    pub bar_return_frac: f64,
+}
+
+@derive(std.Json)
+pub struct TradeFill {
+    pub ts_ns: i64,
+    pub symbol: str,
+    pub sleeve_id: str,
+    pub side: str,
+    pub qty: f64,
+    pub fill_price: f64,
+    pub notional: f64,
+    pub fee: f64,
+    pub slippage_cost: f64,
+    pub realized_pnl: f64,
+}
+
+@derive(std.Json)
+pub struct SleeveAttribution {
+    pub sleeve_id: str,
+    pub realized_pnl: f64,
+    pub fees_paid: f64,
+    pub turnover_frac: f64,
+    pub trade_count: u64,
+}
+
+@derive(std.Json)
+pub struct AssetAttribution {
+    pub symbol: str,
+    pub realized_pnl: f64,
+    pub unrealized_pnl: f64,
+    pub fees_paid: f64,
+    pub funding_paid: f64,
+    pub slippage_cost: f64,
+    pub turnover_frac: f64,
+    pub trade_count: u64,
+}
+
+@derive(std.Json)
+pub struct RegimeAttribution {
+    pub regime: str,
+    pub bars: u64,
+    pub cumulative_return_frac: f64,
+    pub pnl: f64,
+    pub avg_bar_return_frac: f64,
+}
+
+@derive(std.Json, Copy)
+pub struct FrictionAttribution {
+    pub total_fees: f64,
+    pub total_funding: f64,
+    pub total_slippage: f64,
+    pub total_friction: f64,
+    pub friction_bps_of_initial: f64,
+}
+
+@derive(std.Json)
+pub struct Attribution {
+    pub by_sleeve: Vec<SleeveAttribution>,
+    pub by_asset: Vec<AssetAttribution>,
+    pub by_regime: Vec<RegimeAttribution>,
+    pub friction: FrictionAttribution,
+}
+
+@derive(std.Json)
+pub struct BacktestResult {
+    pub schema_version: str,
+    pub strategy_id: str,
+    pub start_ts_ns: i64,
+    pub end_ts_ns: i64,
+    pub bars_evaluated: u64,
+    pub initial_equity: f64,
+    pub final_equity: f64,
+    pub metrics: PerfMetrics,
+    pub equity_curve: Vec<EquityPoint>,
+    pub trades: Vec<TradeFill>,
+    pub sleeve_metrics: Vec<SleeveAttribution>,
+    pub final_account: AccountState,
+    pub warnings: Vec<str>,
+    pub attribution: Option<Attribution>,
+    pub benchmark_return_frac: f64 = 0.0,
+    pub benchmark_sharpe: f64 = 0.0,
+    pub risk_gauges: Option<RiskGauges>,
+}
+
+@derive(std.Json, Copy)
+pub struct HistogramBin {
+    pub lo: f64,
+    pub hi: f64,
+    pub count: u64,
+}
+
+@derive(std.Json, Copy)
+pub struct WalkForwardFold {
+    pub fold_index: u64,
+    pub train_start_idx: u64,
+    pub train_end_idx: u64,
+    pub test_start_idx: u64,
+    pub test_end_idx: u64,
+    pub oos_return_frac: f64,
+    pub oos_sharpe: f64,
+    pub oos_max_dd_frac: f64,
+}
+
+@derive(std.Json)
+pub struct WalkForwardSummary {
+    pub fold_count: u64,
+    pub mean_oos_return_frac: f64,
+    pub mean_oos_sharpe: f64,
+    pub positive_fold_frac: f64,
+    pub folds: Vec<WalkForwardFold>,
+}
+
+@derive(std.Json)
+pub struct McptResult {
+    pub schema_version: str,
+    pub strategy_id: str,
+    pub method: str,
+    pub metric: str,
+    pub seed: u64,
+    pub permutations: u64,
+    pub block_size: u64,
+    pub observed_score: f64,
+    pub null_mean: f64,
+    pub null_std: f64,
+    pub null_p50: f64,
+    pub null_p95: f64,
+    pub null_p99: f64,
+    pub exceed_count: u64,
+    pub p_value: f64,
+    pub deflated_sharpe: f64,
+    pub ci_lower_95: f64,
+    pub ci_upper_95: f64,
+    pub passed: bool,
+    pub alpha: f64,
+    pub null_scores_sample: Vec<f64>,
+    pub histogram: Vec<HistogramBin> = [],
+    pub wf_summary: Option<WalkForwardSummary>,
+}
+
+// Helper accessors for SleeveSpec params and VenueRules resolution.
+
+pub fn sleeve_param(sleeve: SleeveSpec, key: str, fallback: f64) -> f64 {
+    for kv in sleeve.params {
+        if (kv.key == key) {
+            return kv.value
+        }
+    }
+    fallback
+}
+
+pub fn find_venue_rule(venues: [VenueRules], symbol: str) -> Option<VenueRules> {
+    let fallback: Option<VenueRules> = .None
+    for v in venues {
+        if (v.symbol == symbol) {
+            return .Some(v.clone())
+        }
+        if (v.symbol == "*" || v.symbol == "default") {
+            fallback = .Some(v.clone())
+        }
+    }
+    fallback
+}
+
+pub fn default_venue_rule(symbol: str) -> VenueRules {
+    let is_perp = symbol.contains("PERP") || symbol.contains("-PERP") || symbol.starts_with("XYZ-")
+    VenueRules {
+        symbol: symbol.clone(),
+        venue: if (is_perp) { "perp_sim" } else { "equity_sim" },
+        asset_class: if (is_perp) { "crypto_perp" } else { "etf" },
+        allow_short: is_perp,
+        tick_size: 0.01,
+        lot_size: 0.001,
+        min_qty: 0.001,
+        min_notional: 10.0,
+        maker_fee_bps: if (is_perp) { 2.0 } else { 1.0 },
+        taker_fee_bps: if (is_perp) { 5.0 } else { 2.0 },
+        max_leverage: if (is_perp) { 5.0 } else { 1.0 },
+        funding_interval_hours: if (is_perp) { 8 } else { 0 },
+        maint_margin_rate: if (is_perp) { 0.05 } else { 0.0 },
+        lot_step: 0.0,
+        min_notional_usd: 0.0,
+    }
+}
+
+pub fn effective_lot_step(v: VenueRules) -> f64 {
+    if (v.lot_step > 0.0 && is_finite(v.lot_step)) { v.lot_step } else { v.lot_size }
+}
+
+pub fn effective_min_notional(v: VenueRules, risk: RiskConfig) -> f64 {
+    let vm = if (v.min_notional_usd > v.min_notional) { v.min_notional_usd } else { v.min_notional }
+    let rm = if (risk.min_notional_usd > risk.min_trade_notional) { risk.min_notional_usd } else { risk.min_trade_notional }
+    if (vm > rm) { vm } else { rm }
+}
+
+pub fn effective_halt_frac(risk: RiskConfig) -> f64 {
+    if (risk.max_drawdown_halt_pct > 0.0 && risk.max_drawdown_halt_pct <= 1.0) {
+        if (risk.max_drawdown_halt_frac > 0.0 && risk.max_drawdown_halt_frac < risk.max_drawdown_halt_pct) {
+            risk.max_drawdown_halt_frac
+        } else {
+            risk.max_drawdown_halt_pct
+        }
+    } else if (risk.max_drawdown_halt_pct > 1.0 && risk.max_drawdown_halt_pct <= 100.0) {
+        let pct_frac = risk.max_drawdown_halt_pct / 100.0
+        if (risk.max_drawdown_halt_frac > 0.0 && risk.max_drawdown_halt_frac < pct_frac) {
+            risk.max_drawdown_halt_frac
+        } else {
+            pct_frac
+        }
+    } else {
+        risk.max_drawdown_halt_frac
+    }
+}
+
+pub fn default_risk_config() -> RiskConfig {
+    RiskConfig {
+        max_gross_leverage: 1.5,
+        max_net_leverage: 1.0,
+        max_symbol_weight_frac: 0.35,
+        max_sleeve_weight_frac: 0.65,
+        target_annual_vol_frac: 0.0,
+        vol_lookback_bars: 20,
+        max_drawdown_halt_frac: 0.25,
+        drawdown_throttle_start_frac: 0.10,
+        drawdown_throttle_min_scale: 0.25,
+        max_turnover_frac_per_bar: 1.0,
+        min_trade_notional: 10.0,
+        margin_ratio_floor: 0.0,
+        min_liq_buffer_pct: 0.0,
+        max_drawdown_halt_pct: 0.0,
+        kill_switch: false,
+        drift_deadband_pct: 0.0,
+        min_notional_usd: 0.0,
+    }
+}
+
+pub fn empty_account_state(as_of_ts_ns: i64, equity: f64) -> AccountState {
+    AccountState {
+        as_of_ts_ns: as_of_ts_ns,
+        cash: equity,
+        equity: equity,
+        peak_equity: equity,
+        drawdown_frac: 0.0,
+        realized_pnl: 0.0,
+        unrealized_pnl: 0.0,
+        fees_paid: 0.0,
+        funding_paid: 0.0,
+        halted: false,
+        positions: [],
+    }
+}
+
+pub fn is_perp_venue(v: VenueRules) -> bool {
+    v.asset_class == "crypto_perp" || v.funding_interval_hours > 0
+}

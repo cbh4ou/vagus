@@ -1,0 +1,87 @@
+namespace vagus_core
+
+// UTC i64 epoch nanosecond utilities (no external time crate dependency).
+
+pub fn timeframe_to_ns(tf: str) -> i64 fails { CoreError } {
+    match tf {
+        "1s" => NS_PER_SEC,
+        "1m" => NS_PER_MIN,
+        "5m" => NS_PER_MIN * 5,
+        "15m" => NS_PER_MIN * 15,
+        "30m" => NS_PER_MIN * 30,
+        "1h" => NS_PER_HOUR,
+        "4h" => NS_PER_HOUR * 4,
+        "1d" => NS_PER_DAY,
+        "1w" => NS_PER_DAY * 7,
+        _ => fail .InvalidData { msg: "unsupported timeframe: $tf" },
+    }
+}
+
+pub fn annualization_for_timeframe(tf: str, is_crypto: bool) -> f64 {
+    let days = if (is_crypto) { 365.0 } else { 252.0 }
+    match tf {
+        "1m" => days * 24.0 * 60.0,
+        "5m" => days * 24.0 * 12.0,
+        "15m" => days * 24.0 * 4.0,
+        "30m" => days * 24.0 * 2.0,
+        "1h" => days * 24.0,
+        "4h" => days * 6.0,
+        "1d" => days,
+        "1w" => if (is_crypto) { 52.142857 } else { 52.0 },
+        _ => 252.0,
+    }
+}
+
+pub fn bar_duration_ns(b: Bar) -> i64 {
+    if (b.close_ts_ns > b.open_ts_ns) { b.close_ts_ns - b.open_ts_ns } else { 0 }
+}
+
+pub fn is_strictly_ascending(bars: [Bar]) -> bool {
+    if (bars.len() <= 1) { return true }
+    for i in 1u64..bars.len() {
+        let prev = bars[i - 1]
+        let cur = bars[i]
+        if (cur.open_ts_ns <= prev.open_ts_ns || cur.close_ts_ns <= prev.close_ts_ns) {
+            return false
+        }
+    }
+    true
+}
+
+// Causal binary search: returns index of the last bar with close_ts_ns <= as_of_ts_ns.
+pub fn as_of_index(bars: [Bar], as_of_ts_ns: i64) -> Option<u64> {
+    let n = bars.len()
+    if (n == 0) { return .None }
+    if (bars[0].close_ts_ns > as_of_ts_ns) { return .None }
+    let lo: u64 = 0
+    let hi: u64 = n
+    while (lo + 1 < hi) {
+        let mid = lo + (hi - lo) / 2
+        if (bars[mid].close_ts_ns <= as_of_ts_ns) {
+            lo = mid
+        } else {
+            hi = mid
+        }
+    }
+    .Some(lo)
+}
+
+// Collect sorted, deduplicated close_ts_ns across all provided series.
+pub fn collect_timeline_ts(series_list: [BarSeries]) -> Vec<i64> {
+    let all: Vec<i64> = []
+    for s in series_list {
+        for b in s.bars {
+            all.push(b.close_ts_ns)
+        }
+    }
+    if (all.len() <= 1) { return all }
+    all.sort()
+    let out: Vec<i64> = []
+    out.push(all[0])
+    for i in 1u64..all.len() {
+        if (all[i] != all[i - 1]) {
+            out.push(all[i])
+        }
+    }
+    out
+}

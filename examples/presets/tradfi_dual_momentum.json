@@ -1,0 +1,185 @@
+{
+  "schema_version": "1.0",
+  "id": "tradfi_dual_momentum",
+  "name": "TradFi Dual Momentum (Equities / Bonds / Gold)",
+  "description": "Classic cross-asset dual momentum allocating across US/international equities (SPY, QQQ, EFA) when macro trend is positive, rotating into long treasuries (TLT), gold (GLD), and short-duration T-bills (SHY) with hysteresis during equity drawdowns.",
+  "timeframe": "1d",
+  "annualization_bars": 252.0,
+  "initial_equity": 100000.0,
+  "quote_currency": "USD",
+  "rebalance_every_bars": 5,
+  "fill_timing": "next_open",
+  "slippage_bps": 2.0,
+  "sleeves": [
+    {
+      "id": "risk_on_equities",
+      "name": "Equity Dual Momentum",
+      "kind": "breakout_donchian",
+      "asset_class": "etf",
+      "symbols": [
+        "SPY",
+        "QQQ",
+        "EFA"
+      ],
+      "weight_frac": 0.65,
+      "enabled": true,
+      "params": [
+        { "key": "entry_len", "value": 63.0 },
+        { "key": "exit_len", "value": 21.0 },
+        { "key": "macro_ma_len", "value": 120.0 },
+        { "key": "hysteresis_frac", "value": 0.02 },
+        { "key": "top_k", "value": 2.0 },
+        { "key": "rank_buffer_mult", "value": 1.5 }
+      ]
+    },
+    {
+      "id": "defensive_ballast",
+      "name": "Bonds & Gold Flight-to-Safety",
+      "kind": "trend_ema",
+      "asset_class": "etf",
+      "symbols": [
+        "TLT",
+        "GLD"
+      ],
+      "weight_frac": 0.25,
+      "enabled": true,
+      "params": [
+        { "key": "fast_len", "value": 20.0 },
+        { "key": "slow_len", "value": 80.0 },
+        { "key": "hysteresis_frac", "value": 0.015 },
+        { "key": "inverse_vol", "value": 1.0 }
+      ]
+    },
+    {
+      "id": "cash_park",
+      "name": "Short Treasury Cash Park",
+      "kind": "buy_and_hold",
+      "asset_class": "etf",
+      "symbols": [
+        "SHY"
+      ],
+      "weight_frac": 0.10,
+      "enabled": true,
+      "params": [
+        { "key": "park_fallback", "value": 1.0 }
+      ]
+    }
+  ],
+  "risk": {
+    "max_gross_leverage": 1.00,
+    "max_net_leverage": 1.00,
+    "max_symbol_weight_frac": 0.50,
+    "max_sleeve_weight_frac": 0.75,
+    "target_annual_vol_frac": 0.12,
+    "vol_lookback_bars": 20,
+    "max_drawdown_halt_frac": 0.15,
+    "drawdown_throttle_start_frac": 0.07,
+    "drawdown_throttle_min_scale": 0.35,
+    "max_turnover_frac_per_bar": 0.50,
+    "min_trade_notional": 100.0,
+    "margin_ratio_floor": 1.00,
+    "min_liq_buffer_frac": 0.50,
+    "drift_deadband_frac": 0.015,
+    "kill_switch": false
+  },
+  "venues": [
+    {
+      "symbol": "SPY",
+      "venue": "equity_sim",
+      "asset_class": "etf",
+      "allow_short": false,
+      "tick_size": 0.01,
+      "lot_size": 1.0,
+      "min_qty": 1.0,
+      "min_notional": 100.0,
+      "maker_fee_bps": 0.5,
+      "taker_fee_bps": 1.0,
+      "max_leverage": 1.0,
+      "funding_interval_hours": 0,
+      "maintenance_margin_rate": 0.0
+    },
+    {
+      "symbol": "QQQ",
+      "venue": "equity_sim",
+      "asset_class": "etf",
+      "allow_short": false,
+      "tick_size": 0.01,
+      "lot_size": 1.0,
+      "min_qty": 1.0,
+      "min_notional": 100.0,
+      "maker_fee_bps": 0.5,
+      "taker_fee_bps": 1.0,
+      "max_leverage": 1.0,
+      "funding_interval_hours": 0,
+      "maintenance_margin_rate": 0.0
+    },
+    {
+      "symbol": "EFA",
+      "venue": "equity_sim",
+      "asset_class": "etf",
+      "allow_short": false,
+      "tick_size": 0.01,
+      "lot_size": 1.0,
+      "min_qty": 1.0,
+      "min_notional": 100.0,
+      "maker_fee_bps": 0.5,
+      "taker_fee_bps": 1.0,
+      "max_leverage": 1.0,
+      "funding_interval_hours": 0,
+      "maintenance_margin_rate": 0.0
+    },
+    {
+      "symbol": "TLT",
+      "venue": "equity_sim",
+      "asset_class": "etf",
+      "allow_short": false,
+      "tick_size": 0.01,
+      "lot_size": 1.0,
+      "min_qty": 1.0,
+      "min_notional": 100.0,
+      "maker_fee_bps": 0.5,
+      "taker_fee_bps": 1.0,
+      "max_leverage": 1.0,
+      "funding_interval_hours": 0,
+      "maintenance_margin_rate": 0.0
+    },
+    {
+      "symbol": "GLD",
+      "venue": "equity_sim",
+      "asset_class": "etf",
+      "allow_short": false,
+      "tick_size": 0.01,
+      "lot_size": 1.0,
+      "min_qty": 1.0,
+      "min_notional": 100.0,
+      "maker_fee_bps": 0.5,
+      "taker_fee_bps": 1.0,
+      "max_leverage": 1.0,
+      "funding_interval_hours": 0,
+      "maintenance_margin_rate": 0.0
+    },
+    {
+      "symbol": "SHY",
+      "venue": "equity_sim",
+      "asset_class": "etf",
+      "allow_short": false,
+      "tick_size": 0.01,
+      "lot_size": 1.0,
+      "min_qty": 1.0,
+      "min_notional": 100.0,
+      "maker_fee_bps": 0.25,
+      "taker_fee_bps": 0.5,
+      "max_leverage": 1.0,
+      "funding_interval_hours": 0,
+      "maintenance_margin_rate": 0.0
+    }
+  ],
+  "mcpt": {
+    "method": "block_bootstrap",
+    "metric": "sharpe",
+    "seed": 20260202,
+    "permutations": 300,
+    "block_size": 10,
+    "alpha": 0.05
+  }
+}

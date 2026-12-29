@@ -1,0 +1,527 @@
+namespace vagus_signals
+
+// Causal O(1) / streaming technical indicators and cross-sectional signals.
+
+pub struct Sma {
+    pub period: u64,
+    pub buf: Vec<f64>,
+    pub head: u64,
+    pub count: u64,
+    pub sum: f64,
+    pub last: f64,
+}
+
+pub fn sma_new(period: u64) -> Sma {
+    let p = if (period < 1) { 1 } else { period }
+    Sma { period: p, buf: Vec.filled(p, 0.0), head: 0, count: 0, sum: 0.0, last: 0.0 }
+}
+
+pub fn Sma.update(mut s: Sma, x: f64) -> Option<f64> {
+    let v = vagus_core.finite_or(x, s.last)
+    if (s.count < s.period) {
+        s.buf[s.head] = v
+        s.sum += v
+        s.count += 1
+    } else {
+        let old = s.buf[s.head]
+        s.sum = s.sum - old + v
+        s.buf[s.head] = v
+    }
+    s.head = (s.head + 1) % s.period
+    s.last = s.sum / s.count.to_f64()
+    if (s.count >= s.period) { .Some(s.last) } else { .None }
+}
+
+pub fn Sma.is_ready(s: Sma) -> bool { s.count >= s.period }
+pub fn Sma.value(s: Sma) -> f64 { s.last }
+
+@derive(Copy)
+pub struct Ema {
+    pub period: u64,
+    pub alpha: f64,
+    pub count: u64,
+    pub value: f64,
+    pub initialized: bool,
+}
+
+pub fn ema_new(period: u64) -> Ema {
+    let p = if (period < 1) { 1 } else { period }
+    let a = 2.0 / (p.to_f64() + 1.0)
+    Ema { period: p, alpha: a, count: 0, value: 0.0, initialized: false }
+}
+
+pub fn Ema.update(mut e: Ema, x: f64) -> f64 {
+    let v = vagus_core.finite_or(x, e.value)
+    if (!e.initialized) {
+        e.value = v
+        e.initialized = true
+    } else {
+        e.value = e.alpha * v + (1.0 - e.alpha) * e.value
+    }
+    e.count += 1
+    e.value
+}
+
+pub fn Ema.is_ready(e: Ema) -> bool { e.count >= e.period }
+
+pub struct Wma {
+    pub period: u64,
+    pub buf: Vec<f64>,
+    pub head: u64,
+    pub count: u64,
+    pub last: f64,
+}
+
+pub fn wma_new(period: u64) -> Wma {
+    let p = if (period < 1) { 1 } else { period }
+    Wma { period: p, buf: Vec.filled(p, 0.0), head: 0, count: 0, last: 0.0 }
+}
+
+pub fn Wma.update(mut w: Wma, x: f64) -> Option<f64> {
+    let v = vagus_core.finite_or(x, w.last)
+    w.buf[w.head] = v
+    w.head = (w.head + 1) % w.period
+    if (w.count < w.period) { w.count += 1 }
+    if (w.count < w.period) {
+        w.last = v
+        return .None
+    }
+    let num = 0.0
+    let den = (w.period * (w.period + 1) / 2).to_f64()
+    for i in 0u64..w.period {
+        // Oldest at w.head, newest at (w.head + period - 1) % period.
+        let idx = (w.head + i) % w.period
+        num += w.buf[idx] * (i + 1).to_f64()
+    }
+    w.last = num / den
+    .Some(w.last)
+}
+
+// Hull Moving Average: WMA(2*WMA(n/2) - WMA(n), sqrt(n)).
+pub struct Hma {
+    pub period: u64,
+    pub wma_half: Wma,
+    pub wma_full: Wma,
+    pub wma_sqrt: Wma,
+    pub last: f64,
+    pub ready: bool,
+}
+
+pub fn hma_new(period: u64) -> Hma {
+    let p = if (period < 2) { 2 } else { period }
+    let half = p / 2
+    if (half < 1) { half = 1 }
+    let sq = std.f64.round(std.f64.sqrt(p.to_f64())).to_u64()
+    if (sq < 1) { sq = 1 }
+    Hma {
+        period: p,
+        wma_half: wma_new(half),
+        wma_full: wma_new(p),
+        wma_sqrt: wma_new(sq),
+        last: 0.0,
+        ready: false,
+    }
+}
+
+pub fn Hma.update(mut h: Hma, x: f64) -> Option<f64> {
+    let wh = h.wma_half.update(x)
+    let wf = h.wma_full.update(x)
+    if (wh is .Some(a) && wf is .Some(b)) {
+        let diff = 2.0 * a - b
+        let out = h.wma_sqrt.update(diff)
+        if (out is .Some(v)) {
+            h.last = v
+            h.ready = true
+            return .Some(v)
+        }
+    }
+    .None
+}
+
+// Wilder RSI in [0, 100].
+@derive(Copy)
+pub struct Rsi {
+    pub period: u64,
+    pub prev_price: f64,
+    pub avg_gain: f64,
+    pub avg_loss: f64,
+    pub count: u64,
+    pub has_prev: bool,
+    pub last: f64,
+}
+
+pub fn rsi_new(period: u64) -> Rsi {
+    let p = if (period < 1) { 1 } else { period }
+    Rsi { period: p, prev_price: 0.0, avg_gain: 0.0, avg_loss: 0.0, count: 0, has_prev: false, last: 50.0 }
+}
+
+pub fn Rsi.update(mut r: Rsi, close: f64) -> Option<f64> {
+    if (!r.has_prev) {
+        r.prev_price = close
+        r.has_prev = true
+        return .None
+    }
+    let delta = close - r.prev_price
+    r.prev_price = close
+    let gain = if (delta > 0.0) { delta } else { 0.0 }
+    let loss = if (delta < 0.0) { -delta } else { 0.0 }
+    r.count += 1
+    let pf = r.period.to_f64()
+    if (r.count <= r.period) {
+        r.avg_gain += gain / pf
+        r.avg_loss += loss / pf
+        if (r.count < r.period) {
+            return .None
+        }
+    } else {
+        r.avg_gain = (r.avg_gain * (pf - 1.0) + gain) / pf
+        r.avg_loss = (r.avg_loss * (pf - 1.0) + loss) / pf
+    }
+    if (r.avg_loss <= 1e-15) {
+        r.last = if (r.avg_gain <= 1e-15) { 50.0 } else { 100.0 }
+    } else {
+        let rs = r.avg_gain / r.avg_loss
+        r.last = 100.0 - (100.0 / (1.0 + rs))
+    }
+    .Some(r.last)
+}
+
+// Wilder Average True Range (ATR).
+@derive(Copy)
+pub struct Atr {
+    pub period: u64,
+    pub prev_close: f64,
+    pub has_prev: bool,
+    pub count: u64,
+    pub value: f64,
+}
+
+pub fn atr_new(period: u64) -> Atr {
+    let p = if (period < 1) { 1 } else { period }
+    Atr { period: p, prev_close: 0.0, has_prev: false, count: 0, value: 0.0 }
+}
+
+pub fn Atr.update(mut a: Atr, high: f64, low: f64, close: f64) -> Option<f64> {
+    let tr = if (!a.has_prev) {
+        a.has_prev = true
+        vagus_core.abs_f64(high - low)
+    } else {
+        let hl = vagus_core.abs_f64(high - low)
+        let hc = vagus_core.abs_f64(high - a.prev_close)
+        let lc = vagus_core.abs_f64(low - a.prev_close)
+        vagus_core.max_f64(hl, vagus_core.max_f64(hc, lc))
+    }
+    a.prev_close = close
+    a.count += 1
+    let pf = a.period.to_f64()
+    if (a.count <= a.period) {
+        a.value += tr / pf
+        if (a.count < a.period) { return .None }
+    } else {
+        a.value = (a.value * (pf - 1.0) + tr) / pf
+    }
+    .Some(a.value)
+}
+
+// Rolling volatility (sample stddev of observations over window).
+pub struct RollingVol {
+    pub period: u64,
+    pub buf: Vec<f64>,
+    pub head: u64,
+    pub count: u64,
+    pub sum: f64,
+    pub sum_sq: f64,
+    pub last: f64,
+}
+
+pub fn rolling_vol_new(period: u64) -> RollingVol {
+    let p = if (period < 2) { 2 } else { period }
+    RollingVol { period: p, buf: Vec.filled(p, 0.0), head: 0, count: 0, sum: 0.0, sum_sq: 0.0, last: 0.0 }
+}
+
+pub fn RollingVol.update(mut rv: RollingVol, x: f64) -> Option<f64> {
+    let v = vagus_core.finite_or(x, 0.0)
+    if (rv.count < rv.period) {
+        rv.buf[rv.head] = v
+        rv.sum += v
+        rv.sum_sq += v * v
+        rv.count += 1
+    } else {
+        let old = rv.buf[rv.head]
+        rv.buf[rv.head] = v
+        rv.sum = rv.sum - old + v
+        rv.sum_sq = rv.sum_sq - old * old + v * v
+    }
+    rv.head = (rv.head + 1) % rv.period
+    if (rv.count < rv.period) { return .None }
+    let nf = rv.count.to_f64()
+    let mean_v = rv.sum / nf
+    let var_num = rv.sum_sq - rv.sum * mean_v
+    let var = if (var_num <= 0.0) { 0.0 } else { var_num / (nf - 1.0) }
+    rv.last = std.f64.sqrt(var)
+    .Some(rv.last)
+}
+
+// Rolling downside semi-deviation over window (relative to mar).
+pub struct DownsideVol {
+    pub period: u64,
+    pub mar: f64,
+    pub buf: Vec<f64>,
+    pub head: u64,
+    pub count: u64,
+    pub sum_sq: f64,
+    pub last: f64,
+}
+
+pub fn downside_vol_new(period: u64, mar: f64) -> DownsideVol {
+    let p = if (period < 2) { 2 } else { period }
+    DownsideVol { period: p, mar: mar, buf: Vec.filled(p, 0.0), head: 0, count: 0, sum_sq: 0.0, last: 0.0 }
+}
+
+pub fn DownsideVol.update(mut dv: DownsideVol, x: f64) -> Option<f64> {
+    let v = vagus_core.finite_or(x, dv.mar)
+    let neg = if (v < dv.mar) { v - dv.mar } else { 0.0 }
+    let sq = neg * neg
+    if (dv.count < dv.period) {
+        dv.buf[dv.head] = sq
+        dv.sum_sq += sq
+        dv.count += 1
+    } else {
+        let old = dv.buf[dv.head]
+        dv.buf[dv.head] = sq
+        dv.sum_sq = dv.sum_sq - old + sq
+        if (dv.sum_sq < 0.0) { dv.sum_sq = 0.0 }
+    }
+    dv.head = (dv.head + 1) % dv.period
+    if (dv.count < dv.period) { return .None }
+    dv.last = std.f64.sqrt(dv.sum_sq / dv.count.to_f64())
+    .Some(dv.last)
+}
+
+// Rate of Change: (x[t] - x[t - period]) / x[t - period].
+pub struct Roc {
+    pub period: u64,
+    pub buf: Vec<f64>,
+    pub head: u64,
+    pub count: u64,
+    pub last: f64,
+}
+
+pub fn roc_new(period: u64) -> Roc {
+    let p = if (period < 1) { 1 } else { period }
+    Roc { period: p, buf: Vec.filled(p, 0.0), head: 0, count: 0, last: 0.0 }
+}
+
+pub fn Roc.update(mut rc: Roc, x: f64) -> Option<f64> {
+    let v = vagus_core.finite_or(x, 0.0)
+    if (rc.count < rc.period) {
+        rc.buf[rc.head] = v
+        rc.head = (rc.head + 1) % rc.period
+        rc.count += 1
+        return .None
+    }
+    let old = rc.buf[rc.head]
+    rc.buf[rc.head] = v
+    rc.head = (rc.head + 1) % rc.period
+    rc.last = vagus_core.safe_div(v - old, old, 0.0)
+    .Some(rc.last)
+}
+
+// Rolling Z-Score: (x - mean) / std over window.
+pub struct ZScore {
+    pub period: u64,
+    pub buf: Vec<f64>,
+    pub head: u64,
+    pub count: u64,
+    pub last: f64,
+}
+
+pub fn zscore_new(period: u64) -> ZScore {
+    let p = if (period < 2) { 2 } else { period }
+    ZScore { period: p, buf: Vec.filled(p, 0.0), head: 0, count: 0, last: 0.0 }
+}
+
+pub fn ZScore.update(mut zs: ZScore, x: f64) -> Option<f64> {
+    let v = vagus_core.finite_or(x, 0.0)
+    zs.buf[zs.head] = v
+    zs.head = (zs.head + 1) % zs.period
+    if (zs.count < zs.period) { zs.count += 1 }
+    if (zs.count < zs.period) { return .None }
+    let m = mean(zs.buf.view_of())
+    let sd = stddev(zs.buf.view_of(), true)
+    zs.last = if (sd <= 1e-15) { 0.0 } else { (v - m) / sd }
+    .Some(zs.last)
+}
+
+// Rolling causal PercentileRank in [0, 1].
+pub struct PercentileRank {
+    pub period: u64,
+    pub buf: Vec<f64>,
+    pub head: u64,
+    pub count: u64,
+    pub last: f64,
+}
+
+pub fn percentile_rank_new(period: u64) -> PercentileRank {
+    let p = if (period < 2) { 2 } else { period }
+    PercentileRank { period: p, buf: Vec.filled(p, 0.0), head: 0, count: 0, last: 0.5 }
+}
+
+pub fn PercentileRank.update(mut pr: PercentileRank, x: f64) -> Option<f64> {
+    let v = vagus_core.finite_or(x, 0.0)
+    pr.buf[pr.head] = v
+    pr.head = (pr.head + 1) % pr.period
+    if (pr.count < pr.period) { pr.count += 1 }
+    if (pr.count < pr.period) { return .None }
+    let le_count: u64 = 0
+    for item in pr.buf {
+        if (item <= v) { le_count += 1 }
+    }
+    pr.last = le_count.to_f64() / pr.count.to_f64()
+    .Some(pr.last)
+}
+
+// Log-price Z-score risk indicator mapped via normal CDF into [0, 1].
+// Low values (< 0.3) indicate historically cheap/accumulation zones;
+// high values (> 0.7) indicate stretched/overheated risk zones.
+pub struct LogZScoreRisk {
+    pub zs: ZScore,
+    pub last: f64,
+}
+
+pub fn log_zscore_risk_new(period: u64) -> LogZScoreRisk {
+    LogZScoreRisk { zs: zscore_new(period), last: 0.5 }
+}
+
+pub fn LogZScoreRisk.update(mut lr: LogZScoreRisk, price: f64) -> Option<f64> {
+    if (price <= 0.0 || !vagus_core.is_finite(price)) { return .None }
+    let z = lr.zs.update(std.f64.ln(price))
+    if (z is .Some(zv)) {
+        lr.last = vagus_core.clamp_f64(normal_cdf(zv), 0.0, 1.0)
+        .Some(lr.last)
+    } else {
+        .None
+    }
+}
+
+// Donchian position: (close - min_low) / (max_high - min_low) in [0, 1].
+pub struct DonchianPos {
+    pub period: u64,
+    pub highs: Vec<f64>,
+    pub lows: Vec<f64>,
+    pub head: u64,
+    pub count: u64,
+    pub last: f64,
+}
+
+pub fn donchian_pos_new(period: u64) -> DonchianPos {
+    let p = if (period < 1) { 1 } else { period }
+    DonchianPos { period: p, highs: Vec.filled(p, 0.0), lows: Vec.filled(p, 0.0), head: 0, count: 0, last: 0.5 }
+}
+
+pub fn DonchianPos.update(mut dp: DonchianPos, high: f64, low: f64, close: f64) -> Option<f64> {
+    dp.highs[dp.head] = high
+    dp.lows[dp.head] = low
+    dp.head = (dp.head + 1) % dp.period
+    if (dp.count < dp.period) { dp.count += 1 }
+    if (dp.count < dp.period) { return .None }
+    let hi = dp.highs[0]
+    let lo = dp.lows[0]
+    for i in 1u64..dp.count {
+        if (dp.highs[i] > hi) { hi = dp.highs[i] }
+        if (dp.lows[i] < lo) { lo = dp.lows[i] }
+    }
+    let span = hi - lo
+    dp.last = if (span <= 1e-15) { 0.5 } else { vagus_core.clamp_f64((close - lo) / span, 0.0, 1.0) }
+    .Some(dp.last)
+}
+
+// Relative strength: ROC of (asset_price / benchmark_price).
+pub struct RelStrength {
+    pub roc: Roc,
+    pub last: f64,
+}
+
+pub fn rel_strength_new(period: u64) -> RelStrength {
+    RelStrength { roc: roc_new(period), last: 0.0 }
+}
+
+pub fn RelStrength.update(mut rs: RelStrength, asset_price: f64, bench_price: f64) -> Option<f64> {
+    if (bench_price <= 0.0 || !vagus_core.is_finite(bench_price)) { return .None }
+    let ratio = asset_price / bench_price
+    let out = rs.roc.update(ratio)
+    if (out is .Some(v)) {
+        rs.last = v
+        .Some(v)
+    } else {
+        .None
+    }
+}
+
+// Cross-sectional breadth: fraction of signals strictly above threshold.
+pub fn breadth_above(values: [f64], threshold: f64) -> f64 {
+    if (values.len() == 0) { return 0.0 }
+    let hits: u64 = 0
+    for v in values {
+        if (vagus_core.is_finite(v) && v > threshold) {
+            hits += 1
+        }
+    }
+    hits.to_f64() / values.len().to_f64()
+}
+
+// Convenience batch helpers (strictly causal: output[t] depends only on input[0..=t]).
+
+pub fn compute_sma_series(prices: [f64], period: u64) -> Vec<Option<f64>> {
+    let s = sma_new(period)
+    let out: Vec<Option<f64>> = Vec.with_capacity(prices.len())
+    for p in prices {
+        out.push(s.update(p))
+    }
+    out
+}
+
+pub fn compute_ema_series(prices: [f64], period: u64) -> Vec<f64> {
+    let e = ema_new(period)
+    let out: Vec<f64> = Vec.with_capacity(prices.len())
+    for p in prices {
+        out.push(e.update(p))
+    }
+    out
+}
+
+pub fn compute_rsi_series(prices: [f64], period: u64) -> Vec<Option<f64>> {
+    let r = rsi_new(period)
+    let out: Vec<Option<f64>> = Vec.with_capacity(prices.len())
+    for p in prices {
+        out.push(r.update(p))
+    }
+    out
+}
+
+pub fn compute_roc_series(prices: [f64], period: u64) -> Vec<Option<f64>> {
+    let rc = roc_new(period)
+    let out: Vec<Option<f64>> = Vec.with_capacity(prices.len())
+    for p in prices {
+        out.push(rc.update(p))
+    }
+    out
+}
+
+pub fn compute_zscore_series(prices: [f64], period: u64) -> Vec<Option<f64>> {
+    let zs = zscore_new(period)
+    let out: Vec<Option<f64>> = Vec.with_capacity(prices.len())
+    for p in prices {
+        out.push(zs.update(p))
+    }
+    out
+}
+
+pub fn compute_log_zscore_risk_series(prices: [f64], period: u64) -> Vec<Option<f64>> {
+    let lr = log_zscore_risk_new(period)
+    let out: Vec<Option<f64>> = Vec.with_capacity(prices.len())
+    for p in prices {
+        out.push(lr.update(p))
+    }
+    out
+}

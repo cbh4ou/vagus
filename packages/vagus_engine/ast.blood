@@ -1,0 +1,288 @@
+namespace vagus_engine
+
+// Open multi-sleeve declarative strategy AST.
+
+@derive(std.Json)
+pub enum IndicatorSpec {
+    Close { symbol: str },
+    Sma { symbol: str, period: u64 },
+    Ema { symbol: str, period: u64 },
+    Hma { symbol: str, period: u64 },
+    Rsi { symbol: str, period: u64 },
+    Atr { symbol: str, period: u64 },
+    RollingVol { symbol: str, period: u64 },
+    DownsideVol { symbol: str, period: u64 },
+    Roc { symbol: str, period: u64 },
+    ZScore { symbol: str, period: u64 },
+    PercentileRank { symbol: str, period: u64 },
+    LogZScoreRisk { symbol: str, period: u64 },
+    DonchianPos { symbol: str, period: u64 },
+    RelStrength { symbol: str, benchmark: str, period: u64 },
+    Breadth { symbols: Vec<str>, period: u64, threshold: f64 },
+    Constant { value: f64 },
+}
+
+@derive(std.Json, std.Eq, Copy)
+pub enum CompareOp {
+    Gt,
+    Gte,
+    Lt,
+    Lte,
+}
+
+@derive(std.Json, std.Eq, Copy)
+pub enum WeightingMode {
+    Fixed,
+    Equal,
+    InverseVol,
+    RiskParity,
+}
+
+@derive(std.Json, std.Eq, Copy)
+pub enum RankMode {
+    Top,
+    Bottom,
+    LongShort,
+}
+
+@derive(std.Json, Copy)
+pub struct ScaleBand {
+    pub upper_bound: f64,
+    pub scale_frac: f64,
+}
+
+@derive(std.Json)
+pub struct SleeveEntry {
+    pub sleeve_id: str,
+    pub weight_frac: f64,
+    pub node: StrategyNode,
+}
+
+@derive(std.Json)
+pub enum StrategyNode {
+    Cash,
+    Asset {
+        symbol: str,
+        is_perp: bool,
+        leverage: f64,
+        side_sign: f64,
+    },
+    Group {
+        id: str,
+        weighting: WeightingMode,
+        children: Vec<StrategyNode>,
+        fixed_weights: Vec<f64>,
+        vol_lookback: u64,
+    },
+    IfElse {
+        node_id: str,
+        lhs: IndicatorSpec,
+        op: CompareOp,
+        rhs: IndicatorSpec,
+        hysteresis_pct: f64,
+        true_label: str,
+        false_label: str,
+        then_branch: Vec<StrategyNode>,
+        else_branch: Vec<StrategyNode>,
+    },
+    ScaleCap {
+        node_id: str,
+        indicator: IndicatorSpec,
+        bands: Vec<ScaleBand>,
+        active_branch: Vec<StrategyNode>,
+        park_branch: Vec<StrategyNode>,
+    },
+    FilterRank {
+        node_id: str,
+        universe: Vec<str>,
+        filter_metric: StringOrNone,
+        filter_min: f64,
+        rank_metric: str,
+        mode: RankMode,
+        top_k: u64,
+        rank_buffer_mult: f64,
+        gross_exposure: f64,
+        max_asset_weight: f64,
+        weight_inertia: f64,
+        lookback: u64,
+        fallback_symbol: str,
+    },
+    CapitalSplit {
+        sleeves: Vec<SleeveEntry>,
+    },
+}
+
+@derive(std.Json)
+pub struct StringOrNone {
+    pub metric: str,
+    pub period: u64,
+    pub enabled: bool,
+}
+
+pub fn no_filter() -> StringOrNone {
+    StringOrNone { metric: "", period: 20, enabled: false }
+}
+
+pub fn encode_strategy_node(node: StrategyNode) -> str {
+    std.json.encode(node)
+}
+
+pub fn decode_strategy_node(text: str) -> StrategyNode fails { vagus_core.CoreError } {
+    std.json.decode<StrategyNode>(text) catch {
+        std.json.Bad { .. } => fail .BadJson { msg: "invalid StrategyNode JSON" }
+    }
+}
+
+// Helper to compile a canonical docs/schemas.md StrategySpec into a causal StrategyNode AST.
+fn compile_sleeve(sl: vagus_core.SleeveSpec) -> StrategyNode {
+    let is_perp = sl.asset_class == "crypto_perp"
+    if (sl.kind == "buy_and_hold") {
+        let children: Vec<StrategyNode> = []
+        for sym in sl.symbols {
+            children.push(.Asset { symbol: sym.clone(), is_perp: is_perp, leverage: 1.0, side_sign: 1.0 })
+        }
+        return .Group {
+            id: sl.id.clone(),
+            weighting: .Equal,
+            children: children,
+            fixed_weights: [],
+            vol_lookback: 20,
+        }
+    }
+    if (sl.kind == "trend_ema") {
+        let fast = vagus_core.sleeve_param(sl, "fast_len", 12.0).to_u64()
+        let slow = vagus_core.sleeve_param(sl, "slow_len", 48.0).to_u64()
+        let hyst = vagus_core.sleeve_param(sl, "hysteresis_pct", 0.005)
+        if (fast < 1) { fast = 1 }
+        if (slow < 2) { slow = 2 }
+        let children: Vec<StrategyNode> = []
+        for sym in sl.symbols {
+            let long_node = StrategyNode.Asset { symbol: sym.clone(), is_perp: is_perp, leverage: 1.0, side_sign: 1.0 }
+            let off_node = if (is_perp) {
+                StrategyNode.Asset { symbol: sym.clone(), is_perp: true, leverage: 1.0, side_sign: -1.0 }
+            } else {
+                StrategyNode.Cash
+            }
+            children.push(.IfElse {
+                node_id: "${sl.id}_ema_${sym}",
+                lhs: .Ema { symbol: sym.clone(), period: fast },
+                op: .Gt,
+                rhs: .Ema { symbol: sym.clone(), period: slow },
+                hysteresis_pct: hyst,
+                true_label: "trend_up",
+                false_label: "trend_down",
+                then_branch: [long_node],
+                else_branch: [off_node],
+            })
+        }
+        return .Group {
+            id: sl.id.clone(),
+            weighting: .Equal,
+            children: children,
+            fixed_weights: [],
+            vol_lookback: 20,
+        }
+    }
+    if (sl.kind == "breakout_donchian") {
+        let entry = vagus_core.sleeve_param(sl, "entry_len", 20.0).to_u64()
+        if (entry < 2) { entry = 2 }
+        let children: Vec<StrategyNode> = []
+        for sym in sl.symbols {
+            children.push(.IfElse {
+                node_id: "${sl.id}_don_${sym}",
+                lhs: .DonchianPos { symbol: sym.clone(), period: entry },
+                op: .Gt,
+                rhs: .Constant { value: 0.7 },
+                hysteresis_pct: 0.15,
+                true_label: "breakout",
+                false_label: "neutral",
+                then_branch: [.Asset { symbol: sym.clone(), is_perp: is_perp, leverage: 1.0, side_sign: 1.0 }],
+                else_branch: [.Cash],
+            })
+        }
+        return .Group {
+            id: sl.id.clone(),
+            weighting: .Equal,
+            children: children,
+            fixed_weights: [],
+            vol_lookback: 20,
+        }
+    }
+    if (sl.kind == "mean_rev_rsi") {
+        let period = vagus_core.sleeve_param(sl, "rsi_len", 14.0).to_u64()
+        let oversold = vagus_core.sleeve_param(sl, "oversold", 35.0)
+        if (period < 2) { period = 2 }
+        let children: Vec<StrategyNode> = []
+        for sym in sl.symbols {
+            children.push(.IfElse {
+                node_id: "${sl.id}_rsi_${sym}",
+                lhs: .Rsi { symbol: sym.clone(), period: period },
+                op: .Lt,
+                rhs: .Constant { value: oversold },
+                hysteresis_pct: 0.05,
+                true_label: "mean_rev_long",
+                false_label: "flat",
+                then_branch: [.Asset { symbol: sym.clone(), is_perp: is_perp, leverage: 1.0, side_sign: 1.0 }],
+                else_branch: [.Cash],
+            })
+        }
+        return .Group {
+            id: sl.id.clone(),
+            weighting: .Equal,
+            children: children,
+            fixed_weights: [],
+            vol_lookback: 20,
+        }
+    }
+    if (sl.kind == "vol_carry") {
+        let lb = vagus_core.sleeve_param(sl, "lookback", 20.0).to_u64()
+        if (lb < 2) { lb = 2 }
+        let children: Vec<StrategyNode> = []
+        for sym in sl.symbols {
+            children.push(.Asset { symbol: sym.clone(), is_perp: is_perp, leverage: 1.0, side_sign: 1.0 })
+        }
+        return .Group {
+            id: sl.id.clone(),
+            weighting: .InverseVol,
+            children: children,
+            fixed_weights: [],
+            vol_lookback: lb,
+        }
+    }
+    // Fallback / custom: equal-weight cross-sectional momentum FilterRank or equal Group.
+    let top_k = vagus_core.sleeve_param(sl, "top_k", sl.symbols.len().to_f64()).to_u64()
+    if (top_k < 1) { top_k = 1 }
+    let lb = vagus_core.sleeve_param(sl, "lookback", 20.0).to_u64()
+    if (lb < 2) { lb = 2 }
+    .FilterRank {
+        node_id: "${sl.id}_rank",
+        universe: sl.symbols.clone(),
+        filter_metric: no_filter(),
+        filter_min: 0.0,
+        rank_metric: "roc",
+        mode: if (is_perp && sl.symbols.len() >= 2) { .LongShort } else { .Top },
+        top_k: top_k,
+        rank_buffer_mult: 1.5,
+        gross_exposure: 1.0,
+        max_asset_weight: 0.5,
+        weight_inertia: 0.0,
+        lookback: lb,
+        fallback_symbol: "",
+    }
+}
+
+pub fn compile_strategy_spec(spec: vagus_core.StrategySpec) -> StrategyNode {
+    let entries: Vec<SleeveEntry> = []
+    for sl in spec.sleeves {
+        if (!sl.enabled) { continue }
+        entries.push(SleeveEntry {
+            sleeve_id: sl.id.clone(),
+            weight_frac: sl.weight_frac,
+            node: compile_sleeve(sl),
+        })
+    }
+    if (entries.is_empty()) {
+        return .Cash
+    }
+    .CapitalSplit { sleeves: entries }
+}

@@ -4,5 +4,7 @@ Package {
     caps: []
     deps: [
         Dep { name: "vagus_core", source: .Path { path: "../vagus_core" }, caps: [] }
+        Dep { name: "vagus_signals", source: .Path { path: "../vagus_signals" }, caps: [] }
+        Dep { name: "vagus_engine", source: .Path { path: "../vagus_engine" }, caps: [] }
     ]
 }

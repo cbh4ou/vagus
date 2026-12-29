@@ -1,0 +1,93 @@
+namespace vagus_core
+
+// Deterministic floating-point, rounding, and hashing helpers.
+
+pub fn is_finite(x: f64) -> bool {
+    std.f64.is_finite(x)
+}
+
+pub fn finite_or(x: f64, fallback: f64) -> f64 {
+    if (std.f64.is_finite(x)) { x } else { fallback }
+}
+
+pub fn abs_f64(x: f64) -> f64 {
+    std.f64.abs(x)
+}
+
+pub fn min_f64(a: f64, b: f64) -> f64 {
+    if (a < b) { a } else { b }
+}
+
+pub fn max_f64(a: f64, b: f64) -> f64 {
+    if (a > b) { a } else { b }
+}
+
+pub fn clamp_f64(x: f64, lo: f64, hi: f64) -> f64 {
+    if (lo > hi) { return lo }
+    if (!is_finite(x)) { return lo }
+    if (x < lo) { lo } else if (x > hi) { hi } else { x }
+}
+
+pub fn safe_div(num: f64, den: f64, fallback: f64) -> f64 {
+    if (!is_finite(num) || !is_finite(den) || den == 0.0) {
+        return fallback
+    }
+    let out = num / den
+    if (is_finite(out)) { out } else { fallback }
+}
+
+pub fn approx_eq(a: f64, b: f64, tol: f64) -> bool {
+    if (!is_finite(a) || !is_finite(b)) { return false }
+    abs_f64(a - b) <= tol
+}
+
+pub fn floor_to_step(value: f64, step: f64) -> f64 {
+    if (!is_finite(value) || !is_finite(step) || step <= 0.0) {
+        return value
+    }
+    let q = std.f64.floor((value / step) + 1e-12) * step
+    if (is_finite(q)) { q } else { 0.0 }
+}
+
+pub fn ceil_to_step(value: f64, step: f64) -> f64 {
+    if (!is_finite(value) || !is_finite(step) || step <= 0.0) {
+        return value
+    }
+    let q = std.f64.ceil((value / step) - 1e-12) * step
+    if (is_finite(q)) { q } else { 0.0 }
+}
+
+pub fn round_to_step(value: f64, step: f64) -> f64 {
+    if (!is_finite(value) || !is_finite(step) || step <= 0.0) {
+        return value
+    }
+    let q = std.f64.round(value / step) * step
+    if (is_finite(q)) { q } else { 0.0 }
+}
+
+// Deterministic FNV-1a 64-bit hash (used for idempotent client_order_id).
+@overflow(wrap)
+pub fn fnv1a_64_bytes(bytes: [u8]) -> u64 {
+    let h: u64 = 14695981039346656037
+    let prime: u64 = 1099511628211
+    for i in 0u64..bytes.len() {
+        h = (h ^ bytes[i].to_u64()) * prime
+    }
+    h
+}
+
+pub fn fnv1a_64_str(s: str) -> u64 {
+    let b = std.bytes.of_str(s)
+    fnv1a_64_bytes(b.view_of())
+}
+
+pub fn u64_to_hex16(v: u64) -> str {
+    let digits = "0123456789abcdef"
+    let out = std.bytes.Bytes.with_capacity(16)
+    for k in 0u64..16 {
+        let shift = (15 - k) * 4
+        let nib = (v >> shift) & 15
+        out.push_byte(digits.byte(nib))
+    }
+    out.to_str() catch { std.Malformed { .. } => "0000000000000000" }
+}

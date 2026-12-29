@@ -1,0 +1,121 @@
+namespace vagus_core
+
+test "schema version" {
+    assert schema_version() == "1.0"
+}
+
+test "rng deterministic and range" {
+    let a = rng_seeded(42)
+    let b = rng_seeded(42)
+    let c = rng_seeded(43)
+    let same = true
+    let diff_count: u64 = 0
+    for _i in 0u64..16 {
+        let va = a.next_u64()
+        let vb = b.next_u64()
+        let vc = c.next_u64()
+        if (va != vb) { same = false }
+        if (va != vc) { diff_count += 1 }
+    }
+    assert same
+    assert diff_count > 0
+    let u = a.next_f64()
+    assert u >= 0.0 && u < 1.0
+    let idx = a.shuffle_indices(10)
+    assert idx.len() == 10
+    let seen: Vec<bool> = Vec.filled(10, false)
+    for v in idx {
+        assert v < 10
+        assert !seen[v]
+        seen[v] = true
+    }
+}
+
+test "utc time helpers" {
+    let d = timeframe_to_ns("1d")?
+    assert d == NS_PER_DAY
+    let h = timeframe_to_ns("1h")?
+    assert h == NS_PER_HOUR
+    let bad = try timeframe_to_ns("7x")
+    assert bad.is_err()
+    assert annualization_for_timeframe("1d", false) == 252.0
+    assert annualization_for_timeframe("1d", true) == 365.0
+    let bars: Vec<Bar> = [
+        Bar { open_ts_ns: 0, close_ts_ns: NS_PER_DAY, open: 100.0, high: 102.0, low: 99.0, close: 101.0, volume: 10.0, funding_rate_bps: 0.0 },
+        Bar { open_ts_ns: NS_PER_DAY, close_ts_ns: NS_PER_DAY * 2, open: 101.0, high: 104.0, low: 100.0, close: 103.0, volume: 12.0, funding_rate_bps: 0.0 },
+    ]
+    assert is_strictly_ascending(bars.view_of())
+    assert as_of_index(bars.view_of(), NS_PER_DAY - 1).is_none()
+    assert as_of_index(bars.view_of(), NS_PER_DAY) == .Some(0)
+    assert as_of_index(bars.view_of(), NS_PER_DAY * 2) == .Some(1)
+    assert as_of_index(bars.view_of(), NS_PER_DAY * 5) == .Some(1)
+}
+
+test "json roundtrip strategy and malformed refusal" {
+    let spec = StrategySpec {
+        schema_version: SCHEMA_VERSION,
+        id: "demo",
+        name: "Demo Strategy",
+        timeframe: "1d",
+        annualization_bars: 252.0,
+        initial_equity: 100000.0,
+        quote_currency: "USD",
+        rebalance_every_bars: 1,
+        fill_timing: "next_open",
+        slippage_bps: 4.0,
+        sleeves: [
+            SleeveSpec {
+                id: "s1",
+                name: "Trend",
+                kind: "trend_ema",
+                asset_class: "crypto_perp",
+                symbols: ["BTC-PERP"],
+                weight_frac: 1.0,
+                enabled: true,
+                params: [ParamKV { key: "fast_len", value: 12.0 }],
+            }
+        ],
+        risk: default_risk_config(),
+        venues: [default_venue_rule("BTC-PERP")],
+    }
+    let ok_valid = (try validate_strategy_spec(spec)).is_ok()
+    assert ok_valid
+    let encoded = encode_strategy_spec(spec)
+    let decoded = decode_strategy_spec(encoded) catch { _ => { assert false; return } }
+    assert decoded.id == "demo"
+    assert decoded.sleeves.len() == 1
+    assert sleeve_param(decoded.sleeves[0], "fast_len", 0.0) == 12.0
+    let bad = try decode_strategy_spec("{not valid json")
+    assert bad.is_err()
+    let bad_empty = try decode_account_state("")
+    assert bad_empty.is_err()
+    let bad_type = try decode_risk_config("{\"max_gross_leverage\":\"oops\"}")
+    assert bad_type.is_err()
+}
+
+test "health status wire strings and defaults" {
+    let g = RiskGauges {
+        margin_ratio: 0.75,
+        liq_buffer_pct: 0.80,
+        drawdown_vs_hwm_pct: 0.02,
+        gross_leverage: 1.2,
+        net_exposure: 0.4,
+        equity: 100000.0,
+        used_margin: 25000.0,
+        free_collateral: 75000.0,
+        health_status: .Throttled,
+    }
+    let j = std.json.encode(g)
+    assert j.contains("THROTTLED")
+    let d = std.json.decode<RiskGauges>(j) catch { _ => { assert false; return } }
+    assert d.health_status == .Throttled
+    assert health_status_str(d.health_status) == "THROTTLED"
+}
+
+test "minimal docs schema risk json decodes with defaults" {
+    let raw = "{\"max_gross_leverage\":1.5,\"max_net_leverage\":1.0,\"max_symbol_weight_frac\":0.35,\"max_sleeve_weight_frac\":0.65,\"target_annual_vol_frac\":0.15,\"vol_lookback_bars\":20,\"max_drawdown_halt_frac\":0.2,\"drawdown_throttle_start_frac\":0.1,\"drawdown_throttle_min_scale\":0.25,\"max_turnover_frac_per_bar\":0.5,\"min_trade_notional\":100.0}"
+    let rc = decode_risk_config(raw) catch { _ => { assert false; return } }
+    assert rc.max_gross_leverage == 1.5
+    assert rc.margin_ratio_floor == 0.0
+    assert !rc.kill_switch
+}

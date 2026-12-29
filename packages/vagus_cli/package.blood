@@ -2,12 +2,14 @@ Package {
     name: "vagus_cli"
     version: "0.1.0"
     entry: "vagus_cli.main"
-    caps: [.Clock, .Env, .Fs, .Stdio]
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [
         Dep { name: "vagus_core", source: .Path { path: "../vagus_core" }, caps: [] }
         Dep { name: "vagus_engine", source: .Path { path: "../vagus_engine" }, caps: [] }
         Dep { name: "vagus_risk", source: .Path { path: "../vagus_risk" }, caps: [] }
         Dep { name: "vagus_stats", source: .Path { path: "../vagus_stats" }, caps: [] }
         Dep { name: "vagus_report", source: .Path { path: "../vagus_report" }, caps: [] }
+        Dep { name: "vagus_server", source: .Path { path: "../vagus_server" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "vagus_mcp", source: .Path { path: "../vagus_mcp" }, caps: [.Clock, .Env, .Fs, .Stdio] }
     ]
 }

@@ -1,9 +1,10 @@
 namespace vagus_signals
 
-pub fn ready() -> bool {
-    vagus_core.schema_version() == "1.0"
+pub enum SignalsError {
+    InvalidInput { msg: str },
+    NoConvergence { msg: str },
 }
 
-test "signals ready" {
-    assert ready()
+pub fn ready() -> bool {
+    vagus_core.schema_version() == "1.0"
 }

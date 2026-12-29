@@ -1,0 +1,98 @@
+namespace vagus_core
+
+// Deterministic, pure, zero-allocation PRNG (SplitMix64 + Xorshift64*).
+// Identical bit-for-bit across native and wasm32 targets.
+
+@derive(std.Eq, Copy)
+pub struct Rng {
+    pub state: u64,
+}
+
+@overflow(wrap)
+fn splitmix64(x: u64) -> u64 {
+    let z = x + 0x9e3779b97f4a7c15
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+    z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+    z ^ (z >> 31)
+}
+
+pub fn rng_seeded(seed: u64) -> Rng {
+    let s = splitmix64(seed)
+    Rng { state: if (s == 0) { 0x9e3779b97f4a7c15 } else { s } }
+}
+
+@overflow(wrap)
+pub fn Rng.next_u64(mut r: Rng) -> u64 {
+    let x = r.state
+    x = x ^ (x >> 12)
+    x = x ^ (x << 25)
+    x = x ^ (x >> 27)
+    r.state = x
+    x * 0x2545f4914f6cdd1d
+}
+
+pub fn Rng.below(mut r: Rng, bound: u64) -> u64 {
+    if (bound <= 1) { return 0 }
+    // Rejection sampling for unbiased uniform integer in [0, bound).
+    let rem = std.u64.MAX % bound
+    let limit = std.u64.MAX - rem
+    loop () {
+        let v = r.next_u64()
+        if (v < limit) {
+            return v % bound
+        }
+    }
+}
+
+// Uniform f64 in [0.0, 1.0).
+pub fn Rng.next_f64(mut r: Rng) -> f64 {
+    let top53 = r.next_u64() >> 11
+    top53.to_f64() * (1.0 / 9007199254740992.0)
+}
+
+pub fn Rng.range_f64(mut r: Rng, lo: f64, hi: f64) -> f64 {
+    lo + (hi - lo) * r.next_f64()
+}
+
+// Standard normal via Box-Muller transform.
+pub fn Rng.next_normal(mut r: Rng) -> f64 {
+    let u1 = r.next_f64()
+    if (u1 < 1e-12) { u1 = 1e-12 }
+    let u2 = r.next_f64()
+    std.f64.sqrt(-2.0 * std.f64.ln(u1)) * std.f64.cos(std.f64.TAU * u2)
+}
+
+// Deterministic Fisher-Yates shuffle on u64 indices.
+pub fn Rng.shuffle_indices(mut r: Rng, n: u64) -> Vec<u64> {
+    let idx: Vec<u64> = Vec.with_capacity(n)
+    for i in 0u64..n {
+        idx.push(i)
+    }
+    if (n <= 1) { return idx }
+    let i: u64 = n - 1
+    while (i > 0) {
+        let j = r.below(i + 1)
+        if (i != j) {
+            let tmp = idx[i]
+            idx[i] = idx[j]
+            idx[j] = tmp
+        }
+        i -= 1
+    }
+    idx
+}
+
+pub fn Rng.shuffle_f64(mut r: Rng, mut xs: [f64]) {
+    let n = xs.len()
+    if (n <= 1) { return }
+    let i: u64 = n - 1
+    while (i > 0) {
+        let j = r.below(i + 1)
+        if (i != j) {
+            let tmp = xs[i]
+            xs[i] = xs[j]
+            xs[j] = tmp
+        }
+        i -= 1
+    }
+}

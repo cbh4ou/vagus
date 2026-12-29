@@ -1,0 +1,252 @@
+namespace vagus_signals
+
+// Statistical distributions, portfolio performance metrics, and Deflated Sharpe Ratio.
+
+pub const INV_SQRT_2PI: f64 = 0.3989422804014327
+pub const INV_SQRT_2: f64 = 0.7071067811865475
+pub const EULER_GAMMA: f64 = 0.5772156649015329
+
+pub fn normal_pdf(x: f64) -> f64 {
+    if (!vagus_core.is_finite(x)) { return 0.0 }
+    INV_SQRT_2PI * std.f64.exp(-0.5 * x * x)
+}
+
+pub fn normal_cdf(x: f64) -> f64 {
+    if (!vagus_core.is_finite(x)) { return 0.5 }
+    0.5 * (1.0 + std.f64.erf(x * INV_SQRT_2))
+}
+
+// Inverse standard normal CDF (Acklam rational approximation + 2 Halley steps).
+pub fn inv_normal_cdf(p_in: f64) -> f64 {
+    let p = vagus_core.clamp_f64(p_in, 1e-12, 1.0 - 1e-12)
+    let a1 = -39.69683028665376
+    let a2 = 220.9460984245205
+    let a3 = -275.9285104469687
+    let a4 = 138.3577518672690
+    let a5 = -30.66479806614716
+    let a6 = 2.506628277459239
+
+    let b1 = -54.47609879822406
+    let b2 = 161.5858368580409
+    let b3 = -155.6989798598866
+    let b4 = 66.80131188771972
+    let b5 = -13.28068155288572
+
+    let c1 = -0.007784894002430293
+    let c2 = -0.3223964580411365
+    let c3 = -2.400758277161838
+    let c4 = -2.549732539343734
+    let c5 = 4.374664141464968
+    let c6 = 2.938163982698783
+
+    let d1 = 0.007784695709041462
+    let d2 = 0.3224671290700398
+    let d3 = 2.445134137142996
+    let d4 = 3.754408661907416
+
+    let p_low = 0.02425
+    let p_high = 1.0 - p_low
+
+    let x = if (p < p_low) {
+        let q = std.f64.sqrt(-2.0 * std.f64.ln(p))
+        (((((c1 * q + c2) * q + c3) * q + c4) * q + c5) * q + c6) /
+            ((((d1 * q + d2) * q + d3) * q + d4) * q + 1.0)
+    } else if (p <= p_high) {
+        let q = p - 0.5
+        let r = q * q
+        (((((a1 * r + a2) * r + a3) * r + a4) * r + a5) * r + a6) * q /
+            (((((b1 * r + b2) * r + b3) * r + b4) * r + b5) * r + 1.0)
+    } else {
+        let q = std.f64.sqrt(-2.0 * std.f64.ln(1.0 - p))
+        -(((((c1 * q + c2) * q + c3) * q + c4) * q + c5) * q + c6) /
+            ((((d1 * q + d2) * q + d3) * q + d4) * q + 1.0)
+    }
+
+    // One Newton-Raphson refinement step.
+    let e = normal_cdf(x) - p
+    let pdf = normal_pdf(x)
+    if (pdf > 1e-15) {
+        x = x - e / pdf
+    }
+    x
+}
+
+pub fn mean(xs: [f64]) -> f64 {
+    if (xs.len() == 0) { return 0.0 }
+    let s = 0.0
+    for x in xs {
+        s += vagus_core.finite_or(x, 0.0)
+    }
+    s / xs.len().to_f64()
+}
+
+pub fn variance(xs: [f64], sample: bool) -> f64 {
+    let n = xs.len()
+    if (n == 0 || (sample && n < 2)) { return 0.0 }
+    let m = mean(xs)
+    let acc = 0.0
+    for x in xs {
+        let d = vagus_core.finite_or(x, m) - m
+        acc += d * d
+    }
+    let den = if (sample) { (n - 1).to_f64() } else { n.to_f64() }
+    vagus_core.safe_div(acc, den, 0.0)
+}
+
+pub fn stddev(xs: [f64], sample: bool) -> f64 {
+    let v = variance(xs, sample)
+    if (v <= 0.0) { 0.0 } else { std.f64.sqrt(v) }
+}
+
+pub fn skewness(xs: [f64]) -> f64 {
+    let n = xs.len()
+    if (n < 3) { return 0.0 }
+    let m = mean(xs)
+    let sd = stddev(xs, false)
+    if (sd <= 1e-15) { return 0.0 }
+    let m3 = 0.0
+    for x in xs {
+        let z = (vagus_core.finite_or(x, m) - m) / sd
+        m3 += z * z * z
+    }
+    m3 / n.to_f64()
+}
+
+// Excess kurtosis (0.0 for normal distribution).
+pub fn excess_kurtosis(xs: [f64]) -> f64 {
+    let n = xs.len()
+    if (n < 4) { return 0.0 }
+    let m = mean(xs)
+    let sd = stddev(xs, false)
+    if (sd <= 1e-15) { return 0.0 }
+    let m4 = 0.0
+    for x in xs {
+        let z = (vagus_core.finite_or(x, m) - m) / sd
+        let z2 = z * z
+        m4 += z2 * z2
+    }
+    (m4 / n.to_f64()) - 3.0
+}
+
+pub fn cagr(initial_equity: f64, final_equity: f64, n_bars: u64, annualization_bars: f64) -> f64 {
+    if (initial_equity <= 0.0 || final_equity <= 0.0 || n_bars == 0 || annualization_bars <= 0.0) {
+        return 0.0
+    }
+    let years = n_bars.to_f64() / annualization_bars
+    if (years <= 1e-12) { return 0.0 }
+    let ratio = final_equity / initial_equity
+    let val = std.f64.pow(ratio, 1.0 / years) - 1.0
+    vagus_core.finite_or(val, 0.0)
+}
+
+pub fn annual_vol(returns: [f64], annualization_bars: f64) -> f64 {
+    if (returns.len() < 2 || annualization_bars <= 0.0) { return 0.0 }
+    stddev(returns, true) * std.f64.sqrt(annualization_bars)
+}
+
+pub fn sharpe(returns: [f64], annualization_bars: f64, rf_per_bar: f64) -> f64 {
+    if (returns.len() < 2 || annualization_bars <= 0.0) { return 0.0 }
+    let m = mean(returns) - rf_per_bar
+    let sd = stddev(returns, true)
+    if (sd <= 1e-15) { return 0.0 }
+    vagus_core.finite_or((m / sd) * std.f64.sqrt(annualization_bars), 0.0)
+}
+
+pub fn sortino(returns: [f64], annualization_bars: f64, mar_per_bar: f64) -> f64 {
+    let n = returns.len()
+    if (n < 2 || annualization_bars <= 0.0) { return 0.0 }
+    let m = mean(returns) - mar_per_bar
+    let dd_sq = 0.0
+    for r in returns {
+        let diff = vagus_core.finite_or(r, mar_per_bar) - mar_per_bar
+        if (diff < 0.0) {
+            dd_sq += diff * diff
+        }
+    }
+    let down_dev = std.f64.sqrt(dd_sq / n.to_f64())
+    if (down_dev <= 1e-15) { return 0.0 }
+    vagus_core.finite_or((m / down_dev) * std.f64.sqrt(annualization_bars), 0.0)
+}
+
+// Returns (max_drawdown_frac, max_underwater_bars).
+pub fn max_drawdown(equity_curve: [f64]) -> (f64, u64) {
+    if (equity_curve.len() == 0) { return (0.0, 0) }
+    let peak = vagus_core.finite_or(equity_curve[0], 0.0)
+    let max_dd = 0.0
+    let max_uw: u64 = 0
+    let cur_uw: u64 = 0
+    for eq_raw in equity_curve {
+        let eq = vagus_core.finite_or(eq_raw, peak)
+        if (eq >= peak) {
+            peak = eq
+            cur_uw = 0
+        } else {
+            cur_uw += 1
+            if (cur_uw > max_uw) { max_uw = cur_uw }
+            if (peak > 0.0) {
+                let dd = (peak - eq) / peak
+                if (dd > max_dd) { max_dd = dd }
+            }
+        }
+    }
+    (vagus_core.clamp_f64(max_dd, 0.0, 1.0), max_uw)
+}
+
+pub fn calmar(cagr_frac: f64, max_dd_frac: f64) -> f64 {
+    if (!vagus_core.is_finite(max_dd_frac) || max_dd_frac <= 1e-12) { return 0.0 }
+    vagus_core.safe_div(cagr_frac, max_dd_frac, 0.0)
+}
+
+pub fn win_rate(pnls: [f64]) -> f64 {
+    if (pnls.len() == 0) { return 0.0 }
+    let wins: u64 = 0
+    for p in pnls {
+        if (p > 0.0) { wins += 1 }
+    }
+    wins.to_f64() / pnls.len().to_f64()
+}
+
+pub fn profit_factor(pnls: [f64]) -> f64 {
+    let gross_win = 0.0
+    let gross_loss = 0.0
+    for p in pnls {
+        if (p > 0.0) {
+            gross_win += p
+        } else if (p < 0.0) {
+            gross_loss += -p
+        }
+    }
+    if (gross_loss <= 1e-15) {
+        if (gross_win > 0.0) { return 99.0 }
+        return 0.0
+    }
+    vagus_core.safe_div(gross_win, gross_loss, 0.0)
+}
+
+// Bailey & Lopez de Prado (2014) Deflated Sharpe Ratio probability in [0, 1].
+// observed_sr is per-bar Sharpe ratio (not annualized); n_trials >= 1; n_obs >= 2.
+pub fn deflated_sharpe(
+    observed_sr: f64,
+    n_trials: u64,
+    n_obs: u64,
+    skew: f64,
+    excess_kurt: f64,
+) -> f64 {
+    if (n_obs < 3 || !vagus_core.is_finite(observed_sr)) { return 0.5 }
+    let trials = if (n_trials < 1) { 1 } else { n_trials }
+    let sr_star = if (trials <= 1) {
+        0.0
+    } else {
+        let nf = trials.to_f64()
+        let z1 = inv_normal_cdf(1.0 - 1.0 / nf)
+        let z2 = inv_normal_cdf(1.0 - 1.0 / (nf * std.f64.E))
+        let denom_var = std.f64.sqrt(1.0 / (n_obs - 1).to_f64())
+        ((1.0 - EULER_GAMMA) * z1 + EULER_GAMMA * z2) * denom_var
+    }
+    // Non-normality variance correction (kurt = excess_kurt + 3).
+    let kurt = excess_kurt + 3.0
+    let v_term = 1.0 - skew * observed_sr + ((kurt - 1.0) / 4.0) * observed_sr * observed_sr
+    let v_clamped = if (v_term < 1e-8) { 1e-8 } else { v_term }
+    let z = ((observed_sr - sr_star) * std.f64.sqrt((n_obs - 1).to_f64())) / std.f64.sqrt(v_clamped)
+    vagus_core.clamp_f64(normal_cdf(z), 0.0, 1.0)
+}

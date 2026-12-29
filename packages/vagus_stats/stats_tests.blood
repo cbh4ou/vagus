@@ -1,0 +1,133 @@
+namespace vagus_stats
+
+fn mk_series(sym: str, asset_class: str, n_bars: u64, seed: u64, drift: f64, vol: f64) -> vagus_core.BarSeries {
+    let rng = vagus_core.rng_seeded(seed)
+    let bars: Vec<vagus_core.Bar> = Vec.with_capacity(n_bars)
+    let px = 100.0
+    let base_ts: i64 = 1735689600000000000
+    for i in 0u64..n_bars {
+        let r = drift + vol * rng.next_normal()
+        let open = px
+        let close = vagus_core.max_f64(open * (1.0 + r), 1.0)
+        let hi = vagus_core.max_f64(open, close) * 1.005
+        let lo = vagus_core.max_f64(vagus_core.min_f64(open, close) * 0.995, 0.5)
+        bars.push(vagus_core.Bar {
+            open_ts_ns: base_ts + i.to_i64() * vagus_core.NS_PER_DAY,
+            close_ts_ns: base_ts + (i + 1).to_i64() * vagus_core.NS_PER_DAY,
+            open: open,
+            high: hi,
+            low: lo,
+            close: close,
+            volume: 10000.0,
+            funding_rate_bps: 0.0,
+        })
+        px = close
+    }
+    vagus_core.BarSeries {
+        symbol: sym.clone(),
+        asset_class: asset_class.clone(),
+        timeframe: "1d",
+        bars: bars,
+    }
+}
+
+fn mk_spec() -> vagus_core.StrategySpec {
+    vagus_core.StrategySpec {
+        schema_version: vagus_core.SCHEMA_VERSION,
+        id: "stats_test",
+        name: "Stats Test",
+        timeframe: "1d",
+        annualization_bars: 252.0,
+        initial_equity: 100000.0,
+        quote_currency: "USD",
+        rebalance_every_bars: 1,
+        fill_timing: "next_open",
+        slippage_bps: 2.0,
+        sleeves: [
+            vagus_core.SleeveSpec {
+                id: "trend",
+                name: "Trend",
+                kind: "trend_ema",
+                asset_class: "crypto_perp",
+                symbols: ["BTC-PERP", "ETH-PERP"],
+                weight_frac: 1.0,
+                enabled: true,
+                params: [
+                    vagus_core.ParamKV { key: "fast_len", value: 4.0 },
+                    vagus_core.ParamKV { key: "slow_len", value: 12.0 },
+                ],
+            }
+        ],
+        risk: vagus_core.default_risk_config(),
+        venues: [
+            vagus_core.default_venue_rule("BTC-PERP"),
+            vagus_core.default_venue_rule("ETH-PERP"),
+        ],
+    }
+}
+
+test "stats ready" {
+    assert ready()
+}
+
+test "synchronized permutation preserves validity and OHLC invariants" {
+    let s1 = mk_series("BTC-PERP", "crypto_perp", 40, 10, 0.002, 0.03)
+    let s2 = mk_series("ETH-PERP", "crypto_perp", 40, 20, 0.001, 0.035)
+    let list: Vec<vagus_core.BarSeries> = [s1, s2]
+    let p = permute_series_synchronized(list.view_of(), 999, 1)
+    assert p.len() == 2
+    assert p[0].bars.len() == 40
+    assert p[1].bars.len() == 40
+    for s in p {
+        assert vagus_core.is_strictly_ascending(s.bars.view_of())
+        for b in s.bars {
+            assert b.open > 0.0 && b.close > 0.0 && b.low > 0.0
+            assert b.high + 1e-9 >= vagus_core.max_f64(b.open, b.close)
+            assert b.low - 1e-9 <= vagus_core.min_f64(b.open, b.close)
+        }
+    }
+}
+
+test "IS-MCPT deterministic seed reproducibility and histogram" {
+    let spec = mk_spec()
+    let list: Vec<vagus_core.BarSeries> = [
+        mk_series("BTC-PERP", "crypto_perp", 50, 1, 0.004, 0.025),
+        mk_series("ETH-PERP", "crypto_perp", 50, 2, 0.002, 0.028),
+    ]
+    let r1 = run_is_mcpt(spec, list.view_of(), 10, 12345, 1, "sharpe", 0.05)
+    let r2 = run_is_mcpt(spec, list.view_of(), 10, 12345, 1, "sharpe", 0.05)
+    assert r1.seed == 12345
+    assert vagus_core.approx_eq(r1.observed_score, r2.observed_score, 1e-12)
+    assert vagus_core.approx_eq(r1.p_value, r2.p_value, 1e-12)
+    assert vagus_core.approx_eq(r1.null_mean, r2.null_mean, 1e-12)
+    assert r1.p_value > 0.0 && r1.p_value <= 1.0
+    assert r1.deflated_sharpe >= 0.0 && r1.deflated_sharpe <= 1.0
+    assert r1.null_scores_sample.len() == 10
+
+    let total_bin_count: u64 = 0
+    for b in r1.histogram {
+        total_bin_count += b.count
+    }
+    assert total_bin_count == 10
+}
+
+test "WF-MCPT walk forward summary and attribution rollup" {
+    let spec = mk_spec()
+    let list: Vec<vagus_core.BarSeries> = [
+        mk_series("BTC-PERP", "crypto_perp", 60, 5, 0.003, 0.02),
+        mk_series("ETH-PERP", "crypto_perp", 60, 6, 0.001, 0.022),
+    ]
+    let wf = run_wf_mcpt(spec, list.view_of(), 5, 777, 20, 15, 10, "sharpe", 0.05)
+    assert wf.p_value > 0.0 && wf.p_value <= 1.0
+    if (wf.wf_summary is .Some(ws)) {
+        assert ws.fold_count >= 2
+        assert ws.folds.len() == ws.fold_count
+    } else {
+        assert false
+    }
+
+    let bt = vagus_engine.run_backtest(spec, list.view_of())
+    let attr = rollup_attribution(bt)
+    assert !attr.by_sleeve.is_empty()
+    assert attr.friction.total_friction >= 0.0
+}

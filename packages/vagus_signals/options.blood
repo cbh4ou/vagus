@@ -1,0 +1,134 @@
+namespace vagus_signals
+
+// Black-Scholes European option pricing, Greeks, and implied volatility solver.
+
+@derive(std.Eq, Copy)
+pub enum OptionKind {
+    Call,
+    Put,
+}
+
+@derive(std.Json, Copy)
+pub struct BsGreeks {
+    pub price: f64,
+    pub delta: f64,
+    pub gamma: f64,
+    pub vega: f64,
+    pub theta: f64,
+    pub rho: f64,
+}
+
+fn d1_d2(spot: f64, strike: f64, t_years: f64, rate: f64, vol: f64) -> (f64, f64) {
+    let sqrt_t = std.f64.sqrt(t_years)
+    let denom = vol * sqrt_t
+    let d1 = (std.f64.ln(spot / strike) + (rate + 0.5 * vol * vol) * t_years) / denom
+    (d1, d1 - denom)
+}
+
+pub fn bs_price(kind: OptionKind, spot: f64, strike: f64, t_years: f64, rate: f64, vol: f64) -> f64 {
+    if (spot <= 0.0 || strike <= 0.0 || !vagus_core.is_finite(spot) || !vagus_core.is_finite(strike)) {
+        return 0.0
+    }
+    if (t_years <= 0.0 || vol <= 1e-12) {
+        let df = std.f64.exp(-rate * vagus_core.max_f64(t_years, 0.0))
+        return match kind {
+            .Call => vagus_core.max_f64(spot - strike * df, 0.0),
+            .Put => vagus_core.max_f64(strike * df - spot, 0.0),
+        }
+    }
+    let (d1, d2) = d1_d2(spot, strike, t_years, rate, vol)
+    let df = std.f64.exp(-rate * t_years)
+    match kind {
+        .Call => spot * normal_cdf(d1) - strike * df * normal_cdf(d2),
+        .Put => strike * df * normal_cdf(-d2) - spot * normal_cdf(-d1),
+    }
+}
+
+pub fn bs_greeks(kind: OptionKind, spot: f64, strike: f64, t_years: f64, rate: f64, vol: f64) -> BsGreeks {
+    if (spot <= 0.0 || strike <= 0.0 || t_years <= 0.0 || vol <= 1e-12) {
+        let p = bs_price(kind, spot, strike, t_years, rate, vol)
+        let d = match kind {
+            .Call => if (spot > strike) { 1.0 } else { 0.0 },
+            .Put => if (spot < strike) { -1.0 } else { 0.0 },
+        }
+        return BsGreeks { price: p, delta: d, gamma: 0.0, vega: 0.0, theta: 0.0, rho: 0.0 }
+    }
+    let sqrt_t = std.f64.sqrt(t_years)
+    let (d1, d2) = d1_d2(spot, strike, t_years, rate, vol)
+    let df = std.f64.exp(-rate * t_years)
+    let pdf1 = normal_pdf(d1)
+    let nd1 = normal_cdf(d1)
+    let nd2 = normal_cdf(d2)
+    let n_neg_d1 = normal_cdf(-d1)
+    let n_neg_d2 = normal_cdf(-d2)
+
+    let gamma = pdf1 / (spot * vol * sqrt_t)
+    let vega = spot * pdf1 * sqrt_t
+    match kind {
+        .Call => BsGreeks {
+            price: spot * nd1 - strike * df * nd2,
+            delta: nd1,
+            gamma: gamma,
+            vega: vega,
+            theta: -(spot * pdf1 * vol) / (2.0 * sqrt_t) - rate * strike * df * nd2,
+            rho: strike * t_years * df * nd2,
+        },
+        .Put => BsGreeks {
+            price: strike * df * n_neg_d2 - spot * n_neg_d1,
+            delta: nd1 - 1.0,
+            gamma: gamma,
+            vega: vega,
+            theta: -(spot * pdf1 * vol) / (2.0 * sqrt_t) + rate * strike * df * n_neg_d2,
+            rho: -strike * t_years * df * n_neg_d2,
+        },
+    }
+}
+
+// Implied volatility via safeguarded Newton-Raphson with bisection fallback.
+pub fn bs_implied_vol(
+    kind: OptionKind,
+    spot: f64,
+    strike: f64,
+    t_years: f64,
+    rate: f64,
+    market_price: f64,
+) -> f64 fails { SignalsError } {
+    if (spot <= 0.0 || strike <= 0.0 || t_years <= 0.0 || market_price < 0.0) {
+        fail .InvalidInput { msg: "invalid Black-Scholes parameters" }
+    }
+    let df = std.f64.exp(-rate * t_years)
+    let lo_bound = match kind {
+        .Call => vagus_core.max_f64(spot - strike * df, 0.0),
+        .Put => vagus_core.max_f64(strike * df - spot, 0.0),
+    }
+    let hi_bound = match kind {
+        .Call => spot,
+        .Put => strike * df,
+    }
+    if (market_price < lo_bound - 1e-9 || market_price > hi_bound + 1e-9) {
+        fail .InvalidInput { msg: "market_price outside arbitrage bounds" }
+    }
+
+    let lo = 1e-5
+    let hi = 5.0
+    let vol = 0.25
+    for _iter in 0u64..100 {
+        let g = bs_greeks(kind, spot, strike, t_years, rate, vol)
+        let diff = g.price - market_price
+        if (vagus_core.abs_f64(diff) < 1e-9) {
+            return vol
+        }
+        if (diff < 0.0) { lo = vol } else { hi = vol }
+        let next = if (g.vega > 1e-12) { vol - diff / g.vega } else { 0.5 * (lo + hi) }
+        if (next <= lo || next >= hi || !vagus_core.is_finite(next)) {
+            next = 0.5 * (lo + hi)
+        }
+        if (vagus_core.abs_f64(next - vol) < 1e-10) {
+            return next
+        }
+        vol = next
+    }
+    let final_err = vagus_core.abs_f64(bs_price(kind, spot, strike, t_years, rate, vol) - market_price)
+    if (final_err < 1e-5) { return vol }
+    fail .NoConvergence { msg: "implied volatility did not converge" }
+}

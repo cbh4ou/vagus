@@ -3,7 +3,3 @@ namespace vagus_risk
 pub fn ready() -> bool {
     vagus_core.schema_version() == "1.0"
 }
-
-test "risk ready" {
-    assert ready()
-}

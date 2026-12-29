@@ -1,0 +1,488 @@
+namespace vagus_engine
+
+// Strictly 1-bar causal multi-sleeve backtester with Vagal Brake integration,
+// drifted weights, spot/perp fees, funding accruals, tiered slippage, benchmarks,
+// and PnL attribution (sleeve, asset, regime, friction).
+
+fn tiered_slippage_bps(base_bps: f64, notional: f64, bar_dollar_vol: f64) -> f64 {
+    let base = vagus_core.max_f64(base_bps, 0.0)
+    if (bar_dollar_vol <= 1.0 || notional <= 0.0) {
+        return base
+    }
+    let ratio = notional / bar_dollar_vol
+    let impact = 2.0 * std.f64.sqrt(ratio)
+    base + vagus_core.clamp_f64(impact, 0.0, 50.0)
+}
+
+fn find_sym_idx(symbols: [str], target: str) -> Option<u64> {
+    for i in 0u64..symbols.len() {
+        if (symbols[i] == target) { return .Some(i) }
+    }
+    .None
+}
+
+fn find_regime_idx(regimes: [vagus_core.RegimeAttribution], label: str) -> Option<u64> {
+    for i in 0u64..regimes.len() {
+        if (regimes[i].regime == label) { return .Some(i) }
+    }
+    .None
+}
+
+fn build_account_snapshot(
+    ts_ns: i64,
+    cash: f64,
+    peak_equity: f64,
+    realized_pnl: f64,
+    fees_paid: f64,
+    funding_paid: f64,
+    halted: bool,
+    symbols: [str],
+    qtys: [f64],
+    avg_entries: [f64],
+    marks: [f64],
+) -> vagus_core.AccountState {
+    let positions: Vec<vagus_core.PositionState> = []
+    let unreal_total = 0.0
+    for i in 0u64..symbols.len() {
+        let q = qtys[i]
+        if (vagus_core.abs_f64(q) <= 1e-12) { continue }
+        let px = marks[i]
+        let entry = if (avg_entries[i] > 0.0) { avg_entries[i] } else { px }
+        let notional = q * px
+        let upnl = (px - entry) * q
+        unreal_total += upnl
+        positions.push(vagus_core.PositionState {
+            symbol: symbols[i].clone(),
+            sleeve_id: "aggregate",
+            qty: q,
+            avg_entry_price: entry,
+            mark_price: px,
+            notional: notional,
+            unrealized_pnl: upnl,
+        })
+    }
+    let equity = cash + unreal_total
+    let peak = vagus_core.max_f64(peak_equity, equity)
+    let dd = if (peak > 0.0) { vagus_core.clamp_f64((peak - equity) / peak, 0.0, 1.0) } else { 0.0 }
+    vagus_core.AccountState {
+        as_of_ts_ns: ts_ns,
+        cash: cash,
+        equity: equity,
+        peak_equity: peak,
+        drawdown_frac: dd,
+        realized_pnl: realized_pnl,
+        unrealized_pnl: unreal_total,
+        fees_paid: fees_paid,
+        funding_paid: funding_paid,
+        halted: halted,
+        positions: positions,
+    }
+}
+
+fn compute_benchmark_ew(m: MarketView, annualization_bars: f64) -> (f64, f64) {
+    if (m.n_bars < 2 || m.n_syms == 0) { return (0.0, 0.0) }
+    let eq = 1.0
+    let rets: Vec<f64> = Vec.with_capacity(m.n_bars - 1)
+    for t in 1u64..m.n_bars {
+        let sum_r = 0.0
+        let count: u64 = 0
+        for s in 0u64..m.n_syms {
+            let p0 = market_close(m, s, t - 1)
+            let p1 = market_close(m, s, t)
+            if (p0 > 0.0 && p1 > 0.0) {
+                sum_r += (p1 - p0) / p0
+                count += 1
+            }
+        }
+        let br = if (count > 0) { sum_r / count.to_f64() } else { 0.0 }
+        eq = eq * (1.0 + br)
+        rets.push(br)
+    }
+    (eq - 1.0, vagus_signals.sharpe(rets.view_of(), annualization_bars, 0.0))
+}
+
+pub fn run_backtest(
+    spec: vagus_core.StrategySpec,
+    series_list: [vagus_core.BarSeries],
+) -> vagus_core.BacktestResult {
+    let root = compile_strategy_spec(spec)
+    run_backtest_ast(spec, root, series_list)
+}
+
+pub fn run_backtest_ast(
+    spec: vagus_core.StrategySpec,
+    root_node: StrategyNode,
+    series_list: [vagus_core.BarSeries],
+) -> vagus_core.BacktestResult {
+    let m = build_market_view(series_list)
+    let warnings: Vec<str> = []
+    let n_bars = m.n_bars
+    let n_syms = m.n_syms
+    let init_eq = vagus_core.max_f64(spec.initial_equity, 1.0)
+    let use_next_open = spec.fill_timing != "next_close"
+    let rebal_every = if (spec.rebalance_every_bars < 1) { 1 } else { spec.rebalance_every_bars }
+
+    if (n_bars == 0 || n_syms == 0) {
+        warnings.push("empty market series")
+        let empty_acct = vagus_core.empty_account_state(0, init_eq)
+        return vagus_core.BacktestResult {
+            schema_version: vagus_core.SCHEMA_VERSION,
+            strategy_id: spec.id.clone(),
+            start_ts_ns: 0,
+            end_ts_ns: 0,
+            bars_evaluated: 0,
+            initial_equity: init_eq,
+            final_equity: init_eq,
+            metrics: vagus_core.PerfMetrics {
+                total_return_frac: 0.0, cagr_frac: 0.0, annual_vol_frac: 0.0,
+                sharpe: 0.0, sortino: 0.0, calmar: 0.0,
+                max_drawdown_frac: 0.0, max_drawdown_bars: 0,
+                win_rate_frac: 0.0, profit_factor: 0.0, avg_trade_return_bps: 0.0,
+                total_turnover_frac: 0.0, total_fees: 0.0, total_funding: 0.0,
+                total_slippage: 0.0, trade_count: 0,
+            },
+            equity_curve: [],
+            trades: [],
+            sleeve_metrics: [],
+            final_account: empty_acct,
+            warnings: warnings,
+            attribution: .None,
+            benchmark_return_frac: 0.0,
+            benchmark_sharpe: 0.0,
+            risk_gauges: .None,
+        }
+    }
+
+    let cash = init_eq
+    let peak_equity = init_eq
+    let realized_pnl = 0.0
+    let total_fees = 0.0
+    let total_funding = 0.0
+    let total_slippage = 0.0
+    let total_turnover = 0.0
+    let halted = false
+
+    let qtys: Vec<f64> = Vec.filled(n_syms, 0.0)
+    let avg_entries: Vec<f64> = Vec.filled(n_syms, 0.0)
+    let marks: Vec<f64> = Vec.filled(n_syms, 0.0)
+
+    let equity_curve: Vec<vagus_core.EquityPoint> = Vec.with_capacity(n_bars)
+    let eq_vals: Vec<f64> = Vec.with_capacity(n_bars)
+    let bar_rets: Vec<f64> = Vec.with_capacity(n_bars)
+    let trades: Vec<vagus_core.TradeFill> = []
+    let trade_pnls: Vec<f64> = []
+    let trade_ret_bps: Vec<f64> = []
+
+    // Per-asset attribution accumulators.
+    let asset_realized: Vec<f64> = Vec.filled(n_syms, 0.0)
+    let asset_fees: Vec<f64> = Vec.filled(n_syms, 0.0)
+    let asset_funding: Vec<f64> = Vec.filled(n_syms, 0.0)
+    let asset_slip: Vec<f64> = Vec.filled(n_syms, 0.0)
+    let asset_turn: Vec<f64> = Vec.filled(n_syms, 0.0)
+    let asset_trades: Vec<u64> = Vec.filled(n_syms, 0)
+    let regime_stats: Vec<vagus_core.RegimeAttribution> = []
+
+    let pending_intents: Vec<vagus_core.TradeIntent> = []
+    let eval_state = eval_state_new()
+    let prev_equity = init_eq
+    let current_regime = "init"
+
+    for t in 0u64..n_bars {
+        let ts = m.timestamps[t]
+
+        // 1. Execute pending orders from close of bar t - 1 (strictly 1-bar causal delay).
+        if (!pending_intents.is_empty()) {
+            let cur_eq_pre = prev_equity
+            for it in pending_intents {
+                let .Some(si) = find_sym_idx(m.symbols.view_of(), it.symbol) else { continue }
+                let raw_px = if (use_next_open) { market_open(m, si, t) } else { market_close(m, si, t) }
+                if (raw_px <= 0.0) { continue }
+                let vr = vagus_risk.resolve_venue(spec.venues.view_of(), it.symbol)
+                let bar_dvol = market_volume(m, si, t) * raw_px
+                let slip_bps = tiered_slippage_bps(spec.slippage_bps, it.qty * raw_px, bar_dvol)
+                let side_sign = if (it.side == "buy") { 1.0 } else { -1.0 }
+                let fill_px = raw_px * (1.0 + side_sign * (slip_bps / 10000.0))
+                let slip_cost = vagus_core.abs_f64(fill_px - raw_px) * it.qty
+                let notional = it.qty * fill_px
+                let fee = notional * (vr.taker_fee_bps / 10000.0)
+
+                let signed_dq = side_sign * it.qty
+                let old_q = qtys[si]
+                let new_q = old_q + signed_dq
+                let rpnl = 0.0
+
+                if (old_q * signed_dq < 0.0) {
+                    // Closing or reducing existing position.
+                    let closed_q = vagus_core.min_f64(vagus_core.abs_f64(old_q), it.qty)
+                    let old_sign = if (old_q > 0.0) { 1.0 } else { -1.0 }
+                    rpnl = (fill_px - avg_entries[si]) * old_sign * closed_q
+                    realized_pnl += rpnl
+                    cash += rpnl
+                    if (vagus_core.abs_f64(new_q) <= 1e-12) {
+                        avg_entries[si] = 0.0
+                        new_q = 0.0
+                    } else if (old_q * new_q < 0.0) {
+                        // Flipped past zero.
+                        avg_entries[si] = fill_px
+                    }
+                    trade_pnls.push(rpnl - fee)
+                    if (avg_entries[si] > 0.0 || closed_q * raw_px > 0.0) {
+                        trade_ret_bps.push(((rpnl - fee) / (closed_q * raw_px)) * 10000.0)
+                    }
+                } else {
+                    // Opening or adding to position: update VWAP entry.
+                    let abs_old = vagus_core.abs_f64(old_q)
+                    let abs_new = vagus_core.abs_f64(new_q)
+                    if (abs_new > 1e-12) {
+                        avg_entries[si] = (abs_old * avg_entries[si] + it.qty * fill_px) / abs_new
+                    }
+                }
+                qtys[si] = new_q
+                cash -= fee
+                total_fees += fee
+                total_slippage += slip_cost
+                let turn_f = if (cur_eq_pre > 0.0) { notional / cur_eq_pre } else { 0.0 }
+                total_turnover += turn_f
+
+                asset_realized[si] = asset_realized[si] + rpnl
+                asset_fees[si] = asset_fees[si] + fee
+                asset_slip[si] = asset_slip[si] + slip_cost
+                asset_turn[si] = asset_turn[si] + turn_f
+                asset_trades[si] = asset_trades[si] + 1
+
+                trades.push(vagus_core.TradeFill {
+                    ts_ns: ts,
+                    symbol: it.symbol.clone(),
+                    sleeve_id: "aggregate",
+                    side: it.side.clone(),
+                    qty: it.qty,
+                    fill_price: fill_px,
+                    notional: notional,
+                    fee: fee,
+                    slippage_cost: slip_cost,
+                    realized_pnl: rpnl,
+                })
+            }
+            pending_intents = []
+        }
+
+        // 2. Mark to bar t close & accrue perp funding.
+        let gross_not = 0.0
+        let net_not = 0.0
+        let unreal = 0.0
+        for s in 0u64..n_syms {
+            let c = market_close(m, s, t)
+            if (c > 0.0) { marks[s] = c }
+            let q = qtys[s]
+            if (vagus_core.abs_f64(q) <= 1e-12) { continue }
+            let px = marks[s]
+            let notional = q * px
+            gross_not += vagus_core.abs_f64(notional)
+            net_not += notional
+            let entry = if (avg_entries[s] > 0.0) { avg_entries[s] } else { px }
+            unreal += (px - entry) * q
+
+            let vr = vagus_risk.resolve_venue(spec.venues.view_of(), m.symbols[s])
+            if (vagus_core.is_perp_venue(vr)) {
+                let fb = market_funding_bps(m, s, t)
+                if (fb != 0.0) {
+                    let f_cost = notional * (fb / 10000.0)
+                    cash -= f_cost
+                    total_funding += f_cost
+                    asset_funding[s] = asset_funding[s] + f_cost
+                }
+            }
+        }
+
+        let eq_now = cash + unreal
+        if (eq_now > peak_equity) { peak_equity = eq_now }
+        let dd_now = if (peak_equity > 0.0) {
+            vagus_core.clamp_f64((peak_equity - eq_now) / peak_equity, 0.0, 1.0)
+        } else {
+            0.0
+        }
+        let bar_ret = if (prev_equity > 0.0) { (eq_now - prev_equity) / prev_equity } else { 0.0 }
+        let bar_pnl = eq_now - prev_equity
+        let g_lev = if (eq_now > 0.0) { gross_not / eq_now } else { 0.0 }
+        let n_lev = if (eq_now > 0.0) { net_not / eq_now } else { 0.0 }
+
+        equity_curve.push(vagus_core.EquityPoint {
+            ts_ns: ts,
+            equity: eq_now,
+            cash: cash,
+            drawdown_frac: dd_now,
+            gross_leverage: g_lev,
+            net_leverage: n_lev,
+            bar_return_frac: bar_ret,
+        })
+        eq_vals.push(eq_now)
+        bar_rets.push(bar_ret)
+
+        // Update regime attribution.
+        if (find_regime_idx(regime_stats.view_of(), current_regime) is .Some(ri)) {
+            let rs = regime_stats[ri]
+            let nb = rs.bars + 1
+            let cum_r = (1.0 + rs.cumulative_return_frac) * (1.0 + bar_ret) - 1.0
+            let new_pnl = rs.pnl + bar_pnl
+            let new_avg = ((rs.avg_bar_return_frac * rs.bars.to_f64()) + bar_ret) / nb.to_f64()
+            regime_stats[ri] = vagus_core.RegimeAttribution {
+                regime: rs.regime.clone(),
+                bars: nb,
+                cumulative_return_frac: cum_r,
+                pnl: new_pnl,
+                avg_bar_return_frac: new_avg,
+            }
+        } else {
+            regime_stats.push(vagus_core.RegimeAttribution {
+                regime: current_regime.clone(),
+                bars: 1,
+                cumulative_return_frac: bar_ret,
+                pnl: bar_pnl,
+                avg_bar_return_frac: bar_ret,
+            })
+        }
+
+        // 3. Evaluate strategy strictly causally on 0..=t & plan next-bar ExecutionPlan via Vagal Brake.
+        if (t + 1 < n_bars && ((t + 1) % rebal_every == 0 || spec.risk.kill_switch)) {
+            let out = eval_node_at(mut eval_state, root_node, m, t)
+            current_regime = out.regime_label.clone()
+
+            let acct = build_account_snapshot(
+                ts, cash, peak_equity, realized_pnl, total_fees, total_funding, halted,
+                m.symbols.view_of(), qtys.view_of(), avg_entries.view_of(), marks.view_of(),
+            )
+
+            // Causal realized portfolio annualized vol (if vol targeting enabled).
+            let realized_ann_vol = 0.0
+            if (spec.risk.target_annual_vol_frac > 0.0 && bar_rets.len() >= 2) {
+                let lb = if (spec.risk.vol_lookback_bars < 2) { 2 } else { spec.risk.vol_lookback_bars }
+                let len_r = bar_rets.len()
+                let start_r = if (len_r > lb) { len_r - lb } else { 0 }
+                realized_ann_vol = vagus_signals.annual_vol(bar_rets.view_of()[start_r..len_r], spec.annualization_bars)
+            }
+
+            let plan = vagus_risk.plan_rebalance_with_vol(
+                spec.id, ts, acct,
+                m.symbols.view_of(), out.weights.view_of(), marks.view_of(),
+                spec.venues.view_of(), spec.risk, realized_ann_vol,
+            )
+            if (plan.halted) {
+                halted = true
+            }
+            pending_intents = plan.intents
+        }
+
+        prev_equity = eq_now
+    }
+
+    let final_acct = build_account_snapshot(
+        m.timestamps[n_bars - 1], cash, peak_equity, realized_pnl, total_fees, total_funding, halted,
+        m.symbols.view_of(), qtys.view_of(), avg_entries.view_of(), marks.view_of(),
+    )
+    let final_eq = final_acct.equity
+    let tot_ret = if (init_eq > 0.0) { (final_eq / init_eq) - 1.0 } else { 0.0 }
+    let cagr_v = vagus_signals.cagr(init_eq, final_eq, n_bars, spec.annualization_bars)
+    let ann_vol = vagus_signals.annual_vol(bar_rets.view_of(), spec.annualization_bars)
+    let sr = vagus_signals.sharpe(bar_rets.view_of(), spec.annualization_bars, 0.0)
+    let so = vagus_signals.sortino(bar_rets.view_of(), spec.annualization_bars, 0.0)
+    let (mdd, max_uw) = vagus_signals.max_drawdown(eq_vals.view_of())
+    let cal = vagus_signals.calmar(cagr_v, mdd)
+    let wr = vagus_signals.win_rate(trade_pnls.view_of())
+    let pf = vagus_signals.profit_factor(trade_pnls.view_of())
+    let avg_bps = vagus_signals.mean(trade_ret_bps.view_of())
+
+    let metrics = vagus_core.PerfMetrics {
+        total_return_frac: tot_ret,
+        cagr_frac: cagr_v,
+        annual_vol_frac: ann_vol,
+        sharpe: sr,
+        sortino: so,
+        calmar: cal,
+        max_drawdown_frac: mdd,
+        max_drawdown_bars: max_uw,
+        win_rate_frac: wr,
+        profit_factor: pf,
+        avg_trade_return_bps: avg_bps,
+        total_turnover_frac: total_turnover,
+        total_fees: total_fees,
+        total_funding: total_funding,
+        total_slippage: total_slippage,
+        trade_count: trades.len(),
+    }
+
+    // Build sleeve attribution (proportional rollup across enabled sleeves).
+    let sleeve_metrics: Vec<vagus_core.SleeveAttribution> = []
+    let enabled_w = 0.0
+    for sl in spec.sleeves {
+        if (sl.enabled && sl.weight_frac > 0.0) { enabled_w += sl.weight_frac }
+    }
+    for sl in spec.sleeves {
+        if (!sl.enabled) { continue }
+        let frac = if (enabled_w > 0.0) { sl.weight_frac / enabled_w } else { 0.0 }
+        sleeve_metrics.push(vagus_core.SleeveAttribution {
+            sleeve_id: sl.id.clone(),
+            realized_pnl: realized_pnl * frac,
+            fees_paid: total_fees * frac,
+            turnover_frac: total_turnover * frac,
+            trade_count: std.f64.round(trades.len().to_f64() * frac).to_u64(),
+        })
+    }
+
+    // Build asset attribution.
+    let by_asset: Vec<vagus_core.AssetAttribution> = []
+    for s in 0u64..n_syms {
+        let upnl = if (vagus_core.abs_f64(qtys[s]) > 1e-12) {
+            (marks[s] - avg_entries[s]) * qtys[s]
+        } else {
+            0.0
+        }
+        by_asset.push(vagus_core.AssetAttribution {
+            symbol: m.symbols[s].clone(),
+            realized_pnl: asset_realized[s],
+            unrealized_pnl: upnl,
+            fees_paid: asset_fees[s],
+            funding_paid: asset_funding[s],
+            slippage_cost: asset_slip[s],
+            turnover_frac: asset_turn[s],
+            trade_count: asset_trades[s],
+        })
+    }
+
+    let tot_friction = total_fees + total_funding + total_slippage
+    let friction = vagus_core.FrictionAttribution {
+        total_fees: total_fees,
+        total_funding: total_funding,
+        total_slippage: total_slippage,
+        total_friction: tot_friction,
+        friction_bps_of_initial: (tot_friction / init_eq) * 10000.0,
+    }
+    let attrib = vagus_core.Attribution {
+        by_sleeve: sleeve_metrics.clone(),
+        by_asset: by_asset,
+        by_regime: regime_stats,
+        friction: friction,
+    }
+
+    let (bm_ret, bm_sr) = compute_benchmark_ew(m, spec.annualization_bars)
+    let final_gauges = vagus_risk.compute_risk_gauges(final_acct, spec.venues.view_of(), spec.risk)
+
+    vagus_core.BacktestResult {
+        schema_version: vagus_core.SCHEMA_VERSION,
+        strategy_id: spec.id.clone(),
+        start_ts_ns: m.timestamps[0],
+        end_ts_ns: m.timestamps[n_bars - 1],
+        bars_evaluated: n_bars,
+        initial_equity: init_eq,
+        final_equity: final_eq,
+        metrics: metrics,
+        equity_curve: equity_curve,
+        trades: trades,
+        sleeve_metrics: sleeve_metrics,
+        final_account: final_acct,
+        warnings: warnings,
+        attribution: .Some(attrib),
+        benchmark_return_frac: bm_ret,
+        benchmark_sharpe: bm_sr,
+        risk_gauges: .Some(final_gauges),
+    }
+}

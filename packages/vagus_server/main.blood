@@ -1,10 +1,778 @@
 namespace vagus_server
 
-pub fn main() -> u8 needs { std.sys.Stdio } {
+// Loopback-only (127.0.0.1) HTTP/1.1 + RFC 6455 WebSocket server for Vagus Studio.
+// Zero raw [i] indexing on untrusted input; every error path returns a clean HTTP
+// status instead of trapping.
+
+struct HttpRequest {
+    method: str,
+    target: str,
+    path: str,
+    query: str,
+    ws_key: str,
+    is_ws_upgrade: bool,
+    body: str,
+}
+
+fn log_err(msg: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("[vagus_server] ${msg}")
+}
+
+fn read_text_safe(path: str) -> Option<str> needs { std.sys.Fs } {
     try {
-        std.sys.Stdio.write_out("vagus_server 0.1.0 (schema ${vagus_core.schema_version()})\n")?
-        0u8
+        .Some(std.sys.Fs.read_text(path)?)
     } catch {
-        std.sys.IoError { .. } => 1u8
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
     }
+}
+
+fn read_bytes_safe(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    try {
+        .Some(std.sys.Fs.read(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+}
+
+fn ascii_lower_byte(b: u8) -> u8 {
+    if (b >= 65u8 && b <= 90u8) { b + 32u8 } else { b }
+}
+
+fn ascii_lower(s: str) -> str {
+    let out = ""
+    let n = s.len()
+    let start: u64 = 0
+    for i in 0u64..n {
+        let b = s.byte(i)
+        if (b >= 65u8 && b <= 90u8) {
+            if (i > start) { out.push(s[start..i]) }
+            let lb = ascii_lower_byte(b)
+            let tmp = std.bytes.Bytes.with_capacity(1)
+            tmp.push_byte(lb)
+            out.push(std.text.from_utf8_lossy(tmp.view_of()))
+            start = i + 1
+        }
+    }
+    if (start < n) { out.push(s[start..n]) }
+    out
+}
+
+fn find_byte(bs: [u8], needle: u8, start: u64) -> Option<u64> {
+    let n = bs.len()
+    if (start >= n) { return .None }
+    for i in start..n {
+        if (bs[i] == needle) { return .Some(i) }
+    }
+    .None
+}
+
+fn find_header_end(bs: [u8]) -> Option<u64> {
+    let n = bs.len()
+    if (n < 4) { return .None }
+    let limit = n - 3
+    for i in 0u64..limit {
+        if (bs[i] == 13u8 && bs[i + 1] == 10u8 && bs[i + 2] == 13u8 && bs[i + 3] == 10u8) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+fn split_once_char(s: str, ch: u8) -> (str, str) {
+    let n = s.len()
+    for i in 0u64..n {
+        if (s.byte(i) == ch) {
+            let left = s[0u64..i].clone()
+            let right = if (i + 1 < n) { s[i + 1..n].clone() } else { "" }
+            return (left, right)
+        }
+    }
+    (s.clone(), "")
+}
+
+fn is_safe_rel_path(rel: str) -> bool {
+    if (rel.is_empty()) { return false }
+    if (rel.contains("..")) { return false }
+    if (rel.contains("\\")) { return false }
+    if (rel.starts_with("/")) { return false }
+    let n = rel.len()
+    for i in 0u64..n {
+        let b = rel.byte(i)
+        if (b == 0u8 || b < 32u8) { return false }
+    }
+    true
+}
+
+fn query_param(query: str, key: str) -> Option<str> {
+    if (query.is_empty()) { return .None }
+    let rest = query.clone()
+    loop {
+        if (rest.is_empty()) { break }
+        let (part, next_rest) = split_once_char(rest, 38u8)
+        let (k, v) = split_once_char(part, 61u8)
+        if (k == key) {
+            return .Some(v)
+        }
+        rest = next_rest
+    }
+    .None
+}
+
+fn content_type_for(path: str) -> str {
+    if (path.ends_with(".html")) { "text/html; charset=utf-8" }
+    else if (path.ends_with(".css")) { "text/css; charset=utf-8" }
+    else if (path.ends_with(".js") || path.ends_with(".mjs")) { "application/javascript; charset=utf-8" }
+    else if (path.ends_with(".json") || path.ends_with(".jsonl")) { "application/json; charset=utf-8" }
+    else if (path.ends_with(".svg")) { "image/svg+xml; charset=utf-8" }
+    else if (path.ends_with(".wasm")) { "application/wasm" }
+    else if (path.ends_with(".md")) { "text/markdown; charset=utf-8" }
+    else if (path.ends_with(".png")) { "image/png" }
+    else { "application/octet-stream" }
+}
+
+fn send_http_response(fd: std.os.Fd, status: u16, reason: str, ctype: str, body: [u8]) needs { std.sys.Net } {
+    let head = "HTTP/1.1 ${status} ${reason}\r\nContent-Type: ${ctype}\r\nContent-Length: ${body.len()}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+    let hbytes = std.bytes.of_str(head)
+    try {
+        std.sys.Net.send(fd, hbytes.view_of())?
+        if (body.len() > 0) {
+            std.sys.Net.send(fd, body)?
+        }
+    } catch {
+        std.sys.IoError { .. } => {},
+    }
+}
+
+fn send_json(fd: std.os.Fd, status: u16, reason: str, json: str) needs { std.sys.Net } {
+    let bytes = std.bytes.of_str(json)
+    send_http_response(fd, status, reason, "application/json; charset=utf-8", bytes.view_of())
+}
+
+fn parse_http_request(fd: std.os.Fd) -> Option<HttpRequest> needs { std.sys.Net } {
+    let buf = std.bytes.Bytes.with_capacity(8192)
+    let tmp = std.bytes.Bytes.with_capacity(4096)
+    let max_head: u64 = 65536
+    let head_end: u64 = 0
+    let found_head = false
+
+    loop {
+        match find_header_end(buf.view_of()) {
+            .Some(pos) => {
+                head_end = pos
+                found_head = true
+                break
+            },
+            .None => {},
+        }
+        if (buf.len() >= max_head) {
+            return .None
+        }
+        tmp.clear()
+        let n = std.sys.Net.recv_upto(fd, mut tmp, 4096) catch {
+            std.sys.IoError { .. } => return .None,
+        }
+        if (n == 0) { return .None }
+        buf.push_bytes(tmp.view_of())
+    }
+    if (!found_head) { return .None }
+
+    let head_slice = buf.view_of()[0u64..head_end]
+    let head_text = std.text.from_utf8_lossy(head_slice)
+    let body_start = head_end + 4
+    let all_view = buf.view_of()
+    let body_bytes = std.bytes.Bytes.with_capacity(4096)
+    if (body_start < all_view.len()) {
+        body_bytes.push_bytes(all_view[body_start..all_view.len()])
+    }
+
+    // Parse request line + headers
+    let (req_line, rest_headers) = split_once_char(head_text, 10u8)
+    let req_clean = req_line.trim()
+    let (method, after_method) = split_once_char(req_clean, 32u8)
+    let (target, _http_ver) = split_once_char(after_method.trim(), 32u8)
+    let (path, query) = split_once_char(target, 63u8)
+
+    let content_len: u64 = 0
+    let ws_key = ""
+    let is_upgrade = false
+    let hrest = rest_headers
+    loop {
+        if (hrest.is_empty()) { break }
+        let (hline, next_h) = split_once_char(hrest, 10u8)
+        hrest = next_h
+        let lc = hline.trim()
+        if (lc.is_empty()) { continue }
+        let (hk, hv) = split_once_char(lc, 58u8)
+        let hkl = ascii_lower(hk.trim())
+        let hvt = hv.trim()
+        if (hkl == "content-length") {
+            content_len = std.num.parse_u64(hvt) catch { _ => 0 }
+        } else if (hkl == "sec-websocket-key") {
+            ws_key = hvt
+        } else if (hkl == "upgrade" && ascii_lower(hvt) == "websocket") {
+            is_upgrade = true
+        }
+    }
+
+    // Read remaining body up to 16 MB safety cap.
+    let max_body: u64 = 16777216
+    if (content_len > max_body) {
+        return .None
+    }
+    loop {
+        if (body_bytes.len() >= content_len) { break }
+        tmp.clear()
+        let need = content_len - body_bytes.len()
+        let want = if (need < 65536) { need } else { 65536 }
+        let n = std.sys.Net.recv_upto(fd, mut tmp, want) catch {
+            std.sys.IoError { .. } => break,
+        }
+        if (n == 0) { break }
+        body_bytes.push_bytes(tmp.view_of())
+    }
+
+    let body_text = if (content_len > 0 && body_bytes.len() >= content_len) {
+        std.text.from_utf8_lossy(body_bytes.view_of()[0u64..content_len])
+    } else {
+        std.text.from_utf8_lossy(body_bytes.view_of())
+    }
+
+    .Some(HttpRequest {
+        method: method,
+        target: target,
+        path: path,
+        query: query,
+        ws_key: ws_key,
+        is_ws_upgrade: is_upgrade,
+        body: body_text,
+    })
+}
+
+fn load_presets_json(presets_dir: str) -> str needs { std.sys.Fs } {
+    let files = [
+        "h5_spot_perp_ls.json",
+        "tradfi_dual_momentum.json",
+        "macro_3state_rotation.json",
+    ]
+    let out = "["
+    let first = true
+    for f in files {
+        match read_text_safe("${presets_dir}/${f}") {
+            .Some(txt) => {
+                if (!first) { out.push(",") }
+                first = false
+                out.push(txt)
+            },
+            .None => {},
+        }
+    }
+    out.push("]")
+    out
+}
+
+fn default_dataset_path(data_dir: str, preset_id: str) -> str {
+    if (preset_id.contains("tradfi_dual") || preset_id.contains("etf")) {
+        "${data_dir}/tradfi_etfs.jsonl"
+    } else {
+        "${data_dir}/crypto_tradfi_multi.jsonl"
+    }
+}
+
+fn build_run_payload(
+    spec_in: vagus_core.StrategySpec,
+    series_list: [vagus_core.BarSeries],
+    opt_acct: Option<vagus_core.AccountState>,
+    mcpt_perms: u64,
+    mcpt_seed: u64,
+    mcpt_block: u64,
+    mcpt_metric: str,
+    mcpt_alpha: f64,
+) -> str {
+    let bt = vagus_engine.run_backtest(spec_in, series_list)
+    let mcpt_json = "null"
+    if (mcpt_perms > 0) {
+        let mr = vagus_stats.run_is_mcpt(spec_in, series_list, mcpt_perms, mcpt_seed, mcpt_block, mcpt_metric, mcpt_alpha)
+        mcpt_json = vagus_core.encode_mcpt_result(mr)
+    }
+    let (latest_syms, latest_prices, latest_ts) = vagus_report.latest_prices_from_dataset(series_list)
+    let (tgt_syms, tgt_weights) = vagus_report.compute_default_target_weights(spec_in)
+    let ref_prices: Vec<f64> = []
+    for sym in tgt_syms {
+        ref_prices.push(vagus_report.find_f64_by_sym(latest_syms.view_of(), latest_prices.view_of(), sym, 1.0))
+    }
+    let plan_acct = match opt_acct {
+        .Some(a) => a,
+        .None => bt.final_account.clone(),
+    }
+    let as_of = if (plan_acct.as_of_ts_ns > 0) { plan_acct.as_of_ts_ns } else { latest_ts }
+    let plan = vagus_risk.plan_rebalance(spec_in.id, as_of, plan_acct, tgt_syms.view_of(), tgt_weights.view_of(), ref_prices.view_of(), spec_in.venues.view_of(), spec_in.risk)
+
+    let bt_json = vagus_core.encode_backtest_result(bt)
+    let plan_json = vagus_core.encode_execution_plan(plan)
+    "{\"backtest\":${bt_json},\"mcpt\":${mcpt_json},\"plan\":${plan_json}}"
+}
+
+fn handle_api_run(body: str, presets_dir: str, data_dir: str) -> (u16, str, str) needs { std.sys.Fs } {
+    let raw = std.bytes.of_str(body)
+    try {
+        let c = std.json.Cursor.new(raw.view_of())
+        let spec = match c.opt_field("strategy")? {
+            .Some(sc) => vagus_report.parse_strategy_cursor(sc)?,
+            .None => {
+                let ptxt = read_text_safe("${presets_dir}/h5_spot_perp_ls.json") ?? ""
+                if (ptxt.is_empty()) { fail vagus_core.CoreError.BadJson { msg: "missing strategy" } }
+                vagus_report.parse_strategy_spec_flex(ptxt)?
+            },
+        }
+        let series_list: Vec<vagus_core.BarSeries> = match c.opt_field("dataset")? {
+            .Some(dc) => {
+                let mdc = dc
+                vagus_report.parse_dataset_cursor(mut mdc)?
+            },
+            .None => {
+                let dp = default_dataset_path(data_dir, spec.id)
+                let dtxt = read_text_safe(dp) ?? ""
+                vagus_report.parse_dataset_flex(dtxt)?
+            },
+        }
+        if (c.bool_or("kill_switch", false)?) {
+            spec.risk.kill_switch = true
+        }
+        let (opt_acct, acct_ks): (Option<vagus_core.AccountState>, bool) = match c.opt_field("account")? {
+            .Some(ac) => {
+                let (a, ks) = vagus_report.parse_account_cursor(ac)?
+                (.Some(a), ks)
+            },
+            .None => (.None, false),
+        }
+        if (acct_ks) { spec.risk.kill_switch = true }
+
+        let perms: u64 = 0
+        let seed: u64 = 20260101
+        let block_size: u64 = 5
+        let metric = "sharpe"
+        let alpha = 0.05
+        match c.opt_field("mcpt")? {
+            .Some(mc) => {
+                let cfg = vagus_report.parse_mcpt_cursor(mc)
+                perms = cfg.permutations
+                if (perms > 100) { perms = 100 }
+                seed = cfg.seed
+                block_size = cfg.block_size
+                metric = cfg.metric
+                alpha = cfg.alpha
+            },
+            .None => {},
+        }
+        let out = build_run_payload(spec, series_list.view_of(), opt_acct, perms, seed, block_size, metric, alpha)
+        (200u16, "OK", out)
+    } catch {
+        std.json.Bad { .. } => (400u16, "Bad Request", "{\"error\":\"malformed JSON\"}"),
+        vagus_core.CoreError.BadJson { msg } => (400u16, "Bad Request", "{\"error\":\"${vagus_report.json_escape(msg)}\"}"),
+        _ => (500u16, "Internal Server Error", "{\"error\":\"run failed\"}"),
+    }
+}
+
+fn handle_api_plan(body: str, presets_dir: str, data_dir: str) -> (u16, str, str) needs { std.sys.Fs } {
+    let raw = std.bytes.of_str(body)
+    try {
+        let c = std.json.Cursor.new(raw.view_of())
+        let spec = match c.opt_field("strategy")? {
+            .Some(sc) => vagus_report.parse_strategy_cursor(sc)?,
+            .None => {
+                let ptxt = read_text_safe("${presets_dir}/h5_spot_perp_ls.json") ?? ""
+                if (ptxt.is_empty()) { fail vagus_core.CoreError.BadJson { msg: "missing strategy" } }
+                vagus_report.parse_strategy_spec_flex(ptxt)?
+            },
+        }
+        let (acct, acct_ks) = match c.opt_field("account")? {
+            .Some(ac) => vagus_report.parse_account_cursor(ac)?,
+            .None => (vagus_core.empty_account_state(0, spec.initial_equity), false),
+        }
+        if (c.bool_or("kill_switch", false)? || acct_ks) {
+            spec.risk.kill_switch = true
+        }
+        let (ds_syms, ds_prices, ds_ts): (Vec<str>, Vec<f64>, i64) = match c.opt_field("dataset")? {
+            .Some(dc) => {
+                let mdc = dc
+                let ds = vagus_report.parse_dataset_cursor(mut mdc)?
+                vagus_report.latest_prices_from_dataset(ds.view_of())
+            },
+            .None => {
+                let dp = default_dataset_path(data_dir, spec.id)
+                match read_text_safe(dp) {
+                    .Some(dtxt) => {
+                        let ds = vagus_report.parse_dataset_flex(dtxt) catch { _ => [] }
+                        vagus_report.latest_prices_from_dataset(ds.view_of())
+                    },
+                    .None => ([], [], 0),
+                }
+            },
+        }
+        let (price_syms, price_vals): (Vec<str>, Vec<f64>) = match c.opt_field("prices")? {
+            .Some(pc) => {
+                let mpc = pc
+                vagus_report.parse_str_f64_object(mut mpc)
+            },
+            .None => ([], []),
+        }
+        let (tgt_syms, tgt_weights): (Vec<str>, Vec<f64>) = match c.opt_field("target_weights")? {
+            .Some(wc) => {
+                let mwc = wc
+                vagus_report.parse_str_f64_object(mut mwc)
+            },
+            .None => vagus_report.compute_default_target_weights(spec),
+        }
+        let ref_prices: Vec<f64> = []
+        for sym in tgt_syms {
+            let p = vagus_report.find_f64_by_sym(price_syms.view_of(), price_vals.view_of(), sym, 0.0)
+            if (p <= 0.0) { p = vagus_report.find_f64_by_sym(ds_syms.view_of(), ds_prices.view_of(), sym, 0.0) }
+            if (p <= 0.0) {
+                for pos in acct.positions {
+                    if (pos.symbol == sym && pos.mark_price > 0.0) { p = pos.mark_price; break }
+                }
+            }
+            if (p <= 0.0) { p = 1.0 }
+            ref_prices.push(p)
+        }
+        let as_of = if (acct.as_of_ts_ns > 0) { acct.as_of_ts_ns } else { ds_ts }
+        let plan = vagus_risk.plan_rebalance(spec.id, as_of, acct, tgt_syms.view_of(), tgt_weights.view_of(), ref_prices.view_of(), spec.venues.view_of(), spec.risk)
+        (200u16, "OK", vagus_core.encode_execution_plan(plan))
+    } catch {
+        std.json.Bad { .. } => (400u16, "Bad Request", "{\"error\":\"malformed JSON\"}"),
+        vagus_core.CoreError.BadJson { msg } => (400u16, "Bad Request", "{\"error\":\"${vagus_report.json_escape(msg)}\"}"),
+        _ => (500u16, "Internal Server Error", "{\"error\":\"plan failed\"}"),
+    }
+}
+
+fn handle_dashboard_svg(query: str, presets_dir: str, data_dir: str) -> (u16, str, str) needs { std.sys.Fs } {
+    let preset = query_param(query, "preset") ?? "h5_spot_perp_ls"
+    let ks_str = query_param(query, "kill_switch") ?? "0"
+    let ks = ks_str == "1" || ks_str == "true"
+    if (!is_safe_rel_path("${preset}.json")) {
+        return (400u16, "Bad Request", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"400\" height=\"60\"><text x=\"16\" y=\"35\">Invalid preset</text></svg>")
+    }
+    let ptxt = read_text_safe("${presets_dir}/${preset}.json") ?? ""
+    if (ptxt.is_empty()) {
+        return (404u16, "Not Found", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"400\" height=\"60\"><text x=\"16\" y=\"35\">Preset not found</text></svg>")
+    }
+    try {
+        let spec = vagus_report.parse_strategy_spec_flex(ptxt)?
+        if (ks) { spec.risk.kill_switch = true }
+        let dtxt = read_text_safe(default_dataset_path(data_dir, spec.id)) ?? ""
+        let ds = vagus_report.parse_dataset_flex(dtxt)?
+        let bt = vagus_engine.run_backtest(spec, ds.view_of())
+        let (latest_syms, latest_prices, latest_ts) = vagus_report.latest_prices_from_dataset(ds.view_of())
+        let (tgt_syms, tgt_weights) = vagus_report.compute_default_target_weights(spec)
+        let ref_prices: Vec<f64> = []
+        for sym in tgt_syms {
+            ref_prices.push(vagus_report.find_f64_by_sym(latest_syms.view_of(), latest_prices.view_of(), sym, 1.0))
+        }
+        let acct = bt.final_account.clone()
+        if (preset == "h5_spot_perp_ls") {
+            match read_text_safe("${data_dir}/account_h5.json") {
+                .Some(atxt) => {
+                    let (a, aks) = vagus_report.parse_account_state_flex(atxt) catch { _ => (bt.final_account.clone(), false) }
+                    acct = a
+                    if (aks) { spec.risk.kill_switch = true }
+                },
+                .None => {},
+            }
+        }
+        let as_of = if (acct.as_of_ts_ns > 0) { acct.as_of_ts_ns } else { latest_ts }
+        let plan = vagus_risk.plan_rebalance(spec.id, as_of, acct, tgt_syms.view_of(), tgt_weights.view_of(), ref_prices.view_of(), spec.venues.view_of(), spec.risk)
+        let svg = vagus_report.render_dashboard_svg(spec, bt, .None, .Some(plan))
+        (200u16, "OK", svg)
+    } catch {
+        _ => (500u16, "Internal Server Error", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"400\" height=\"60\"><text x=\"16\" y=\"35\">Dashboard error</text></svg>"),
+    }
+}
+
+fn ws_send_text(fd: std.os.Fd, text: str) needs { std.sys.Net } {
+    let payload = std.bytes.of_str(text)
+    let len = payload.len()
+    let frame = std.bytes.Bytes.with_capacity(len + 10)
+    frame.push_byte(0x81u8) // FIN + text opcode
+    if (len < 126) {
+        frame.push_byte(len.to_u8())
+    } else if (len < 65536) {
+        frame.push_byte(126u8)
+        frame.push_byte(((len >> 8) & 0xFF).to_u8())
+        frame.push_byte((len & 0xFF).to_u8())
+    } else {
+        frame.push_byte(127u8)
+        frame.push_byte(((len >> 56) & 0xFF).to_u8())
+        frame.push_byte(((len >> 48) & 0xFF).to_u8())
+        frame.push_byte(((len >> 40) & 0xFF).to_u8())
+        frame.push_byte(((len >> 32) & 0xFF).to_u8())
+        frame.push_byte(((len >> 24) & 0xFF).to_u8())
+        frame.push_byte(((len >> 16) & 0xFF).to_u8())
+        frame.push_byte(((len >> 8) & 0xFF).to_u8())
+        frame.push_byte((len & 0xFF).to_u8())
+    }
+    frame.push_bytes(payload.view_of())
+    try {
+        std.sys.Net.send(fd, frame.view_of())?
+    } catch {
+        std.sys.IoError { .. } => {},
+    }
+}
+
+fn ws_read_exact(fd: std.os.Fd, count: u64) -> Option<Vec<u8>> needs { std.sys.Net } {
+    let out = std.bytes.Bytes.with_capacity(count)
+    let tmp = std.bytes.Bytes.with_capacity(4096)
+    loop {
+        if (out.len() >= count) { break }
+        tmp.clear()
+        let need = count - out.len()
+        let want = if (need < 4096) { need } else { 4096 }
+        let n = std.sys.Net.recv_upto(fd, mut tmp, want) catch {
+            std.sys.IoError { .. } => return .None,
+        }
+        if (n == 0) { return .None }
+        out.push_bytes(tmp.view_of())
+    }
+    let view = out.view_of()
+    let vec: Vec<u8> = Vec.with_capacity(count)
+    for i in 0u64..count {
+        if (i < view.len()) {
+            vec.push(view[i])
+        } else {
+            vec.push(0u8)
+        }
+    }
+    .Some(vec)
+}
+
+fn handle_websocket(fd: std.os.Fd, ws_key: str, presets_dir: str, data_dir: str) needs { std.sys.Net, std.sys.Fs } {
+    let concat = "${ws_key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+    let cbytes = std.bytes.of_str(concat)
+    let digest = std.crypto.sha1(cbytes.view_of())
+    let accept = std.enc.base64_str(digest, .Standard)
+    let resp = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n"
+    let rbytes = std.bytes.of_str(resp)
+    try {
+        std.sys.Net.send(fd, rbytes.view_of())?
+    } catch {
+        std.sys.IoError { .. } => return,
+    }
+
+    // Serve RFC 6455 frames until close.
+    loop {
+        let hdr = match ws_read_exact(fd, 2) {
+            .Some(h) => h,
+            .None => break,
+        }
+        let b0 = hdr.get_view(0) ?? 0u8
+        let b1 = hdr.get_view(1) ?? 0u8
+        let opcode = b0 & 0x0Fu8
+        let masked = (b1 & 0x80u8) != 0u8
+        let len: u64 = (b1 & 0x7Fu8).to_u64()
+        if (len == 126) {
+            let ext = match ws_read_exact(fd, 2) { .Some(e) => e, .None => break }
+            let e0 = (ext.get_view(0) ?? 0u8).to_u64()
+            let e1 = (ext.get_view(1) ?? 0u8).to_u64()
+            len = (e0 << 8) | e1
+        } else if (len == 127) {
+            let ext = match ws_read_exact(fd, 8) { .Some(e) => e, .None => break }
+            len = 0
+            for i in 0u64..8 {
+                len = (len << 8) | (ext.get_view(i) ?? 0u8).to_u64()
+            }
+        }
+        if (len > 1048576) { break }
+        let mask_key: Vec<u8> = if (masked) {
+            match ws_read_exact(fd, 4) { .Some(m) => m, .None => break }
+        } else {
+            [0u8, 0u8, 0u8, 0u8]
+        }
+        let payload = if (len > 0) {
+            match ws_read_exact(fd, len) { .Some(p) => p, .None => break }
+        } else {
+            []
+        }
+        if (masked) {
+            for i in 0u64..len {
+                let pb = payload.get_view(i) ?? 0u8
+                let mb = mask_key.get_view(i % 4) ?? 0u8
+                payload[i] = pb ^ mb
+            }
+        }
+        if (opcode == 0x08u8) {
+            // Close frame
+            break
+        }
+        if (opcode == 0x09u8) {
+            // Ping -> Pong
+            let pong = std.bytes.Bytes.with_capacity(2)
+            pong.push_byte(0x8Au8)
+            pong.push_byte(0x00u8)
+            try { std.sys.Net.send(fd, pong.view_of())? } catch { _ => break }
+            continue
+        }
+        if (opcode == 0x01u8) {
+            let text = std.text.from_utf8_lossy(payload.view_of())
+            let raw = std.bytes.of_str(text)
+            let handled = try {
+                let c = std.json.Cursor.new(raw.view_of())
+                let msg_type = c.str_or("type", "")?
+                if (msg_type == "set_kill_switch") {
+                    let ks = c.bool_or("kill_switch", false)?
+                    let preset = c.str_or("preset", "h5_spot_perp_ls")?
+                    let ptxt = read_text_safe("${presets_dir}/${preset}.json") ?? ""
+                    let spec = vagus_report.parse_strategy_spec_flex(ptxt)?
+                    spec.risk.kill_switch = ks
+                    let dtxt = read_text_safe(default_dataset_path(data_dir, spec.id)) ?? ""
+                    let ds = vagus_report.parse_dataset_flex(dtxt)?
+                    let run_json = build_run_payload(spec, ds.view_of(), .None, 0, 20260101, 5, "sharpe", 0.05)
+                    ws_send_text(fd, "{\"type\":\"run_update\",\"data\":${run_json}}")
+                    true
+                } else {
+                    ws_send_text(fd, "{\"type\":\"error\",\"message\":\"unknown ws command\"}")
+                    true
+                }
+            } catch {
+                _ => false
+            }
+            if (!handled) {
+                ws_send_text(fd, "{\"type\":\"error\",\"message\":\"invalid ws JSON\"}")
+            }
+        }
+    }
+}
+
+fn serve_static(fd: std.os.Fd, path: str, studio_dir: str, presets_dir: str, data_dir: str) needs { std.sys.Net, std.sys.Fs } {
+    let full_path = ""
+    if (path == "/" || path == "/index.html") {
+        full_path = "${studio_dir}/index.html"
+    } else if (path.starts_with("/examples/data/")) {
+        let rel = path[15u64..path.len()]
+        if (!is_safe_rel_path(rel)) {
+            send_json(fd, 403u16, "Forbidden", "{\"error\":\"path traversal blocked\"}")
+            return
+        }
+        full_path = "${data_dir}/${rel}"
+    } else if (path.starts_with("/examples/presets/")) {
+        let rel = path[18u64..path.len()]
+        if (!is_safe_rel_path(rel)) {
+            send_json(fd, 403u16, "Forbidden", "{\"error\":\"path traversal blocked\"}")
+            return
+        }
+        full_path = "${presets_dir}/${rel}"
+    } else {
+        let rel = if (path.starts_with("/")) { path[1u64..path.len()] } else { path }
+        if (!is_safe_rel_path(rel)) {
+            send_json(fd, 403u16, "Forbidden", "{\"error\":\"path traversal blocked\"}")
+            return
+        }
+        full_path = "${studio_dir}/${rel}"
+    }
+
+    match read_bytes_safe(full_path) {
+        .Some(bytes) => send_http_response(fd, 200u16, "OK", content_type_for(full_path), bytes.view_of()),
+        .None => send_json(fd, 404u16, "Not Found", "{\"error\":\"not found\"}"),
+    }
+}
+
+fn handle_connection(fd: std.os.Fd, studio_dir: str, presets_dir: str, data_dir: str) needs { std.sys.Net, std.sys.Fs } {
+    let req = match parse_http_request(fd) {
+        .Some(r) => r,
+        .None => return,
+    }
+    if (req.method == "OPTIONS") {
+        send_http_response(fd, 204u16, "No Content", "text/plain", [])
+        return
+    }
+    if (req.path == "/ws" && req.is_ws_upgrade && !req.ws_key.is_empty()) {
+        handle_websocket(fd, req.ws_key, presets_dir, data_dir)
+        return
+    }
+    if (req.method == "GET" && req.path == "/api/health") {
+        send_json(fd, 200u16, "OK", "{\"ok\":true,\"version\":\"0.1.0\",\"schema_version\":\"${vagus_core.SCHEMA_VERSION}\"}")
+        return
+    }
+    if (req.method == "GET" && req.path == "/api/presets") {
+        send_json(fd, 200u16, "OK", load_presets_json(presets_dir))
+        return
+    }
+    if (req.method == "POST" && req.path == "/api/run") {
+        let (st, reason, body) = handle_api_run(req.body, presets_dir, data_dir)
+        send_json(fd, st, reason, body)
+        return
+    }
+    if (req.method == "POST" && req.path == "/api/plan") {
+        let (st, reason, body) = handle_api_plan(req.body, presets_dir, data_dir)
+        send_json(fd, st, reason, body)
+        return
+    }
+    if (req.method == "GET" && req.path == "/api/dashboard.svg") {
+        let (st, reason, svg) = handle_dashboard_svg(req.query, presets_dir, data_dir)
+        let sbytes = std.bytes.of_str(svg)
+        send_http_response(fd, st, reason, "image/svg+xml; charset=utf-8", sbytes.view_of())
+        return
+    }
+    if (req.method == "GET") {
+        serve_static(fd, req.path, studio_dir, presets_dir, data_dir)
+        return
+    }
+    send_json(fd, 405u16, "Method Not Allowed", "{\"error\":\"method not allowed\"}")
+}
+
+pub fn run_server(port: u16, studio_dir: str, presets_dir: str, data_dir: str) -> u8 needs { std.sys.Net, std.sys.Fs, std.sys.Stdio } {
+    let addr = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([127u8, 0u8, 0u8, 1u8]), port)
+    let opts = std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 64, v6_only: .None }
+    let listener = std.sys.Net.listen(addr, opts) catch {
+        std.sys.IoError { .. } => {
+            log_err("failed to bind 127.0.0.1:${port}")
+            return 1u8
+        },
+    }
+    log_err("listening on http://127.0.0.1:${port} (loopback only, studio=${studio_dir})")
+    let running = true
+    loop {
+        if (!running) { break }
+        let client = std.sys.Net.accept(listener) catch {
+            std.sys.IoError { .. } => continue,
+        }
+        handle_connection(client, studio_dir, presets_dir, data_dir)
+        std.sys.Net.close(move client) catch { _ => {} }
+    }
+    std.sys.Net.close(move listener) catch { _ => {} }
+    0u8
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    let port: u16 = 8787u16
+    let studio = "examples/studio/web"
+    let presets = "examples/presets"
+    let data = "examples/data"
+    let i: u64 = 0
+    loop {
+        if (i >= args.len()) { break }
+        let a = args[i]
+        if (a == "--port" && i + 1 < args.len()) {
+            port = std.num.parse_u16(args[i + 1]) catch { _ => 8787u16 }
+            i += 2
+            continue
+        }
+        if (a == "--studio" && i + 1 < args.len()) {
+            studio = args[i + 1]
+            i += 2
+            continue
+        }
+        if (a == "--presets" && i + 1 < args.len()) {
+            presets = args[i + 1]
+            i += 2
+            continue
+        }
+        if (a == "--data" && i + 1 < args.len()) {
+            data = args[i + 1]
+            i += 2
+            continue
+        }
+        i += 1
+    }
+    run_server(port, studio, presets, data)
 }

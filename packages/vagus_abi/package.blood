@@ -2,6 +2,7 @@ Package {
     name: "vagus_abi"
     version: "0.1.0"
     caps: []
+    ffi: Ffi { symbols: ["vagus_*"] }
     deps: [
         Dep { name: "vagus_core", source: .Path { path: "../vagus_core" }, caps: [] }
         Dep { name: "vagus_engine", source: .Path { path: "../vagus_engine" }, caps: [] }

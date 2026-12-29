@@ -1,0 +1,532 @@
+namespace vagus_risk
+
+// Sequenced, idempotent Vagal Brake trade planner.
+// Phase 1: reduce_only closes/trims & spot sells to free collateral FIRST.
+// Phase 2: projected margin ratio & liquidation buffer recheck.
+// Phase 3: opens/resizes respecting min_notional_usd, lot_step, drift_deadband_pct.
+
+pub fn make_client_order_id(
+    strategy_id: str,
+    as_of_ts_ns: i64,
+    symbol: str,
+    side: str,
+    phase: u64,
+    seq: u64,
+) -> str {
+    let payload = "${strategy_id}|${as_of_ts_ns}|${symbol}|${side}|p${phase}|#${seq}"
+    let h = vagus_core.fnv1a_64_str(payload)
+    "vg_${vagus_core.u64_to_hex16(h)}"
+}
+
+fn find_symbol_index(symbols: [str], target: str) -> Option<u64> {
+    for i in 0u64..symbols.len() {
+        if (symbols[i] == target) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+fn current_qty_for_symbol(positions: [vagus_core.PositionState], symbol: str) -> f64 {
+    let total = 0.0
+    for p in positions {
+        if (p.symbol == symbol && vagus_core.is_finite(p.qty)) {
+            total += p.qty
+        }
+    }
+    total
+}
+
+fn current_mark_for_symbol(positions: [vagus_core.PositionState], symbol: str, fallback: f64) -> f64 {
+    for p in positions {
+        if (p.symbol == symbol && vagus_core.is_finite(p.mark_price) && p.mark_price > 0.0) {
+            return p.mark_price
+        }
+    }
+    fallback
+}
+
+fn collect_all_symbols(symbols: [str], positions: [vagus_core.PositionState]) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in symbols {
+        if (find_symbol_index(out.view_of(), s).is_none()) {
+            out.push(s.clone())
+        }
+    }
+    for p in positions {
+        if (vagus_core.abs_f64(p.qty) > 1e-12 && find_symbol_index(out.view_of(), p.symbol).is_none()) {
+            out.push(p.symbol.clone())
+        }
+    }
+    out
+}
+
+fn compute_perp_margin_usage(symbols: [str], weights: [f64], venues: [vagus_core.VenueRules]) -> (f64, f64, f64) {
+    // Returns (init_margin_frac, maint_margin_frac, gross_perp_lev)
+    let init_f = 0.0
+    let maint_f = 0.0
+    let gross_perp = 0.0
+    for i in 0u64..symbols.len() {
+        let vr = resolve_venue(venues, symbols[i])
+        if (vagus_core.is_perp_venue(vr)) {
+            let aw = vagus_core.abs_f64(weights[i])
+            gross_perp += aw
+            init_f += aw * effective_init_margin_rate(vr)
+            maint_f += aw * effective_maint_rate(vr)
+        }
+    }
+    (init_f, maint_f, gross_perp)
+}
+
+fn clamp_perp_exposure_for_floors(
+    symbols: [str],
+    mut weights: Vec<f64>,
+    venues: [vagus_core.VenueRules],
+    risk: vagus_core.RiskConfig,
+    mut notes: Vec<str>,
+) -> f64 {
+    let mr_floor = risk.margin_ratio_floor
+    let liq_floor = risk.min_liq_buffer_pct
+    if (mr_floor <= 0.0 && liq_floor <= 0.0) {
+        return 1.0
+    }
+    let (init_f, maint_f, gross_perp) = compute_perp_margin_usage(symbols, weights.view_of(), venues)
+    if (gross_perp <= 1e-12) {
+        return 1.0
+    }
+
+    let scale = 1.0
+    // Enforce margin_ratio = 1.0 - init_f >= mr_floor => init_f <= 1.0 - mr_floor
+    if (mr_floor > 0.0) {
+        let max_init = vagus_core.max_f64(1.0 - mr_floor, 0.0)
+        if (init_f > max_init + 1e-12) {
+            let s_mr = if (max_init <= 1e-12) { 0.0 } else { max_init / init_f }
+            if (s_mr < scale) {
+                scale = s_mr
+                notes.push("vagal_brake: clamped perp exposure for margin_ratio_floor")
+            }
+        }
+    }
+    // Enforce liq_buffer = (1.0 - s*maint_f) / (s*gross_perp) >= liq_floor
+    // => s * (liq_floor * gross_perp + maint_f) <= 1.0
+    if (liq_floor > 0.0) {
+        let lhs = liq_floor * gross_perp + maint_f
+        if (lhs > 1.0 + 1e-12) {
+            let s_liq = 1.0 / lhs
+            if (s_liq < scale) {
+                scale = s_liq
+                notes.push("vagal_brake: clamped perp exposure for min_liq_buffer_pct")
+            }
+        }
+    }
+
+    if (scale < 1.0) {
+        scale = vagus_core.clamp_f64(scale, 0.0, 1.0)
+        for i in 0u64..symbols.len() {
+            let vr = resolve_venue(venues, symbols[i])
+            if (vagus_core.is_perp_venue(vr)) {
+                weights[i] = weights[i] * scale
+            }
+        }
+    }
+    scale
+}
+
+pub fn plan_rebalance(
+    strategy_id: str,
+    as_of_ts_ns: i64,
+    account: vagus_core.AccountState,
+    symbols: [str],
+    target_weights: [f64],
+    ref_prices: [f64],
+    venues: [vagus_core.VenueRules],
+    risk: vagus_core.RiskConfig,
+) -> vagus_core.ExecutionPlan {
+    plan_rebalance_with_vol(strategy_id, as_of_ts_ns, account, symbols, target_weights, ref_prices, venues, risk, 0.0)
+}
+
+pub fn plan_rebalance_with_vol(
+    strategy_id: str,
+    as_of_ts_ns: i64,
+    account: vagus_core.AccountState,
+    symbols: [str],
+    target_weights: [f64],
+    ref_prices: [f64],
+    venues: [vagus_core.VenueRules],
+    risk: vagus_core.RiskConfig,
+    realized_annual_vol: f64,
+) -> vagus_core.ExecutionPlan {
+    let notes: Vec<str> = []
+    let rejected: Vec<vagus_core.RejectedIntent> = []
+    let phase1: Vec<vagus_core.TradeIntent> = []
+    let phase3: Vec<vagus_core.TradeIntent> = []
+
+    let eq = vagus_core.max_f64(vagus_core.finite_or(account.equity, 0.0), 0.0)
+    let all_syms = collect_all_symbols(symbols, account.positions.view_of())
+    let n = all_syms.len()
+    let raw_target: Vec<f64> = Vec.filled(n, 0.0)
+    let cur_qty: Vec<f64> = Vec.filled(n, 0.0)
+    let cur_w: Vec<f64> = Vec.filled(n, 0.0)
+    let prices: Vec<f64> = Vec.filled(n, 0.0)
+
+    for i in 0u64..n {
+        let sym = all_syms[i].clone()
+        let q = current_qty_for_symbol(account.positions.view_of(), sym)
+        cur_qty[i] = q
+        let px = 0.0
+        if (find_symbol_index(symbols, sym) is .Some(si)) {
+            if (si < target_weights.len()) {
+                raw_target[i] = vagus_core.finite_or(target_weights[si], 0.0)
+            }
+            if (si < ref_prices.len() && vagus_core.is_finite(ref_prices[si]) && ref_prices[si] > 0.0) {
+                px = ref_prices[si]
+            }
+        }
+        if (px <= 0.0) {
+            px = current_mark_for_symbol(account.positions.view_of(), sym, 0.0)
+        }
+        prices[i] = px
+        if (eq > 0.0 && px > 0.0) {
+            cur_w[i] = (q * px) / eq
+        }
+    }
+
+    let live_gauges = compute_risk_gauges(account, venues, risk)
+    let dd = live_gauges.drawdown_vs_hwm_pct
+    let halt_frac = vagus_core.effective_halt_frac(risk)
+    let kill_active = risk.kill_switch
+    let dd_halted = account.halted || (halt_frac > 0.0 && dd >= halt_frac - 1e-9)
+    let halted = kill_active || dd_halted
+
+    let governed: Vec<f64> = Vec.filled(n, 0.0)
+    let scale_applied = 1.0
+    let flatten_reason = if (kill_active) {
+        notes.push("kill_switch_active: emitting reduce_only flatten intents only")
+        "kill_switch_flatten"
+    } else if (dd_halted) {
+        notes.push("drawdown_halt_active: emitting reduce_only flatten intents only")
+        "drawdown_halt"
+    } else {
+        "rebalance"
+    }
+
+    if (!halted) {
+        // Copy raw targets into governed.
+        for i in 0u64..n {
+            governed[i] = raw_target[i]
+        }
+
+        // 1. Volatility scaling (when target_annual_vol_frac > 0 and realized vol valid).
+        if (risk.target_annual_vol_frac > 0.0 && realized_annual_vol > 1e-6 && vagus_core.is_finite(realized_annual_vol)) {
+            let vol_scale = vagus_core.clamp_f64(risk.target_annual_vol_frac / realized_annual_vol, 0.0, 2.0)
+            if (vagus_core.abs_f64(vol_scale - 1.0) > 1e-6) {
+                scale_applied = scale_applied * vol_scale
+                notes.push("vol_target_scaling applied")
+                for i in 0u64..n {
+                    governed[i] = governed[i] * vol_scale
+                }
+            }
+        }
+
+        // 2. Drawdown linear throttling before halt.
+        if (halt_frac > risk.drawdown_throttle_start_frac && dd >= risk.drawdown_throttle_start_frac && risk.drawdown_throttle_start_frac > 0.0) {
+            let span = halt_frac - risk.drawdown_throttle_start_frac
+            let frac = vagus_core.clamp_f64((dd - risk.drawdown_throttle_start_frac) / span, 0.0, 1.0)
+            let dd_scale = 1.0 - frac * (1.0 - risk.drawdown_throttle_min_scale)
+            scale_applied = scale_applied * dd_scale
+            notes.push("drawdown_throttle applied")
+            for i in 0u64..n {
+                governed[i] = governed[i] * dd_scale
+            }
+        }
+
+        // 3. Per-symbol weight cap, venue allow_short & max_leverage.
+        for i in 0u64..n {
+            let vr = resolve_venue(venues, all_syms[i])
+            if (!vr.allow_short && governed[i] < 0.0) {
+                governed[i] = 0.0
+                notes.push("short_blocked: ${all_syms[i]}")
+            }
+            let sym_cap = vagus_core.min_f64(risk.max_symbol_weight_frac, vr.max_leverage)
+            if (sym_cap > 0.0 && vagus_core.abs_f64(governed[i]) > sym_cap) {
+                governed[i] = if (governed[i] >= 0.0) { sym_cap } else { -sym_cap }
+                notes.push("symbol_cap_clamped: ${all_syms[i]}")
+            }
+        }
+
+        // 4. Net leverage cap.
+        let net_w = 0.0
+        for i in 0u64..n { net_w += governed[i] }
+        let abs_net = vagus_core.abs_f64(net_w)
+        if (abs_net > risk.max_net_leverage + 1e-12 && abs_net > 1e-12) {
+            let ns = risk.max_net_leverage / abs_net
+            // Scale uniformly so direction stays balanced within max_net_leverage.
+            if (risk.max_net_leverage <= 1e-12) {
+                // Only shrink overweight side proportionally.
+                let pos_sum = 0.0
+                let neg_sum = 0.0
+                for i in 0u64..n {
+                    if (governed[i] > 0.0) { pos_sum += governed[i] } else { neg_sum += -governed[i] }
+                }
+                let balanced = vagus_core.min_f64(pos_sum, neg_sum)
+                for i in 0u64..n {
+                    if (governed[i] > 0.0 && pos_sum > 0.0) {
+                        governed[i] = governed[i] * (balanced / pos_sum)
+                    } else if (governed[i] < 0.0 && neg_sum > 0.0) {
+                        governed[i] = governed[i] * (balanced / neg_sum)
+                    }
+                }
+            } else {
+                for i in 0u64..n {
+                    governed[i] = governed[i] * ns
+                }
+                scale_applied = scale_applied * ns
+            }
+            notes.push("net_leverage_clamped")
+        }
+
+        // 5. Gross leverage cap.
+        let gross_w = 0.0
+        for i in 0u64..n { gross_w += vagus_core.abs_f64(governed[i]) }
+        if (risk.max_gross_leverage > 0.0 && gross_w > risk.max_gross_leverage + 1e-12) {
+            let gs = risk.max_gross_leverage / gross_w
+            for i in 0u64..n {
+                governed[i] = governed[i] * gs
+            }
+            scale_applied = scale_applied * gs
+            notes.push("gross_leverage_clamped")
+        }
+
+        // 6. Vagal Brake: margin_ratio_floor & min_liq_buffer_pct clamp on perp exposure.
+        let perp_scale = clamp_perp_exposure_for_floors(all_syms.view_of(), mut governed, venues, risk, mut notes)
+        scale_applied = scale_applied * perp_scale
+
+        // 7. Max turnover per bar cap.
+        if (risk.max_turnover_frac_per_bar > 0.0) {
+            let turn = 0.0
+            for i in 0u64..n {
+                turn += vagus_core.abs_f64(governed[i] - cur_w[i])
+            }
+            if (turn > risk.max_turnover_frac_per_bar + 1e-12) {
+                let ts = risk.max_turnover_frac_per_bar / turn
+                for i in 0u64..n {
+                    governed[i] = cur_w[i] + (governed[i] - cur_w[i]) * ts
+                }
+                notes.push("turnover_cap_applied")
+            }
+        }
+    }
+
+    // Build Phase 1 (reduce_only closes/trims & spot sells) and track post-Phase-1 weights.
+    let post_p1_w: Vec<f64> = Vec.filled(n, 0.0)
+    let p1_seq: u64 = 0
+    for i in 0u64..n {
+        let sym = all_syms[i].clone()
+        let px = prices[i]
+        let cq = cur_qty[i]
+        let cw = cur_w[i]
+        let tw = governed[i]
+        post_p1_w[i] = cw
+
+        if (px <= 0.0 || eq <= 0.0) { continue }
+        let vr = resolve_venue(venues, sym)
+        let lot = vagus_core.effective_lot_step(vr)
+        let min_not = vagus_core.effective_min_notional(vr, risk)
+
+        // When halted/kill_switch, ALWAYS flatten existing non-zero positions (even tiny ones >= lot/min_qty).
+        let dw = tw - cw
+        if (!halted && risk.drift_deadband_pct > 0.0 && vagus_core.abs_f64(dw) < risk.drift_deadband_pct) {
+            continue
+        }
+
+        // Detect whether this symbol needs a Phase 1 reduction/close.
+        let is_same_dir_trim = (cw > 0.0 && tw >= 0.0 && tw < cw) || (cw < 0.0 && tw <= 0.0 && tw > cw)
+        let is_flip = (cw > 0.0 && tw < 0.0) || (cw < 0.0 && tw > 0.0)
+        let needs_reduce = (vagus_core.abs_f64(cw) > 1e-12) && (halted || is_same_dir_trim || is_flip)
+
+        if (needs_reduce) {
+            let reduce_target_q = if (halted || is_flip) { 0.0 } else { (tw * eq) / px }
+            let raw_reduce_qty = vagus_core.abs_f64(cq - reduce_target_q)
+            let q_rounded = vagus_core.floor_to_step(raw_reduce_qty, lot)
+            let abs_cq = vagus_core.abs_f64(cq)
+            if (halted && q_rounded <= 0.0 && abs_cq > 0.0) {
+                q_rounded = abs_cq
+            }
+            if (q_rounded > abs_cq) {
+                q_rounded = abs_cq
+            }
+            let est_not = q_rounded * px
+            if (q_rounded <= 0.0) { continue }
+            if (!halted && (q_rounded < vr.min_qty || est_not < min_not)) {
+                rejected.push(vagus_core.RejectedIntent {
+                    symbol: sym,
+                    reason: if (q_rounded < vr.min_qty) { "below_min_qty" } else { "below_min_notional" },
+                    raw_notional: raw_reduce_qty * px,
+                })
+                continue
+            }
+            let side = if (cq > 0.0) { "sell" } else { "buy" }
+            let post_q = if (cq > 0.0) { cq - q_rounded } else { cq + q_rounded }
+            let post_w = (post_q * px) / eq
+            post_p1_w[i] = post_w
+            let cid = make_client_order_id(strategy_id, as_of_ts_ns, sym, side, 1, p1_seq)
+            p1_seq += 1
+            let reason = if (halted) {
+                flatten_reason
+            } else if (vagus_core.abs_f64(post_q) <= 1e-12) {
+                "phase1_close_reduce_only"
+            } else if (!vagus_core.is_perp_venue(vr) && side == "sell") {
+                "phase1_spot_sell_free_collateral"
+            } else {
+                "phase1_trim_reduce_only"
+            }
+            phase1.push(vagus_core.TradeIntent {
+                symbol: sym,
+                venue: vr.venue.clone(),
+                side: side,
+                order_type: "market",
+                qty: q_rounded,
+                limit_price: 0.0,
+                estimated_notional: est_not,
+                target_weight_frac: if (is_flip) { 0.0 } else { tw },
+                current_weight_frac: cw,
+                reduce_only: true,
+                reason: reason,
+                phase: 1,
+                client_order_id: cid,
+            })
+        }
+    }
+
+    // Phase 2: Projected Margin Ratio recheck after Phase 1 executes.
+    let p2_gauges = compute_projected_gauges(eq, account.peak_equity, all_syms.view_of(), post_p1_w.view_of(), venues, risk, halted)
+    let p3_allowed = !halted
+    if (!halted && risk.margin_ratio_floor > 0.0 && p2_gauges.margin_ratio < risk.margin_ratio_floor - 1e-9) {
+        notes.push("phase2_mr_recheck: margin_ratio still below floor after Phase 1; blocking new opens")
+        p3_allowed = false
+    }
+    if (!halted && risk.min_liq_buffer_pct > 0.0 && p2_gauges.liq_buffer_pct < risk.min_liq_buffer_pct - 1e-9) {
+        notes.push("phase2_liq_recheck: liq_buffer below floor after Phase 1; blocking new opens")
+        p3_allowed = false
+    }
+
+    // Compute Phase 3 candidate opens/increases and verify projected post-Phase-3 gauges never breach floors.
+    let p3_seq: u64 = 0
+    if (p3_allowed && eq > 0.0) {
+        let final_w: Vec<f64> = Vec.filled(n, 0.0)
+        for i in 0u64..n {
+            final_w[i] = post_p1_w[i]
+        }
+        // First set target final weights for opening/increasing legs.
+        for i in 0u64..n {
+            let cw = post_p1_w[i]
+            let tw = governed[i]
+            let is_open_or_inc = (vagus_core.abs_f64(tw) > vagus_core.abs_f64(cw) + 1e-12) && (tw * cw >= -1e-12)
+            if (is_open_or_inc) {
+                final_w[i] = tw
+            }
+        }
+        // Re-verify margin_ratio_floor and liq_buffer_pct on final projected weights.
+        let _p3_clamp = clamp_perp_exposure_for_floors(all_syms.view_of(), mut final_w, venues, risk, mut notes)
+
+        for i in 0u64..n {
+            let sym = all_syms[i].clone()
+            let px = prices[i]
+            if (px <= 0.0) { continue }
+            let cw = post_p1_w[i]
+            let tw = final_w[i]
+            let dw = tw - cw
+            let is_open_or_inc = (vagus_core.abs_f64(tw) > vagus_core.abs_f64(cw) + 1e-12) && (tw * cw >= -1e-12)
+            if (!is_open_or_inc) { continue }
+            if (risk.drift_deadband_pct > 0.0 && vagus_core.abs_f64(dw) < risk.drift_deadband_pct) {
+                continue
+            }
+            let vr = resolve_venue(venues, sym)
+            let lot = vagus_core.effective_lot_step(vr)
+            let min_not = vagus_core.effective_min_notional(vr, risk)
+            let raw_qty = vagus_core.abs_f64((dw * eq) / px)
+            let q_rounded = vagus_core.floor_to_step(raw_qty, lot)
+            let est_not = q_rounded * px
+            if (q_rounded <= 0.0 || q_rounded < vr.min_qty || est_not < min_not) {
+                if (raw_qty * px > 1e-6) {
+                    rejected.push(vagus_core.RejectedIntent {
+                        symbol: sym,
+                        reason: if (q_rounded < vr.min_qty) { "below_min_qty" } else { "below_min_notional" },
+                        raw_notional: raw_qty * px,
+                    })
+                }
+                continue
+            }
+            let side = if (dw > 0.0) { "buy" } else { "sell" }
+            let cid = make_client_order_id(strategy_id, as_of_ts_ns, sym, side, 3, p3_seq)
+            p3_seq += 1
+            let reason = if (vagus_core.abs_f64(cw) <= 1e-12) {
+                "phase3_open"
+            } else {
+                "phase3_resize"
+            }
+            phase3.push(vagus_core.TradeIntent {
+                symbol: sym,
+                venue: vr.venue.clone(),
+                side: side,
+                order_type: "market",
+                qty: q_rounded,
+                limit_price: 0.0,
+                estimated_notional: est_not,
+                target_weight_frac: tw,
+                current_weight_frac: cur_w[i],
+                reduce_only: false,
+                reason: reason,
+                phase: 3,
+                client_order_id: cid,
+            })
+        }
+    }
+
+    // Combine Phase 1 intents strictly before Phase 3 intents.
+    let intents: Vec<vagus_core.TradeIntent> = []
+    for it in phase1 {
+        intents.push(it.clone())
+    }
+    for it in phase3 {
+        intents.push(it.clone())
+    }
+
+    // Compute final projected gauges & target weight aggregates.
+    let projected_w: Vec<f64> = Vec.filled(n, 0.0)
+    for i in 0u64..n { projected_w[i] = cur_w[i] }
+    if (eq > 0.0) {
+        for it in intents {
+            if (find_symbol_index(all_syms.view_of(), it.symbol) is .Some(si)) {
+                let sign = if (it.side == "buy") { 1.0 } else { -1.0 }
+                projected_w[si] = projected_w[si] + (sign * it.estimated_notional) / eq
+            }
+        }
+    }
+
+    let gross_target = 0.0
+    let net_target = 0.0
+    for i in 0u64..n {
+        let w = if (halted) { 0.0 } else { governed[i] }
+        gross_target += vagus_core.abs_f64(w)
+        net_target += w
+    }
+
+    let final_gauges = compute_projected_gauges(eq, account.peak_equity, all_syms.view_of(), projected_w.view_of(), venues, risk, halted)
+
+    vagus_core.ExecutionPlan {
+        schema_version: vagus_core.SCHEMA_VERSION,
+        strategy_id: strategy_id.clone(),
+        as_of_ts_ns: as_of_ts_ns,
+        equity: eq,
+        scale_applied: if (halted) { 0.0 } else { scale_applied },
+        gross_target_weight: gross_target,
+        net_target_weight: net_target,
+        halted: halted,
+        governor_notes: notes,
+        intents: intents,
+        rejected: rejected,
+        kill_switch: kill_active,
+        risk_gauges: .Some(final_gauges),
+    }
+}

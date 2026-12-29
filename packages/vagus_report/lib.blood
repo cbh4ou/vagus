@@ -1,9 +1,611 @@
 namespace vagus_report
 
+// Pure (caps: []) reporting engine:
+//   - render_dashboard_svg: 4-panel dark-mode 1200x720 Portfolio Dashboard SVG with XML-escaped <text> labels
+//   - render_tearsheet_md: analytical Markdown tearsheet (metrics, attribution, MCPT, execution plan)
+
 pub fn ready() -> bool {
     vagus_core.schema_version() == "1.0"
 }
 
+fn status_colors(status: vagus_core.HealthStatus) -> (str, str, str) {
+    match status {
+        .Healthy => ("#103b2a", "#2dd4a0", "HEALTHY"),
+        .Throttled => ("#423110", "#f5a623", "THROTTLED"),
+        .Halted => ("#46191e", "#f45866", "HALTED"),
+        .KillSwitch => ("#4c1125", "#ff3b6b", "KILL_SWITCH"),
+    }
+}
+
+fn resolve_health(
+    bt: vagus_core.BacktestResult,
+    opt_plan: Option<vagus_core.ExecutionPlan>,
+) -> vagus_core.HealthStatus {
+    match opt_plan {
+        .Some(pl) => {
+            if (pl.kill_switch) {
+                return .KillSwitch
+            }
+            match pl.risk_gauges {
+                .Some(g) => return g.health_status,
+                .None => {
+                    if (pl.halted) { return .Halted }
+                },
+            }
+        },
+        .None => {},
+    }
+    match bt.risk_gauges {
+        .Some(g) => g.health_status,
+        .None => {
+            if (bt.final_account.halted) { .Halted } else { .Healthy }
+        },
+    }
+}
+
+fn resolve_gauges(
+    spec: vagus_core.StrategySpec,
+    bt: vagus_core.BacktestResult,
+    opt_plan: Option<vagus_core.ExecutionPlan>,
+) -> vagus_core.RiskGauges {
+    match opt_plan {
+        .Some(pl) => {
+            match pl.risk_gauges {
+                .Some(g) => return g,
+                .None => {},
+            }
+        },
+        .None => {},
+    }
+    match bt.risk_gauges {
+        .Some(g) => g,
+        .None => {
+            let eq = vagus_core.max_f64(bt.final_account.equity, 0.0)
+            let peak = vagus_core.max_f64(bt.final_account.peak_equity, eq)
+            let dd = if (peak > 0.0) { vagus_core.clamp_f64((peak - eq) / peak, 0.0, 1.0) } else { 0.0 }
+            let st: vagus_core.HealthStatus = if (spec.risk.kill_switch) {
+                .KillSwitch
+            } else if (bt.final_account.halted) {
+                .Halted
+            } else {
+                .Healthy
+            }
+            vagus_core.RiskGauges {
+                margin_ratio: 1.0,
+                liq_buffer_pct: 1.0,
+                drawdown_vs_hwm_pct: dd,
+                gross_leverage: 0.0,
+                net_exposure: 0.0,
+                equity: eq,
+                used_margin: 0.0,
+                free_collateral: eq,
+                health_status: st,
+            }
+        },
+    }
+}
+
+fn is_perp_symbol(spec: vagus_core.StrategySpec, symbol: str) -> bool {
+    match vagus_core.find_venue_rule(spec.venues.view_of(), symbol) {
+        .Some(vr) => vagus_core.is_perp_venue(vr),
+        .None => symbol.contains("PERP") || symbol.starts_with("XYZ-"),
+    }
+}
+
+fn svg_bar_row(
+    mut out: str,
+    x: f64,
+    y: f64,
+    w: f64,
+    label: str,
+    val_text: str,
+    frac: f64,
+    color: str,
+) {
+    let clamped = vagus_core.clamp_f64(frac, 0.0, 1.0)
+    let fill_w = w * clamped
+    out.push("<text x=\"${fmt_fixed(x, 1)}\" y=\"${fmt_fixed(y, 1)}\" fill=\"#c9d4e3\" font-size=\"12\" font-family=\"ui-sans-serif, system-ui, sans-serif\">${xml_escape(label)}</text>")
+    out.push("<text x=\"${fmt_fixed(x + w, 1)}\" y=\"${fmt_fixed(y, 1)}\" fill=\"#e8eef7\" font-size=\"12\" font-weight=\"600\" text-anchor=\"end\" font-family=\"ui-monospace, monospace\">${xml_escape(val_text)}</text>")
+    let bar_y = y + 8.0
+    out.push("<rect x=\"${fmt_fixed(x, 1)}\" y=\"${fmt_fixed(bar_y, 1)}\" width=\"${fmt_fixed(w, 1)}\" height=\"14\" rx=\"4\" fill=\"#1b2432\"/>")
+    if (fill_w > 0.5) {
+        out.push("<rect x=\"${fmt_fixed(x, 1)}\" y=\"${fmt_fixed(bar_y, 1)}\" width=\"${fmt_fixed(fill_w, 1)}\" height=\"14\" rx=\"4\" fill=\"${color}\"/>")
+    }
+}
+
+fn svg_gauge_row(
+    mut out: str,
+    x: f64,
+    y: f64,
+    w: f64,
+    label: str,
+    val_text: str,
+    frac: f64,
+    threshold_frac: f64,
+    color: str,
+) {
+    let clamped = vagus_core.clamp_f64(frac, 0.0, 1.0)
+    let fill_w = w * clamped
+    out.push("<text x=\"${fmt_fixed(x, 1)}\" y=\"${fmt_fixed(y, 1)}\" fill=\"#c9d4e3\" font-size=\"12\" font-family=\"ui-sans-serif, system-ui, sans-serif\">${xml_escape(label)}</text>")
+    out.push("<text x=\"${fmt_fixed(x + w, 1)}\" y=\"${fmt_fixed(y, 1)}\" fill=\"#e8eef7\" font-size=\"12\" font-weight=\"600\" text-anchor=\"end\" font-family=\"ui-monospace, monospace\">${xml_escape(val_text)}</text>")
+    let bar_y = y + 8.0
+    out.push("<rect x=\"${fmt_fixed(x, 1)}\" y=\"${fmt_fixed(bar_y, 1)}\" width=\"${fmt_fixed(w, 1)}\" height=\"12\" rx=\"4\" fill=\"#1b2432\"/>")
+    if (fill_w > 0.5) {
+        out.push("<rect x=\"${fmt_fixed(x, 1)}\" y=\"${fmt_fixed(bar_y, 1)}\" width=\"${fmt_fixed(fill_w, 1)}\" height=\"12\" rx=\"4\" fill=\"${color}\"/>")
+    }
+    if (threshold_frac > 0.0 && threshold_frac < 1.0) {
+        let tx = x + w * threshold_frac
+        out.push("<line x1=\"${fmt_fixed(tx, 1)}\" y1=\"${fmt_fixed(bar_y - 3.0, 1)}\" x2=\"${fmt_fixed(tx, 1)}\" y2=\"${fmt_fixed(bar_y + 15.0, 1)}\" stroke=\"#f8fafc\" stroke-width=\"1.8\" stroke-dasharray=\"2,2\"/>")
+    }
+}
+
+pub fn render_dashboard_svg(
+    spec: vagus_core.StrategySpec,
+    bt: vagus_core.BacktestResult,
+    opt_mcpt: Option<vagus_core.McptResult>,
+    opt_plan: Option<vagus_core.ExecutionPlan>,
+) -> str {
+    let svg = ""
+    let status = resolve_health(bt, opt_plan)
+    let (pill_bg, pill_fg, pill_text) = status_colors(status)
+    let g = resolve_gauges(spec, bt, opt_plan)
+    let eq = vagus_core.max_f64(g.equity, 1.0)
+
+    // Compute allocation buckets from final_account positions.
+    let spot_abs = 0.0
+    let perp_long = 0.0
+    let perp_short = 0.0
+    let perp_syms: Vec<str> = []
+    let perp_nots: Vec<f64> = []
+    for p in bt.final_account.positions {
+        let n = vagus_core.finite_or(p.notional, p.qty * p.mark_price)
+        if (vagus_core.abs_f64(n) < 1e-6) { continue }
+        if (is_perp_symbol(spec, p.symbol)) {
+            if (n >= 0.0) { perp_long += n } else { perp_short += vagus_core.abs_f64(n) }
+            perp_syms.push(p.symbol.clone())
+            perp_nots.push(n)
+        } else {
+            spot_abs += vagus_core.abs_f64(n)
+        }
+    }
+    let free_col = vagus_core.max_f64(g.free_collateral, 0.0)
+
+    // Root SVG + dark-mode canvas
+    svg.push("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1200\" height=\"720\" viewBox=\"0 0 1200 720\">")
+    svg.push("<defs>")
+    svg.push("<linearGradient id=\"eqFill\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\">")
+    svg.push("<stop offset=\"0%\" stop-color=\"#38bdf8\" stop-opacity=\"0.32\"/>")
+    svg.push("<stop offset=\"100%\" stop-color=\"#38bdf8\" stop-opacity=\"0.02\"/>")
+    svg.push("</linearGradient>")
+    svg.push("</defs>")
+    svg.push("<rect width=\"1200\" height=\"720\" fill=\"#0b1018\"/>")
+
+    // Header bar
+    svg.push("<rect x=\"24\" y=\"18\" width=\"1152\" height=\"64\" rx=\"10\" fill=\"#111926\" stroke=\"#223044\"/>")
+    svg.push("<text x=\"44\" y=\"46\" fill=\"#f1f5f9\" font-size=\"20\" font-weight=\"700\" font-family=\"ui-sans-serif, system-ui, sans-serif\">${xml_escape(spec.name)}</text>")
+    let sub = "Vagus v${xml_escape(vagus_core.SCHEMA_VERSION)}  |  ${xml_escape(spec.id)}  |  ${xml_escape(spec.timeframe)}  |  ${bt.bars_evaluated} bars  |  ${fmt_date_from_ns(bt.start_ts_ns)} to ${fmt_date_from_ns(bt.end_ts_ns)}"
+    svg.push("<text x=\"44\" y=\"67\" fill=\"#8ea0b8\" font-size=\"12\" font-family=\"ui-monospace, monospace\">${sub}</text>")
+
+    // Header KPIs + status pill
+    svg.push("<text x=\"790\" y=\"44\" fill=\"#8ea0b8\" font-size=\"11\" font-family=\"ui-sans-serif, system-ui, sans-serif\">FINAL EQUITY</text>")
+    svg.push("<text x=\"790\" y=\"66\" fill=\"#f8fafc\" font-size=\"17\" font-weight=\"700\" font-family=\"ui-monospace, monospace\">${xml_escape(fmt_usd(bt.final_equity))}</text>")
+    svg.push("<text x=\"935\" y=\"44\" fill=\"#8ea0b8\" font-size=\"11\" font-family=\"ui-sans-serif, system-ui, sans-serif\">SHARPE</text>")
+    svg.push("<text x=\"935\" y=\"66\" fill=\"#38bdf8\" font-size=\"17\" font-weight=\"700\" font-family=\"ui-monospace, monospace\">${xml_escape(fmt_fixed(bt.metrics.sharpe, 2))}</text>")
+    svg.push("<rect x=\"1026\" y=\"34\" width=\"130\" height=\"32\" rx=\"16\" fill=\"${pill_bg}\" stroke=\"${pill_fg}\"/>")
+    svg.push("<text x=\"1091\" y=\"55\" fill=\"${pill_fg}\" font-size=\"12\" font-weight=\"700\" text-anchor=\"middle\" font-family=\"ui-monospace, monospace\">${xml_escape(pill_text)}</text>")
+
+    // Panel frames (2x2 grid)
+    svg.push("<rect x=\"24\" y=\"100\" width=\"564\" height=\"268\" rx=\"10\" fill=\"#111926\" stroke=\"#223044\"/>")
+    svg.push("<rect x=\"612\" y=\"100\" width=\"564\" height=\"268\" rx=\"10\" fill=\"#111926\" stroke=\"#223044\"/>")
+    svg.push("<rect x=\"24\" y=\"388\" width=\"564\" height=\"308\" rx=\"10\" fill=\"#111926\" stroke=\"#223044\"/>")
+    svg.push("<rect x=\"612\" y=\"388\" width=\"564\" height=\"308\" rx=\"10\" fill=\"#111926\" stroke=\"#223044\"/>")
+
+    // Panel 1: Allocation & Exposure Breakdown
+    svg.push("<text x=\"44\" y=\"128\" fill=\"#e2e8f0\" font-size=\"14\" font-weight=\"700\" font-family=\"ui-sans-serif, system-ui, sans-serif\">1. Allocation &amp; Exposure Breakdown</text>")
+    svg.push("<text x=\"568\" y=\"128\" fill=\"#8ea0b8\" font-size=\"11\" text-anchor=\"end\" font-family=\"ui-monospace, monospace\">Gross ${xml_escape(fmt_fixed(g.gross_leverage, 2))}x  |  Net ${xml_escape(fmt_fixed(g.net_exposure, 2))}x</text>")
+    let max_alloc = vagus_core.max_f64(eq, vagus_core.max_f64(spot_abs + perp_long + perp_short, free_col))
+    let p1x = 44.0
+    let p1w = 524.0
+    svg_bar_row(mut svg, p1x, 166.0, p1w, "Spot Holdings", "${fmt_usd_compact(spot_abs)} (${fmt_pct(spot_abs / eq, 1)})", spot_abs / max_alloc, "#38bdf8")
+    svg_bar_row(mut svg, p1x, 214.0, p1w, "Free Collateral Reserve", "${fmt_usd_compact(free_col)} (${fmt_pct(free_col / eq, 1)})", free_col / max_alloc, "#2dd4a0")
+    svg_bar_row(mut svg, p1x, 262.0, p1w, "Long Perps Notional", "${fmt_usd_compact(perp_long)} (${fmt_pct(perp_long / eq, 1)})", perp_long / max_alloc, "#22c55e")
+    svg_bar_row(mut svg, p1x, 310.0, p1w, "Short Perps Notional", "${fmt_usd_compact(perp_short)} (${fmt_pct(perp_short / eq, 1)})", perp_short / max_alloc, "#f45866")
+
+    // Panel 2: Perp Sleeve Long / Short Diverging Bars
+    svg.push("<text x=\"632\" y=\"128\" fill=\"#e2e8f0\" font-size=\"14\" font-weight=\"700\" font-family=\"ui-sans-serif, system-ui, sans-serif\">2. Perp Sleeve Long / Short Exposure</text>")
+    let center_x = 924.0
+    let half_w = 180.0
+    svg.push("<line x1=\"${fmt_fixed(center_x, 1)}\" y1=\"148\" x2=\"${fmt_fixed(center_x, 1)}\" y2=\"348\" stroke=\"#334155\" stroke-width=\"1.2\"/>")
+    svg.push("<text x=\"${fmt_fixed(center_x - 8.0, 1)}\" y=\"356\" fill=\"#f45866\" font-size=\"10\" text-anchor=\"end\" font-family=\"ui-monospace, monospace\">SHORT</text>")
+    svg.push("<text x=\"${fmt_fixed(center_x + 8.0, 1)}\" y=\"356\" fill=\"#22c55e\" font-size=\"10\" font-family=\"ui-monospace, monospace\">LONG</text>")
+
+    if (perp_syms.is_empty()) {
+        svg.push("<text x=\"894\" y=\"250\" fill=\"#64748b\" font-size=\"13\" text-anchor=\"middle\" font-family=\"ui-sans-serif, system-ui, sans-serif\">No open perpetual positions at terminal bar</text>")
+    } else {
+        let max_p_abs = 1.0
+        for n in perp_nots {
+            let a = vagus_core.abs_f64(n)
+            if (a > max_p_abs) { max_p_abs = a }
+        }
+        let max_rows: u64 = if (perp_syms.len() > 7) { 7 } else { perp_syms.len() }
+        let row_step = 26.0
+        for i in 0u64..max_rows {
+            let sym = perp_syms.get_cloned(i) ?? ""
+            let not_val = perp_nots.get_cloned(i) ?? 0.0
+            let ry = 166.0 + i.to_f64() * row_step
+            let mag = vagus_core.clamp_f64(vagus_core.abs_f64(not_val) / max_p_abs, 0.0, 1.0)
+            let bw = half_w * mag
+            svg.push("<text x=\"632\" y=\"${fmt_fixed(ry + 4.0, 1)}\" fill=\"#cbd5e1\" font-size=\"11\" font-family=\"ui-monospace, monospace\">${xml_escape(sym)}</text>")
+            if (not_val >= 0.0) {
+                svg.push("<rect x=\"${fmt_fixed(center_x, 1)}\" y=\"${fmt_fixed(ry - 8.0, 1)}\" width=\"${fmt_fixed(bw, 1)}\" height=\"14\" rx=\"3\" fill=\"#22c55e\"/>")
+                svg.push("<text x=\"${fmt_fixed(center_x + bw + 6.0, 1)}\" y=\"${fmt_fixed(ry + 4.0, 1)}\" fill=\"#86efac\" font-size=\"10\" font-family=\"ui-monospace, monospace\">+${xml_escape(fmt_usd_compact(not_val))}</text>")
+            } else {
+                let bx = center_x - bw
+                svg.push("<rect x=\"${fmt_fixed(bx, 1)}\" y=\"${fmt_fixed(ry - 8.0, 1)}\" width=\"${fmt_fixed(bw, 1)}\" height=\"14\" rx=\"3\" fill=\"#f45866\"/>")
+                svg.push("<text x=\"${fmt_fixed(bx - 6.0, 1)}\" y=\"${fmt_fixed(ry + 4.0, 1)}\" fill=\"#fda4af\" font-size=\"10\" text-anchor=\"end\" font-family=\"ui-monospace, monospace\">${xml_escape(fmt_usd_compact(not_val))}</text>")
+            }
+        }
+    }
+
+    // Panel 3: Safety & Risk Gauges (Vagal Brake)
+    svg.push("<text x=\"44\" y=\"416\" fill=\"#e2e8f0\" font-size=\"14\" font-weight=\"700\" font-family=\"ui-sans-serif, system-ui, sans-serif\">3. Safety &amp; Risk Gauges (Vagal Brake)</text>")
+    let halt_lim = vagus_core.effective_halt_frac(spec.risk)
+    let mr_color = if (spec.risk.margin_ratio_floor > 0.0 && g.margin_ratio < spec.risk.margin_ratio_floor) { "#f45866" } else { "#2dd4a0" }
+    let liq_color = if (spec.risk.min_liq_buffer_pct > 0.0 && g.liq_buffer_pct < spec.risk.min_liq_buffer_pct) { "#f45866" } else { "#38bdf8" }
+    let dd_color = if (halt_lim > 0.0 && g.drawdown_vs_hwm_pct >= halt_lim) { "#f45866" } else if (g.drawdown_vs_hwm_pct >= spec.risk.drawdown_throttle_start_frac) { "#f5a623" } else { "#2dd4a0" }
+
+    svg_gauge_row(mut svg, 44.0, 456.0, 524.0, "Margin Ratio (floor ${fmt_pct(spec.risk.margin_ratio_floor, 0)})", fmt_pct(g.margin_ratio, 1), g.margin_ratio, spec.risk.margin_ratio_floor, mr_color)
+    svg_gauge_row(mut svg, 44.0, 504.0, 524.0, "Liq Buffer (min ${fmt_pct(spec.risk.min_liq_buffer_pct, 0)})", fmt_pct(g.liq_buffer_pct, 1), g.liq_buffer_pct, spec.risk.min_liq_buffer_pct, liq_color)
+    let dd_norm = if (halt_lim > 0.0) { g.drawdown_vs_hwm_pct / vagus_core.max_f64(halt_lim * 1.25, 0.05) } else { g.drawdown_vs_hwm_pct }
+    let dd_thr = if (halt_lim > 0.0) { halt_lim / vagus_core.max_f64(halt_lim * 1.25, 0.05) } else { 0.0 }
+    svg_gauge_row(mut svg, 44.0, 552.0, 524.0, "Drawdown vs HWM (halt ${fmt_pct(halt_lim, 0)})", fmt_pct(g.drawdown_vs_hwm_pct, 2), dd_norm, dd_thr, dd_color)
+    let lev_max = vagus_core.max_f64(spec.risk.max_gross_leverage, 1.0)
+    svg_gauge_row(mut svg, 44.0, 600.0, 524.0, "Gross Leverage (cap ${fmt_fixed(lev_max, 2)}x)", "${fmt_fixed(g.gross_leverage, 2)}x", g.gross_leverage / (lev_max * 1.25), 0.80, "#a78bfa")
+
+    // Health strip inside Panel 3
+    let intents_n: u64 = match opt_plan {
+        .Some(pl) => pl.intents.len(),
+        .None => 0,
+    }
+    svg.push("<rect x=\"44\" y=\"642\" width=\"524\" height=\"36\" rx=\"6\" fill=\"#0d1420\" stroke=\"#223044\"/>")
+    svg.push("<rect x=\"54\" y=\"650\" width=\"112\" height=\"20\" rx=\"10\" fill=\"${pill_bg}\" stroke=\"${pill_fg}\"/>")
+    svg.push("<text x=\"110\" y=\"664\" fill=\"${pill_fg}\" font-size=\"10\" font-weight=\"700\" text-anchor=\"middle\" font-family=\"ui-monospace, monospace\">${xml_escape(pill_text)}</text>")
+    svg.push("<text x=\"180\" y=\"664\" fill=\"#94a3b8\" font-size=\"11\" font-family=\"ui-monospace, monospace\">Trades: ${bt.metrics.trade_count}  |  MDD: ${fmt_pct(bt.metrics.max_drawdown_frac, 1)}  |  Plan Intents: ${intents_n}</text>")
+
+    // Panel 4: Live Equity Curve & MCPT Summary Strip
+    svg.push("<text x=\"632\" y=\"416\" fill=\"#e2e8f0\" font-size=\"14\" font-weight=\"700\" font-family=\"ui-sans-serif, system-ui, sans-serif\">4. Equity Curve &amp; Statistical Audit</text>")
+    let ret_txt = "Ret ${fmt_signed_pct(bt.metrics.total_return_frac, 1)}  |  Bench ${fmt_signed_pct(bt.benchmark_return_frac, 1)}"
+    svg.push("<text x=\"1156\" y=\"416\" fill=\"#8ea0b8\" font-size=\"11\" text-anchor=\"end\" font-family=\"ui-monospace, monospace\">${xml_escape(ret_txt)}</text>")
+
+    let px0 = 640.0
+    let py0 = 436.0
+    let pw = 508.0
+    let ph = 186.0
+    svg.push("<rect x=\"${fmt_fixed(px0, 1)}\" y=\"${fmt_fixed(py0, 1)}\" width=\"${fmt_fixed(pw, 1)}\" height=\"${fmt_fixed(ph, 1)}\" rx=\"4\" fill=\"#0d1420\" stroke=\"#1e293b\"/>")
+
+    // Subtle horizontal gridlines
+    for gi in 1u64..4 {
+        let gy = py0 + ph * (gi.to_f64() / 4.0)
+        svg.push("<line x1=\"${fmt_fixed(px0, 1)}\" y1=\"${fmt_fixed(gy, 1)}\" x2=\"${fmt_fixed(px0 + pw, 1)}\" y2=\"${fmt_fixed(gy, 1)}\" stroke=\"#192334\" stroke-width=\"1\"/>")
+    }
+
+    let n_pts = bt.equity_curve.len()
+    if (n_pts >= 2) {
+        let min_eq = bt.initial_equity
+        let max_eq = bt.initial_equity
+        for ep in bt.equity_curve {
+            if (ep.equity < min_eq) { min_eq = ep.equity }
+            if (ep.equity > max_eq) { max_eq = ep.equity }
+        }
+        let span = vagus_core.max_f64(max_eq - min_eq, bt.initial_equity * 0.02)
+        let lo = min_eq - span * 0.08
+        let hi = max_eq + span * 0.08
+        let range = vagus_core.max_f64(hi - lo, 1.0)
+
+        let line_pts = ""
+        let area_pts = "${fmt_fixed(px0, 1)},${fmt_fixed(py0 + ph, 1)} "
+        let stride: u64 = if (n_pts > 160) { n_pts / 160 } else { 1 }
+        let idx: u64 = 0
+        loop {
+            if (idx >= n_pts) { break }
+            match bt.equity_curve.get_view(idx) {
+                .Some(ep) => {
+                    let fx = idx.to_f64() / (n_pts - 1).to_f64()
+                    let fy = vagus_core.clamp_f64((ep.equity - lo) / range, 0.0, 1.0)
+                    let cx = px0 + fx * pw
+                    let cy = py0 + ph - fy * ph
+                    let pair = "${fmt_fixed(cx, 1)},${fmt_fixed(cy, 1)} "
+                    line_pts.push(pair)
+                    area_pts.push(pair)
+                },
+                .None => {},
+            }
+            if (idx == n_pts - 1) { break }
+            let next_idx = idx + stride
+            if (next_idx >= n_pts) { idx = n_pts - 1 } else { idx = next_idx }
+        }
+        area_pts.push("${fmt_fixed(px0 + pw, 1)},${fmt_fixed(py0 + ph, 1)}")
+        svg.push("<polygon points=\"${area_pts}\" fill=\"url(#eqFill)\"/>")
+
+        // Dashed initial equity baseline
+        let base_fy = vagus_core.clamp_f64((bt.initial_equity - lo) / range, 0.0, 1.0)
+        let base_y = py0 + ph - base_fy * ph
+        svg.push("<line x1=\"${fmt_fixed(px0, 1)}\" y1=\"${fmt_fixed(base_y, 1)}\" x2=\"${fmt_fixed(px0 + pw, 1)}\" y2=\"${fmt_fixed(base_y, 1)}\" stroke=\"#475569\" stroke-width=\"1\" stroke-dasharray=\"4,4\"/>")
+
+        // Equity curve polyline
+        svg.push("<polyline fill=\"none\" stroke=\"#38bdf8\" stroke-width=\"2.2\" points=\"${line_pts}\"/>")
+
+        // Axis min/max labels
+        svg.push("<text x=\"${fmt_fixed(px0 + 6.0, 1)}\" y=\"${fmt_fixed(py0 + 14.0, 1)}\" fill=\"#64748b\" font-size=\"10\" font-family=\"ui-monospace, monospace\">${xml_escape(fmt_usd_compact(max_eq))}</text>")
+        svg.push("<text x=\"${fmt_fixed(px0 + 6.0, 1)}\" y=\"${fmt_fixed(py0 + ph - 6.0, 1)}\" fill=\"#64748b\" font-size=\"10\" font-family=\"ui-monospace, monospace\">${xml_escape(fmt_usd_compact(min_eq))}</text>")
+    } else {
+        svg.push("<text x=\"${fmt_fixed(px0 + pw * 0.5, 1)}\" y=\"${fmt_fixed(py0 + ph * 0.5, 1)}\" fill=\"#64748b\" font-size=\"12\" text-anchor=\"middle\" font-family=\"ui-sans-serif, system-ui, sans-serif\">Insufficient bars for equity curve</text>")
+    }
+
+    // MCPT summary strip
+    svg.push("<rect x=\"640\" y=\"642\" width=\"508\" height=\"36\" rx=\"6\" fill=\"#0d1420\" stroke=\"#223044\"/>")
+    match opt_mcpt {
+        .Some(mc) => {
+            let z = vagus_core.safe_div(mc.observed_score - mc.null_mean, mc.null_std, 0.0)
+            let mc_bg = if (mc.passed) { "#103b2a" } else { "#423110" }
+            let mc_fg = if (mc.passed) { "#2dd4a0" } else { "#f5a623" }
+            let mc_tag = if (mc.passed) { "MCPT PASS" } else { "MCPT FAIL" }
+            svg.push("<rect x=\"650\" y=\"650\" width=\"86\" height=\"20\" rx=\"10\" fill=\"${mc_bg}\" stroke=\"${mc_fg}\"/>")
+            svg.push("<text x=\"693\" y=\"664\" fill=\"${mc_fg}\" font-size=\"10\" font-weight=\"700\" text-anchor=\"middle\" font-family=\"ui-monospace, monospace\">${mc_tag}</text>")
+            let txt = "p=${fmt_fixed(mc.p_value, 4)}  |  z=${fmt_fixed(z, 2)}  |  DSR=${fmt_fixed(mc.deflated_sharpe, 3)}  |  N=${mc.permutations}"
+            svg.push("<text x=\"748\" y=\"664\" fill=\"#cbd5e1\" font-size=\"11\" font-family=\"ui-monospace, monospace\">${xml_escape(txt)}</text>")
+        },
+        .None => {
+            svg.push("<text x=\"654\" y=\"664\" fill=\"#94a3b8\" font-size=\"11\" font-family=\"ui-monospace, monospace\">MCPT not run  |  CAGR: ${fmt_signed_pct(bt.metrics.cagr_frac, 1)}  |  Sortino: ${fmt_fixed(bt.metrics.sortino, 2)}  |  PF: ${fmt_fixed(bt.metrics.profit_factor, 2)}</text>")
+        },
+    }
+
+    svg.push("</svg>\n")
+    svg
+}
+
+pub fn render_tearsheet_md(
+    spec: vagus_core.StrategySpec,
+    bt: vagus_core.BacktestResult,
+    opt_mcpt: Option<vagus_core.McptResult>,
+    opt_plan: Option<vagus_core.ExecutionPlan>,
+) -> str {
+    let md = ""
+    let status = resolve_health(bt, opt_plan)
+    let g = resolve_gauges(spec, bt, opt_plan)
+    let bench_delta = bt.metrics.total_return_frac - bt.benchmark_return_frac
+    let sharpe_delta = bt.metrics.sharpe - bt.benchmark_sharpe
+
+    md.push("# Vagus Strategy Tearsheet: ${spec.name}\n\n")
+    md.push("- **Strategy ID:** `${spec.id}`\n")
+    md.push("- **Schema Version:** `${vagus_core.SCHEMA_VERSION}`\n")
+    md.push("- **Period:** ${fmt_date_from_ns(bt.start_ts_ns)} to ${fmt_date_from_ns(bt.end_ts_ns)} (`${bt.bars_evaluated}` bars, `${spec.timeframe}`)\n")
+    md.push("- **Health Status:** `${vagus_core.health_status_str(status)}`\n")
+    md.push("- **Capital:** ${fmt_usd(bt.initial_equity)} -> ${fmt_usd(bt.final_equity)} (${spec.quote_currency})\n\n")
+
+    md.push("## Performance Summary\n\n")
+    md.push("| Metric | Strategy | Benchmark | Delta |\n")
+    md.push("| --- | ---: | ---: | ---: |\n")
+    md.push("| Total Return | ${fmt_signed_pct(bt.metrics.total_return_frac, 2)} | ${fmt_signed_pct(bt.benchmark_return_frac, 2)} | ${fmt_signed_pct(bench_delta, 2)} |\n")
+    md.push("| Sharpe Ratio | ${fmt_fixed(bt.metrics.sharpe, 3)} | ${fmt_fixed(bt.benchmark_sharpe, 3)} | ${fmt_fixed(sharpe_delta, 3)} |\n")
+    md.push("| CAGR | ${fmt_signed_pct(bt.metrics.cagr_frac, 2)} | — | — |\n")
+    md.push("| Annual Volatility | ${fmt_pct(bt.metrics.annual_vol_frac, 2)} | — | — |\n")
+    md.push("| Sortino Ratio | ${fmt_fixed(bt.metrics.sortino, 3)} | — | — |\n")
+    md.push("| Calmar Ratio | ${fmt_fixed(bt.metrics.calmar, 3)} | — | — |\n")
+    md.push("| Max Drawdown | ${fmt_pct(bt.metrics.max_drawdown_frac, 2)} | — | — |\n")
+    md.push("| Max Underwater Bars | ${bt.metrics.max_drawdown_bars} | — | — |\n")
+    md.push("| Win Rate | ${fmt_pct(bt.metrics.win_rate_frac, 1)} | — | — |\n")
+    md.push("| Profit Factor | ${fmt_fixed(bt.metrics.profit_factor, 2)} | — | — |\n")
+    md.push("| Avg Trade Return (bps) | ${fmt_fixed(bt.metrics.avg_trade_return_bps, 1)} | — | — |\n")
+    md.push("| Trade Count | ${bt.metrics.trade_count} | — | — |\n")
+    md.push("| Total Turnover | ${fmt_fixed(bt.metrics.total_turnover_frac, 2)}x | — | — |\n\n")
+
+    md.push("## Safety & Vagal Brake Gauges\n\n")
+    md.push("| Gauge | Current | Limit |\n")
+    md.push("| --- | ---: | ---: |\n")
+    md.push("| Margin Ratio | ${fmt_pct(g.margin_ratio, 2)} | floor ${fmt_pct(spec.risk.margin_ratio_floor, 1)} |\n")
+    md.push("| Liquidation Buffer | ${fmt_pct(g.liq_buffer_pct, 2)} | min ${fmt_pct(spec.risk.min_liq_buffer_pct, 1)} |\n")
+    md.push("| Drawdown vs HWM | ${fmt_pct(g.drawdown_vs_hwm_pct, 2)} | halt ${fmt_pct(vagus_core.effective_halt_frac(spec.risk), 1)} |\n")
+    md.push("| Gross Leverage | ${fmt_fixed(g.gross_leverage, 2)}x | cap ${fmt_fixed(spec.risk.max_gross_leverage, 2)}x |\n")
+    md.push("| Net Exposure | ${fmt_fixed(g.net_exposure, 2)}x | cap ${fmt_fixed(spec.risk.max_net_leverage, 2)}x |\n")
+    md.push("| Free Collateral | ${fmt_usd(g.free_collateral)} | — |\n\n")
+
+    md.push("## Friction & Cost Attribution\n\n")
+    let total_friction = bt.metrics.total_fees + bt.metrics.total_funding + bt.metrics.total_slippage
+    md.push("- **Fees:** ${fmt_usd(bt.metrics.total_fees)}\n")
+    md.push("- **Funding:** ${fmt_usd(bt.metrics.total_funding)}\n")
+    md.push("- **Slippage:** ${fmt_usd(bt.metrics.total_slippage)}\n")
+    md.push("- **Total Friction:** ${fmt_usd(total_friction)}\n\n")
+
+    if (!bt.sleeve_metrics.is_empty()) {
+        md.push("## Sleeve Attribution\n\n")
+        md.push("| Sleeve | Realized PnL | Fees Paid | Turnover | Trades |\n")
+        md.push("| --- | ---: | ---: | ---: | ---: |\n")
+        for sm in bt.sleeve_metrics {
+            md.push("| `${sm.sleeve_id}` | ${fmt_usd(sm.realized_pnl)} | ${fmt_usd(sm.fees_paid)} | ${fmt_fixed(sm.turnover_frac, 2)}x | ${sm.trade_count} |\n")
+        }
+        md.push("\n")
+    }
+
+    match bt.attribution {
+        .Some(attr) => {
+            if (!attr.by_asset.is_empty()) {
+                md.push("## Asset Attribution\n\n")
+                md.push("| Symbol | Realized PnL | Unrealized PnL | Fees | Funding | Slippage | Trades |\n")
+                md.push("| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n")
+                for a in attr.by_asset {
+                    md.push("| `${a.symbol}` | ${fmt_usd(a.realized_pnl)} | ${fmt_usd(a.unrealized_pnl)} | ${fmt_usd(a.fees_paid)} | ${fmt_usd(a.funding_paid)} | ${fmt_usd(a.slippage_cost)} | ${a.trade_count} |\n")
+                }
+                md.push("\n")
+            }
+            if (!attr.by_regime.is_empty()) {
+                md.push("## Regime Attribution\n\n")
+                md.push("| Regime | Bars | Cumulative Return | PnL | Avg Bar Return |\n")
+                md.push("| --- | ---: | ---: | ---: | ---: |\n")
+                for r in attr.by_regime {
+                    md.push("| `${r.regime}` | ${r.bars} | ${fmt_signed_pct(r.cumulative_return_frac, 2)} | ${fmt_usd(r.pnl)} | ${fmt_signed_pct(r.avg_bar_return_frac, 3)} |\n")
+                }
+                md.push("\n")
+            }
+        },
+        .None => {},
+    }
+
+    match opt_mcpt {
+        .Some(mc) => {
+            let z = vagus_core.safe_div(mc.observed_score - mc.null_mean, mc.null_std, 0.0)
+            let verdict = if (mc.passed) { "PASS" } else { "FAIL" }
+            md.push("## Statistical Verification (MCPT)\n\n")
+            md.push("| Field | Value |\n")
+            md.push("| --- | ---: |\n")
+            md.push("| Verdict | **${verdict}** (alpha=${fmt_fixed(mc.alpha, 3)}) |\n")
+            md.push("| Method / Metric | `${mc.method}` / `${mc.metric}` |\n")
+            md.push("| Permutations / Seed | ${mc.permutations} / `${mc.seed}` |\n")
+            md.push("| Observed Score | ${fmt_fixed(mc.observed_score, 4)} |\n")
+            md.push("| Null Mean / Std | ${fmt_fixed(mc.null_mean, 4)} / ${fmt_fixed(mc.null_std, 4)} |\n")
+            md.push("| Null p50 / p95 / p99 | ${fmt_fixed(mc.null_p50, 4)} / ${fmt_fixed(mc.null_p95, 4)} / ${fmt_fixed(mc.null_p99, 4)} |\n")
+            md.push("| Z-Score | ${fmt_fixed(z, 3)} |\n")
+            md.push("| Exact p-value (Phipson-Smyth) | ${fmt_fixed(mc.p_value, 4)} |\n")
+            md.push("| Deflated Sharpe Ratio (DSR) | ${fmt_fixed(mc.deflated_sharpe, 4)} |\n")
+            md.push("| Bootstrap 95% CI | [${fmt_fixed(mc.ci_lower_95, 4)}, ${fmt_fixed(mc.ci_upper_95, 4)}] |\n\n")
+        },
+        .None => {},
+    }
+
+    match opt_plan {
+        .Some(pl) => {
+            md.push("## Execution Plan\n\n")
+            md.push("- **As Of:** ${fmt_date_from_ns(pl.as_of_ts_ns)}\n")
+            md.push("- **Kill Switch:** `${pl.kill_switch}` | **Halted:** `${pl.halted}`\n")
+            md.push("- **Scale Applied:** `${fmt_fixed(pl.scale_applied, 3)}` | **Gross Target:** `${fmt_fixed(pl.gross_target_weight, 3)}x` | **Net Target:** `${fmt_fixed(pl.net_target_weight, 3)}x`\n\n")
+            if (pl.intents.is_empty()) {
+                md.push("_No executable trade intents._\n\n")
+            } else {
+                md.push("| Phase | Symbol | Side | Qty | Est. Notional | Reduce Only | Reason |\n")
+                md.push("| ---: | --- | --- | ---: | ---: | --- | --- |\n")
+                for it in pl.intents {
+                    md.push("| P${it.phase} | `${it.symbol}` | `${it.side}` | ${fmt_fixed(it.qty, 4)} | ${fmt_usd(it.estimated_notional)} | `${it.reduce_only}` | `${it.reason}` |\n")
+                }
+                md.push("\n")
+            }
+            if (!pl.governor_notes.is_empty()) {
+                md.push("**Governor Notes:**\n")
+                for note in pl.governor_notes {
+                    md.push("- ${note}\n")
+                }
+                md.push("\n")
+            }
+        },
+        .None => {},
+    }
+
+    md
+}
+
 test "report ready" {
     assert ready()
+}
+
+test "xml_escape handles special chars" {
+    let s = xml_escape("A < B & C > \"D\" 'E'")
+    assert s == "A &lt; B &amp; C &gt; &quot;D&quot; &apos;E&apos;"
+}
+
+test "fmt_date_from_ns converts known epoch" {
+    assert fmt_date_from_ns(1735689600000000000) == "2025-01-01"
+}
+
+test "fmt_usd and fmt_usd_compact format dollars accurately" {
+    assert fmt_usd(100000.5) == "$100,000.50"
+    assert fmt_usd(-42.05) == "-$42.05"
+    assert fmt_usd_compact(12500.0) == "$12.5k"
+    assert fmt_usd_compact(-2500000.0) == "-$2.50M"
+}
+
+test "render_dashboard_svg and tearsheet emit well-formed output" {
+    let spec = vagus_core.StrategySpec {
+        schema_version: "1.0",
+        id: "demo_test",
+        name: "Demo & <Test>",
+        timeframe: "1d",
+        annualization_bars: 365.0,
+        initial_equity: 100000.0,
+        quote_currency: "USDC",
+        rebalance_every_bars: 1,
+        fill_timing: "next_open",
+        slippage_bps: 4.0,
+        sleeves: [],
+        risk: vagus_core.default_risk_config(),
+        venues: [],
+    }
+    let acct = vagus_core.AccountState {
+        as_of_ts_ns: 1735776000000000000,
+        cash: 60000.0,
+        equity: 105000.0,
+        peak_equity: 108000.0,
+        drawdown_frac: 0.0277,
+        realized_pnl: 2000.0,
+        unrealized_pnl: 3000.0,
+        fees_paid: 50.0,
+        funding_paid: 20.0,
+        halted: false,
+        positions: [
+            vagus_core.PositionState {
+                symbol: "BTC-SPOT", sleeve_id: "s1", qty: 0.5, avg_entry_price: 80000.0,
+                mark_price: 82000.0, notional: 41000.0, unrealized_pnl: 1000.0,
+            },
+            vagus_core.PositionState {
+                symbol: "ETH-PERP", sleeve_id: "s2", qty: 5.0, avg_entry_price: 3000.0,
+                mark_price: 3200.0, notional: 16000.0, unrealized_pnl: 1000.0,
+            },
+            vagus_core.PositionState {
+                symbol: "SOL-PERP", sleeve_id: "s2", qty: -50.0, avg_entry_price: 180.0,
+                mark_price: 170.0, notional: -8500.0, unrealized_pnl: 500.0,
+            },
+        ],
+    }
+    let bt = vagus_core.BacktestResult {
+        schema_version: "1.0",
+        strategy_id: "demo_test",
+        start_ts_ns: 1735689600000000000,
+        end_ts_ns: 1735776000000000000,
+        bars_evaluated: 2,
+        initial_equity: 100000.0,
+        final_equity: 105000.0,
+        metrics: vagus_core.PerfMetrics {
+            total_return_frac: 0.05, cagr_frac: 0.25, annual_vol_frac: 0.12,
+            sharpe: 1.85, sortino: 2.30, calmar: 3.1,
+            max_drawdown_frac: 0.028, max_drawdown_bars: 1,
+            win_rate_frac: 0.6, profit_factor: 1.9, avg_trade_return_bps: 35.0,
+            total_turnover_frac: 1.2, total_fees: 50.0, total_funding: 20.0,
+            total_slippage: 15.0, trade_count: 5,
+        },
+        equity_curve: [
+            vagus_core.EquityPoint { ts_ns: 1735689600000000000, equity: 100000.0, cash: 100000.0, drawdown_frac: 0.0, gross_leverage: 0.0, net_leverage: 0.0, bar_return_frac: 0.0 },
+            vagus_core.EquityPoint { ts_ns: 1735776000000000000, equity: 105000.0, cash: 60000.0, drawdown_frac: 0.0277, gross_leverage: 0.62, net_leverage: 0.46, bar_return_frac: 0.05 },
+        ],
+        trades: [],
+        sleeve_metrics: [],
+        final_account: acct,
+        warnings: [],
+        attribution: .None,
+        benchmark_return_frac: 0.02,
+        benchmark_sharpe: 0.9,
+        risk_gauges: .None,
+    }
+    let svg = render_dashboard_svg(spec, bt, .None, .None)
+    assert svg.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\"")
+    assert svg.contains("Demo &amp; &lt;Test&gt;")
+    assert svg.contains("1. Allocation")
+    assert svg.contains("2. Perp Sleeve")
+    assert svg.contains("3. Safety")
+    assert svg.contains("4. Equity Curve")
+    assert svg.contains("HEALTHY")
+    assert !svg.contains("NaN")
+    assert svg.trim().ends_with("</svg>")
+
+    let md = render_tearsheet_md(spec, bt, .None, .None)
+    assert md.contains("# Vagus Strategy Tearsheet")
+    assert md.contains("## Performance Summary")
+    assert md.contains("## Safety & Vagal Brake Gauges")
 }

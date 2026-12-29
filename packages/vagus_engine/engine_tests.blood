@@ -1,0 +1,211 @@
+namespace vagus_engine
+
+fn gen_synth_series(sym: str, asset_class: str, start_px: f64, n_bars: u64, seed: u64, drift: f64, vol: f64, funding_bps: f64) -> vagus_core.BarSeries {
+    let rng = vagus_core.rng_seeded(seed)
+    let bars: Vec<vagus_core.Bar> = Vec.with_capacity(n_bars)
+    let px = start_px
+    let base_ts: i64 = 1735689600000000000
+    for i in 0u64..n_bars {
+        let r = drift + vol * rng.next_normal()
+        let open = px
+        let close = vagus_core.max_f64(open * (1.0 + r), 1.0)
+        let hi = vagus_core.max_f64(open, close) * (1.0 + vagus_core.abs_f64(rng.next_normal() * 0.003))
+        let lo = vagus_core.min_f64(open, close) * (1.0 - vagus_core.abs_f64(rng.next_normal() * 0.003))
+        bars.push(vagus_core.Bar {
+            open_ts_ns: base_ts + i.to_i64() * vagus_core.NS_PER_DAY,
+            close_ts_ns: base_ts + (i + 1).to_i64() * vagus_core.NS_PER_DAY,
+            open: open,
+            high: hi,
+            low: vagus_core.max_f64(lo, 0.5),
+            close: close,
+            volume: 10000.0 + rng.range_f64(0.0, 5000.0),
+            funding_rate_bps: funding_bps,
+        })
+        px = close
+    }
+    vagus_core.BarSeries {
+        symbol: sym.clone(),
+        asset_class: asset_class.clone(),
+        timeframe: "1d",
+        bars: bars,
+    }
+}
+
+fn truncate_series(series_list: [vagus_core.BarSeries], len: u64) -> Vec<vagus_core.BarSeries> {
+    let out: Vec<vagus_core.BarSeries> = []
+    for s in series_list {
+        let n = if (len < s.bars.len()) { len } else { s.bars.len() }
+        let bars: Vec<vagus_core.Bar> = []
+        for i in 0u64..n {
+            bars.push(s.bars[i])
+        }
+        out.push(vagus_core.BarSeries {
+            symbol: s.symbol.clone(),
+            asset_class: s.asset_class.clone(),
+            timeframe: s.timeframe.clone(),
+            bars: bars,
+        })
+    }
+    out
+}
+
+fn mk_demo_spec() -> vagus_core.StrategySpec {
+    let risk = vagus_core.default_risk_config()
+    risk.max_gross_leverage = 1.5
+    risk.max_symbol_weight_frac = 0.8
+    risk.margin_ratio_floor = 0.40
+    risk.drift_deadband_pct = 0.01
+    vagus_core.StrategySpec {
+        schema_version: vagus_core.SCHEMA_VERSION,
+        id: "engine_test",
+        name: "Engine Test",
+        timeframe: "1d",
+        annualization_bars: 252.0,
+        initial_equity: 100000.0,
+        quote_currency: "USD",
+        rebalance_every_bars: 1,
+        fill_timing: "next_open",
+        slippage_bps: 3.0,
+        sleeves: [
+            vagus_core.SleeveSpec {
+                id: "crypto_trend",
+                name: "Trend",
+                kind: "trend_ema",
+                asset_class: "crypto_perp",
+                symbols: ["BTC-PERP", "ETH-PERP"],
+                weight_frac: 0.5,
+                enabled: true,
+                params: [
+                    vagus_core.ParamKV { key: "fast_len", value: 5.0 },
+                    vagus_core.ParamKV { key: "slow_len", value: 15.0 },
+                ],
+            },
+            vagus_core.SleeveSpec {
+                id: "etf_bh",
+                name: "ETF",
+                kind: "buy_and_hold",
+                asset_class: "etf",
+                symbols: ["SPY"],
+                weight_frac: 0.5,
+                enabled: true,
+                params: [],
+            },
+        ],
+        risk: risk,
+        venues: [
+            vagus_core.default_venue_rule("BTC-PERP"),
+            vagus_core.default_venue_rule("ETH-PERP"),
+            vagus_core.default_venue_rule("SPY"),
+        ],
+    }
+}
+
+test "engine ready" {
+    assert ready()
+}
+
+test "zero lookahead prefix invariance across randomized paths" {
+    let spec = mk_demo_spec()
+    let full_series: Vec<vagus_core.BarSeries> = [
+        gen_synth_series("BTC-PERP", "crypto_perp", 50000.0, 90, 101, 0.002, 0.03, 1.0),
+        gen_synth_series("ETH-PERP", "crypto_perp", 3000.0, 90, 202, 0.001, 0.035, 1.0),
+        gen_synth_series("SPY", "etf", 500.0, 90, 303, 0.0005, 0.012, 0.0),
+    ]
+    let full_res = run_backtest(spec, full_series.view_of())
+    assert full_res.bars_evaluated == 90
+
+    // Truncate at t = 30, 50, 75: equity curve MUST match bitwise/exact up to cut!
+    let cuts: Vec<u64> = [30, 50, 75]
+    for cut in cuts {
+        let pref = truncate_series(full_series.view_of(), cut)
+        let pref_res = run_backtest(spec, pref.view_of())
+        assert pref_res.bars_evaluated == cut
+        for i in 0u64..cut {
+            assert vagus_core.approx_eq(full_res.equity_curve[i].equity, pref_res.equity_curve[i].equity, 1e-6)
+            assert vagus_core.approx_eq(full_res.equity_curve[i].bar_return_frac, pref_res.equity_curve[i].bar_return_frac, 1e-9)
+        }
+    }
+}
+
+test "all AST node types evaluate causally with weight conservation" {
+    let series: Vec<vagus_core.BarSeries> = [
+        gen_synth_series("BTC-PERP", "crypto_perp", 50000.0, 60, 11, 0.004, 0.025, 0.5),
+        gen_synth_series("ETH-PERP", "crypto_perp", 3000.0, 60, 22, 0.002, 0.030, 0.5),
+        gen_synth_series("SOL-PERP", "crypto_perp", 150.0, 60, 33, -0.001, 0.040, 0.5),
+        gen_synth_series("GLD", "etf", 200.0, 60, 44, 0.001, 0.008, 0.0),
+    ]
+    let m = build_market_view(series.view_of())
+    let root = StrategyNode.CapitalSplit {
+        sleeves: [
+            SleeveEntry {
+                sleeve_id: "macro_scale",
+                weight_frac: 0.5,
+                node: .ScaleCap {
+                    node_id: "sc1",
+                    indicator: .LogZScoreRisk { symbol: "BTC-PERP", period: 15 },
+                    bands: [
+                        ScaleBand { upper_bound: 0.4, scale_frac: 1.0 },
+                        ScaleBand { upper_bound: 0.7, scale_frac: 0.6 },
+                        ScaleBand { upper_bound: 1.0, scale_frac: 0.2 },
+                    ],
+                    active_branch: [.Asset { symbol: "BTC-PERP", is_perp: true, leverage: 1.0, side_sign: 1.0 }],
+                    park_branch: [.Asset { symbol: "GLD", is_perp: false, leverage: 1.0, side_sign: 1.0 }],
+                },
+            },
+            SleeveEntry {
+                sleeve_id: "ls_rank",
+                weight_frac: 0.5,
+                node: .FilterRank {
+                    node_id: "fr1",
+                    universe: ["BTC-PERP", "ETH-PERP", "SOL-PERP"],
+                    filter_metric: no_filter(),
+                    filter_min: 0.0,
+                    rank_metric: "roc",
+                    mode: .LongShort,
+                    top_k: 1,
+                    rank_buffer_mult: 1.5,
+                    gross_exposure: 1.0,
+                    max_asset_weight: 0.5,
+                    weight_inertia: 0.25,
+                    lookback: 10,
+                    fallback_symbol: "GLD",
+                },
+            },
+        ],
+    }
+
+    let st = eval_state_new()
+    let out = eval_node_at(mut st, root, m, 40)
+    let gross = 0.0
+    for w in out.weights {
+        assert vagus_core.is_finite(w)
+        gross += vagus_core.abs_f64(w)
+    }
+    // Weight conservation: total gross <= sum of sleeve weights (1.0) + fp tol.
+    assert gross <= 1.0 + 1e-6
+    assert gross > 0.4
+
+    // AST JSON round-trip.
+    let encoded = encode_strategy_node(root)
+    let decoded = decode_strategy_node(encoded) catch { _ => { assert false; return } }
+    let st2 = eval_state_new()
+    let out2 = eval_node_at(mut st2, decoded, m, 40)
+    for i in 0u64..out.weights.len() {
+        assert vagus_core.approx_eq(out.weights[i], out2.weights[i], 1e-9)
+    }
+}
+
+test "backtest kill switch and attribution friction" {
+    let spec = mk_demo_spec()
+    spec.risk.kill_switch = true
+    let series: Vec<vagus_core.BarSeries> = [
+        gen_synth_series("BTC-PERP", "crypto_perp", 50000.0, 30, 7, 0.005, 0.02, 2.0),
+        gen_synth_series("ETH-PERP", "crypto_perp", 3000.0, 30, 8, 0.005, 0.02, 2.0),
+        gen_synth_series("SPY", "etf", 500.0, 30, 9, 0.001, 0.01, 0.0),
+    ]
+    let res = run_backtest(spec, series.view_of())
+    assert res.final_account.halted
+    assert res.trades.is_empty()
+    assert vagus_core.approx_eq(res.final_equity, spec.initial_equity, 1e-6)
+    assert res.attribution.is_some()
+}

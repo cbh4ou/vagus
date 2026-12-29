@@ -1,0 +1,707 @@
+namespace vagus_report
+
+// Pure formatting, escaping, and flexible canonical v1.0 JSON parsing helpers.
+// Handles both strict docs/schemas.md field names and preset extension aliases
+// (e.g. min_liq_buffer_frac, drift_deadband_frac, maintenance_margin_rate).
+
+pub struct McptConfig {
+    pub method: str,
+    pub metric: str,
+    pub seed: u64,
+    pub permutations: u64,
+    pub block_size: u64,
+    pub alpha: f64,
+}
+
+pub fn default_mcpt_config() -> McptConfig {
+    McptConfig {
+        method: "bar_return_perm",
+        metric: "sharpe",
+        seed: 20260101,
+        permutations: 200,
+        block_size: 5,
+        alpha: 0.05,
+    }
+}
+
+pub fn xml_escape(s: str) -> str {
+    let out = ""
+    let n = s.len()
+    let start: u64 = 0
+    for i in 0u64..n {
+        let b = s.byte(i)
+        if (b == 38u8 || b == 60u8 || b == 62u8 || b == 34u8 || b == 39u8) {
+            if (i > start) {
+                out.push(s[start..i])
+            }
+            if (b == 38u8) {
+                out.push("&amp;")
+            } else if (b == 60u8) {
+                out.push("&lt;")
+            } else if (b == 62u8) {
+                out.push("&gt;")
+            } else if (b == 34u8) {
+                out.push("&quot;")
+            } else {
+                out.push("&apos;")
+            }
+            start = i + 1
+        }
+    }
+    if (start < n) {
+        out.push(s[start..n])
+    }
+    out
+}
+
+pub fn json_escape(s: str) -> str {
+    let out = ""
+    let n = s.len()
+    let start: u64 = 0
+    for i in 0u64..n {
+        let b = s.byte(i)
+        if (b == 34u8 || b == 92u8 || b == 10u8 || b == 13u8 || b == 9u8 || b < 32u8) {
+            if (i > start) {
+                out.push(s[start..i])
+            }
+            if (b == 34u8) {
+                out.push("\\\"")
+            } else if (b == 92u8) {
+                out.push("\\\\")
+            } else if (b == 10u8) {
+                out.push("\\n")
+            } else if (b == 13u8) {
+                out.push("\\r")
+            } else if (b == 9u8) {
+                out.push("\\t")
+            } else {
+                out.push(" ")
+            }
+            start = i + 1
+        }
+    }
+    if (start < n) {
+        out.push(s[start..n])
+    }
+    out
+}
+
+pub fn pow10_u64(decimals: u64) -> u64 {
+    let p: u64 = 1
+    let d: u64 = if (decimals > 9) { 9 } else { decimals }
+    for _ in 0u64..d {
+        p = p * 10
+    }
+    p
+}
+
+pub fn fmt_u64(n: u64) -> str {
+    "${n}"
+}
+
+pub fn fmt_i64(n: i64) -> str {
+    "${n}"
+}
+
+pub fn fmt_fixed(x: f64, decimals: u64) -> str {
+    let v = vagus_core.finite_or(x, 0.0)
+    let neg = v < 0.0
+    let abs_v = vagus_core.abs_f64(v)
+    let d: u64 = if (decimals > 6) { 6 } else { decimals }
+    if (d == 0) {
+        let whole = std.f64.round(abs_v).to_u64()
+        let sign = if (neg && whole > 0) { "-" } else { "" }
+        return "${sign}${whole}"
+    }
+    let scale_u = pow10_u64(d)
+    let scale_f = scale_u.to_f64()
+    let scaled = std.f64.round(abs_v * scale_f)
+    let scaled_u = if (scaled > 1e15) { 0u64 } else { scaled.to_u64() }
+    let whole = scaled_u / scale_u
+    let frac = scaled_u % scale_u
+    let frac_s = "${frac}"
+    let pad = ""
+    let frac_len = frac_s.len()
+    if (frac_len < d) {
+        for _ in frac_len..d {
+            pad.push("0")
+        }
+    }
+    let sign = if (neg && scaled_u > 0) { "-" } else { "" }
+    "${sign}${whole}.${pad}${frac_s}"
+}
+
+pub fn fmt_pct(frac: f64, decimals: u64) -> str {
+    "${fmt_fixed(frac * 100.0, decimals)}%"
+}
+
+pub fn fmt_signed_pct(frac: f64, decimals: u64) -> str {
+    let v = vagus_core.finite_or(frac, 0.0) * 100.0
+    let s = fmt_fixed(v, decimals)
+    if (v > 0.0 && !s.starts_with("+")) {
+        "+${s}%"
+    } else {
+        "${s}%"
+    }
+}
+
+pub fn fmt_usd(x: f64) -> str {
+    let v = vagus_core.finite_or(x, 0.0)
+    let neg = v < 0.0
+    let abs_v = vagus_core.abs_f64(v)
+    let scaled = std.f64.round(abs_v * 100.0)
+    let scaled_u = if (scaled > 1e15) { 0u64 } else { scaled.to_u64() }
+    let whole = scaled_u / 100
+    let cents = scaled_u % 100
+    let whole_s = format_commas_u64(whole)
+    let cents_s = if (cents < 10) { "0${cents}" } else { "${cents}" }
+    let dollar = "$"
+    if (neg && scaled_u > 0) {
+        "-${dollar}${whole_s}.${cents_s}"
+    } else {
+        "${dollar}${whole_s}.${cents_s}"
+    }
+}
+
+pub fn fmt_usd_compact(x: f64) -> str {
+    let v = vagus_core.finite_or(x, 0.0)
+    let neg = v < 0.0
+    let a = vagus_core.abs_f64(v)
+    let sign = if (neg) { "-" } else { "" }
+    let dollar = "$"
+    if (a >= 1000000.0) {
+        "${sign}${dollar}${fmt_fixed(a / 1000000.0, 2)}M"
+    } else if (a >= 1000.0) {
+        "${sign}${dollar}${fmt_fixed(a / 1000.0, 1)}k"
+    } else {
+        "${sign}${dollar}${fmt_fixed(a, 0)}"
+    }
+}
+
+fn format_commas_u64(n: u64) -> str {
+    let raw = "${n}"
+    let len = raw.len()
+    if (len <= 3) {
+        return raw
+    }
+    let out = ""
+    for i in 0u64..len {
+        if (i > 0 && (len - i) % 3 == 0) {
+            out.push(",")
+        }
+        out.push(raw[i..i + 1])
+    }
+    out
+}
+
+pub fn fmt_json_f64(x: f64) -> str {
+    let v = vagus_core.finite_or(x, 0.0)
+    fmt_fixed(v, 6)
+}
+
+pub fn fmt_date_from_ns(ts_ns: i64) -> str {
+    if (ts_ns <= 0) {
+        return "—"
+    }
+    let days = ts_ns / 86400000000000
+    // Howard Hinnant civil-from-days algorithm (UTC YYYY-MM-DD).
+    let z = days + 719468
+    let era = if (z >= 0) { z / 146097 } else { (z - 146096) / 146097 }
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if (mp < 10) { mp + 3 } else { mp - 9 }
+    let yr = if (m <= 2) { y + 1 } else { y }
+    let ms = if (m < 10) { "0${m}" } else { "${m}" }
+    let ds = if (d < 10) { "0${d}" } else { "${d}" }
+    "${yr}-${ms}-${ds}"
+}
+
+// --- Flexible canonical JSON parsers (zero traps, alias-aware) ---
+
+pub fn parse_venue_cursor(c: std.json.Cursor) -> vagus_core.VenueRules fails { vagus_core.CoreError } {
+    try {
+        let sym = c.str_or("symbol", "")?
+        let venue = c.str_or("venue", "perp_sim")?
+        let asset_class = c.str_or("asset_class", "crypto_perp")?
+        let allow_short = c.bool_or("allow_short", true)?
+        let tick_size = c.f64_or("tick_size", 0.01)?
+        let lot_size = c.f64_or("lot_size", 0.001)?
+        let min_qty = c.f64_or("min_qty", 0.0)?
+        let min_notional = c.f64_or("min_notional", 10.0)?
+        let maker_fee_bps = c.f64_or("maker_fee_bps", 2.0)?
+        let taker_fee_bps = c.f64_or("taker_fee_bps", 5.0)?
+        let max_leverage = c.f64_or("max_leverage", 5.0)?
+        let funding_hours = c.u64_or("funding_interval_hours", 0)?
+        let maint = match c.opt_f64("maint_margin_rate")? {
+            .Some(v) => v,
+            .None => c.opt_f64("maintenance_margin_rate")? ?? 0.05,
+        }
+        let lot_step = c.f64_or("lot_step", 0.0)?
+        let min_notional_usd = c.f64_or("min_notional_usd", 0.0)?
+        vagus_core.VenueRules {
+            symbol: sym,
+            venue: venue,
+            asset_class: asset_class,
+            allow_short: allow_short,
+            tick_size: tick_size,
+            lot_size: lot_size,
+            min_qty: min_qty,
+            min_notional: min_notional,
+            maker_fee_bps: maker_fee_bps,
+            taker_fee_bps: taker_fee_bps,
+            max_leverage: max_leverage,
+            funding_interval_hours: funding_hours,
+            maint_margin_rate: maint,
+            lot_step: lot_step,
+            min_notional_usd: min_notional_usd,
+        }
+    } catch {
+        std.json.Bad { .. } => fail .BadJson { msg: "invalid VenueRules JSON" }
+    }
+}
+
+pub fn parse_venue_rules_flex(text: str) -> Vec<vagus_core.VenueRules> fails { vagus_core.CoreError } {
+    let out: Vec<vagus_core.VenueRules> = []
+    let raw = std.bytes.of_str(text)
+    try {
+        let c = std.json.Cursor.new(raw.view_of())
+        let kind = c.kind()?
+        match kind {
+            .Array => {
+                loop {
+                    match c.next_elem()? {
+                        .Some(elem) => out.push(parse_venue_cursor(elem)?),
+                        .None => break,
+                    }
+                }
+            },
+            .Object => {
+                out.push(parse_venue_cursor(c)?)
+            },
+            _ => fail .BadJson { msg: "expected VenueRules array or object" },
+        }
+        out
+    } catch {
+        std.json.Bad { .. } => fail .BadJson { msg: "invalid VenueRules JSON" },
+        vagus_core.CoreError.BadJson { msg } => fail .BadJson { msg: msg },
+        _ => fail .BadJson { msg: "invalid VenueRules JSON" },
+    }
+}
+
+pub fn parse_risk_cursor(c: std.json.Cursor) -> vagus_core.RiskConfig fails { vagus_core.CoreError } {
+    try {
+        let min_liq = match c.opt_f64("min_liq_buffer_pct")? {
+            .Some(v) => v,
+            .None => c.opt_f64("min_liq_buffer_frac")? ?? 0.0,
+        }
+        let deadband = match c.opt_f64("drift_deadband_pct")? {
+            .Some(v) => v,
+            .None => c.opt_f64("drift_deadband_frac")? ?? 0.0,
+        }
+        vagus_core.RiskConfig {
+            max_gross_leverage: c.f64_or("max_gross_leverage", 1.5)?,
+            max_net_leverage: c.f64_or("max_net_leverage", 1.0)?,
+            max_symbol_weight_frac: c.f64_or("max_symbol_weight_frac", 0.35)?,
+            max_sleeve_weight_frac: c.f64_or("max_sleeve_weight_frac", 0.65)?,
+            target_annual_vol_frac: c.f64_or("target_annual_vol_frac", 0.0)?,
+            vol_lookback_bars: c.u64_or("vol_lookback_bars", 20)?,
+            max_drawdown_halt_frac: c.f64_or("max_drawdown_halt_frac", 0.25)?,
+            drawdown_throttle_start_frac: c.f64_or("drawdown_throttle_start_frac", 0.10)?,
+            drawdown_throttle_min_scale: c.f64_or("drawdown_throttle_min_scale", 0.25)?,
+            max_turnover_frac_per_bar: c.f64_or("max_turnover_frac_per_bar", 0.50)?,
+            min_trade_notional: c.f64_or("min_trade_notional", 10.0)?,
+            margin_ratio_floor: c.f64_or("margin_ratio_floor", 0.0)?,
+            min_liq_buffer_pct: min_liq,
+            max_drawdown_halt_pct: c.f64_or("max_drawdown_halt_pct", 0.0)?,
+            kill_switch: c.bool_or("kill_switch", false)?,
+            drift_deadband_pct: deadband,
+            min_notional_usd: c.f64_or("min_notional_usd", 0.0)?,
+        }
+    } catch {
+        std.json.Bad { .. } => fail .BadJson { msg: "invalid RiskConfig JSON" }
+    }
+}
+
+pub fn parse_sleeve_cursor(c: std.json.Cursor) -> vagus_core.SleeveSpec fails { vagus_core.CoreError } {
+    try {
+        let symbols: Vec<str> = []
+        match c.opt_field("symbols")? {
+            .Some(a) => {
+                let arr = a
+                loop {
+                    match arr.next_elem()? {
+                        .Some(item) => symbols.push(item.as_str()?),
+                        .None => break,
+                    }
+                }
+            },
+            .None => {},
+        }
+        let params: Vec<vagus_core.ParamKV> = []
+        match c.opt_field("params")? {
+            .Some(a) => {
+                let arr = a
+                loop {
+                    match arr.next_elem()? {
+                        .Some(kv) => {
+                            params.push(vagus_core.ParamKV {
+                                key: kv.str_or("key", "")?,
+                                value: kv.f64_or("value", 0.0)?,
+                            })
+                        },
+                        .None => break,
+                    }
+                }
+            },
+            .None => {},
+        }
+        vagus_core.SleeveSpec {
+            id: c.str_or("id", "")?,
+            name: c.str_or("name", "")?,
+            kind: c.str_or("kind", "buy_and_hold")?,
+            asset_class: c.str_or("asset_class", "etf")?,
+            symbols: symbols,
+            weight_frac: c.f64_or("weight_frac", 0.0)?,
+            enabled: c.bool_or("enabled", true)?,
+            params: params,
+        }
+    } catch {
+        std.json.Bad { .. } => fail .BadJson { msg: "invalid SleeveSpec JSON" }
+    }
+}
+
+pub fn parse_strategy_cursor(c: std.json.Cursor) -> vagus_core.StrategySpec fails { vagus_core.CoreError } {
+    try {
+        let sleeves: Vec<vagus_core.SleeveSpec> = []
+        match c.opt_field("sleeves")? {
+            .Some(a) => {
+                let arr = a
+                loop {
+                    match arr.next_elem()? {
+                        .Some(item) => sleeves.push(parse_sleeve_cursor(item)?),
+                        .None => break,
+                    }
+                }
+            },
+            .None => fail .BadJson { msg: "StrategySpec missing sleeves" },
+        }
+        let risk = match c.opt_field("risk")? {
+            .Some(rc) => parse_risk_cursor(rc)?,
+            .None => vagus_core.default_risk_config(),
+        }
+        let venues: Vec<vagus_core.VenueRules> = []
+        match c.opt_field("venues")? {
+            .Some(a) => {
+                let arr = a
+                loop {
+                    match arr.next_elem()? {
+                        .Some(item) => venues.push(parse_venue_cursor(item)?),
+                        .None => break,
+                    }
+                }
+            },
+            .None => {},
+        }
+        vagus_core.StrategySpec {
+            schema_version: c.str_or("schema_version", vagus_core.SCHEMA_VERSION)?,
+            id: c.str_or("id", "unnamed")?,
+            name: c.str_or("name", "Unnamed Strategy")?,
+            timeframe: c.str_or("timeframe", "1d")?,
+            annualization_bars: c.f64_or("annualization_bars", 252.0)?,
+            initial_equity: c.f64_or("initial_equity", 100000.0)?,
+            quote_currency: c.str_or("quote_currency", "USD")?,
+            rebalance_every_bars: c.u64_or("rebalance_every_bars", 1)?,
+            fill_timing: c.str_or("fill_timing", "next_open")?,
+            slippage_bps: c.f64_or("slippage_bps", 4.0)?,
+            sleeves: sleeves,
+            risk: risk,
+            venues: venues,
+        }
+    } catch {
+        std.json.Bad { .. } => fail .BadJson { msg: "invalid StrategySpec JSON" },
+        vagus_core.CoreError.BadJson { msg } => fail .BadJson { msg: msg },
+        _ => fail .BadJson { msg: "invalid StrategySpec JSON" },
+    }
+}
+
+pub fn parse_strategy_spec_flex(text: str) -> vagus_core.StrategySpec fails { vagus_core.CoreError } {
+    let raw = std.bytes.of_str(text)
+    let c = std.json.Cursor.new(raw.view_of())
+    parse_strategy_cursor(c)?
+}
+
+pub fn parse_mcpt_cursor(c: std.json.Cursor) -> McptConfig {
+    let base = default_mcpt_config()
+    try {
+        McptConfig {
+            method: c.str_or("method", base.method)?,
+            metric: c.str_or("metric", base.metric)?,
+            seed: c.u64_or("seed", base.seed)?,
+            permutations: c.u64_or("permutations", base.permutations)?,
+            block_size: c.u64_or("block_size", base.block_size)?,
+            alpha: c.f64_or("alpha", base.alpha)?,
+        }
+    } catch {
+        std.json.Bad { .. } => base
+    }
+}
+
+pub fn parse_mcpt_config_flex(text: str) -> McptConfig {
+    let raw = std.bytes.of_str(text)
+    try {
+        let c = std.json.Cursor.new(raw.view_of())
+        match c.opt_field("mcpt")? {
+            .Some(mc) => parse_mcpt_cursor(mc),
+            .None => default_mcpt_config(),
+        }
+    } catch {
+        std.json.Bad { .. } => default_mcpt_config()
+    }
+}
+
+pub fn parse_account_cursor(c: std.json.Cursor) -> (vagus_core.AccountState, bool) fails { vagus_core.CoreError } {
+    try {
+        let positions: Vec<vagus_core.PositionState> = []
+        match c.opt_field("positions")? {
+            .Some(a) => {
+                let arr = a
+                loop {
+                    match arr.next_elem()? {
+                        .Some(pc) => {
+                            positions.push(vagus_core.PositionState {
+                                symbol: pc.str_or("symbol", "")?,
+                                sleeve_id: pc.str_or("sleeve_id", "aggregate")?,
+                                qty: pc.f64_or("qty", 0.0)?,
+                                avg_entry_price: pc.f64_or("avg_entry_price", 0.0)?,
+                                mark_price: pc.f64_or("mark_price", 0.0)?,
+                                notional: pc.f64_or("notional", 0.0)?,
+                                unrealized_pnl: pc.f64_or("unrealized_pnl", 0.0)?,
+                            })
+                        },
+                        .None => break,
+                    }
+                }
+            },
+            .None => {},
+        }
+        let ks = c.bool_or("kill_switch", false)?
+        let eq = c.f64_or("equity", 100000.0)?
+        let acct = vagus_core.AccountState {
+            as_of_ts_ns: c.i64_or("as_of_ts_ns", 0)?,
+            cash: c.f64_or("cash", eq)?,
+            equity: eq,
+            peak_equity: c.f64_or("peak_equity", eq)?,
+            drawdown_frac: c.f64_or("drawdown_frac", 0.0)?,
+            realized_pnl: c.f64_or("realized_pnl", 0.0)?,
+            unrealized_pnl: c.f64_or("unrealized_pnl", 0.0)?,
+            fees_paid: c.f64_or("fees_paid", 0.0)?,
+            funding_paid: c.f64_or("funding_paid", 0.0)?,
+            halted: c.bool_or("halted", false)?,
+            positions: positions,
+        }
+        (acct, ks)
+    } catch {
+        std.json.Bad { .. } => fail .BadJson { msg: "invalid AccountState JSON" }
+    }
+}
+
+pub fn parse_account_state_flex(text: str) -> (vagus_core.AccountState, bool) fails { vagus_core.CoreError } {
+    let raw = std.bytes.of_str(text)
+    let c = std.json.Cursor.new(raw.view_of())
+    parse_account_cursor(c)?
+}
+
+pub fn parse_bar_series_cursor(c: std.json.Cursor) -> vagus_core.BarSeries fails { vagus_core.CoreError } {
+    try {
+        let bars: Vec<vagus_core.Bar> = []
+        match c.opt_field("bars")? {
+            .Some(a) => {
+                let arr = a
+                loop {
+                    match arr.next_elem()? {
+                        .Some(bc) => {
+                            bars.push(vagus_core.Bar {
+                                open_ts_ns: bc.i64_or("open_ts_ns", 0)?,
+                                close_ts_ns: bc.i64_or("close_ts_ns", 0)?,
+                                open: bc.f64_or("open", 0.0)?,
+                                high: bc.f64_or("high", 0.0)?,
+                                low: bc.f64_or("low", 0.0)?,
+                                close: bc.f64_or("close", 0.0)?,
+                                volume: bc.f64_or("volume", 0.0)?,
+                                funding_rate_bps: bc.f64_or("funding_rate_bps", 0.0)?,
+                            })
+                        },
+                        .None => break,
+                    }
+                }
+            },
+            .None => {},
+        }
+        vagus_core.BarSeries {
+            symbol: c.str_or("symbol", "")?,
+            asset_class: c.str_or("asset_class", "crypto_perp")?,
+            timeframe: c.str_or("timeframe", "1d")?,
+            bars: bars,
+        }
+    } catch {
+        std.json.Bad { .. } => fail .BadJson { msg: "invalid BarSeries JSON" }
+    }
+}
+
+pub fn parse_dataset_cursor(mut c: std.json.Cursor) -> Vec<vagus_core.BarSeries> fails { vagus_core.CoreError } {
+    let out: Vec<vagus_core.BarSeries> = []
+    try {
+        let kind = c.kind()?
+        match kind {
+            .Array => {
+                loop {
+                    match c.next_elem()? {
+                        .Some(elem) => out.push(parse_bar_series_cursor(elem)?),
+                        .None => break,
+                    }
+                }
+            },
+            .Object => {
+                out.push(parse_bar_series_cursor(c)?)
+            },
+            _ => fail .BadJson { msg: "expected BarSeries array or object" },
+        }
+        out
+    } catch {
+        std.json.Bad { .. } => fail .BadJson { msg: "invalid dataset JSON" },
+        vagus_core.CoreError.BadJson { msg } => fail .BadJson { msg: msg },
+        _ => fail .BadJson { msg: "invalid dataset JSON" },
+    }
+}
+
+// Accepts either a JSON array `[BarSeries, ...]`, a single `BarSeries` object,
+// or newline-delimited JSONL (`BarSeries\nBarSeries\n...`).
+pub fn parse_dataset_flex(text: str) -> Vec<vagus_core.BarSeries> fails { vagus_core.CoreError } {
+    let trimmed = text.trim()
+    if (trimmed.is_empty()) {
+        return []
+    }
+    let raw = std.bytes.of_str(trimmed)
+    if (trimmed.starts_with("[")) {
+        let c = std.json.Cursor.new(raw.view_of())
+        return parse_dataset_cursor(mut c)?
+    }
+    let out: Vec<vagus_core.BarSeries> = []
+    try {
+        let c = std.json.Cursor.new(raw.view_of())
+        loop {
+            match c.next_doc()? {
+                .Some(doc) => out.push(parse_bar_series_cursor(doc)?),
+                .None => break,
+            }
+        }
+        out
+    } catch {
+        std.json.Bad { .. } => fail .BadJson { msg: "invalid dataset JSONL" },
+        vagus_core.CoreError.BadJson { msg } => fail .BadJson { msg: msg },
+        _ => fail .BadJson { msg: "invalid dataset JSONL" },
+    }
+}
+
+pub fn parse_str_f64_object(mut c: std.json.Cursor) -> (Vec<str>, Vec<f64>) {
+    let keys: Vec<str> = []
+    let vals: Vec<f64> = []
+    try {
+        if (c.kind()? != .Object) {
+            return (keys, vals)
+        }
+        loop {
+            match c.next_field()? {
+                .Some(f) => {
+                    let k = f.key_str()?
+                    let v = f.value.as_f64()?
+                    if (vagus_core.is_finite(v)) {
+                        keys.push(k)
+                        vals.push(v)
+                    }
+                },
+                .None => break,
+            }
+        }
+    } catch {
+        std.json.Bad { .. } => {},
+    }
+    (keys, vals)
+}
+
+pub fn latest_prices_from_dataset(series_list: [vagus_core.BarSeries]) -> (Vec<str>, Vec<f64>, i64) {
+    let syms: Vec<str> = []
+    let prices: Vec<f64> = []
+    let max_ts: i64 = 0
+    for s in series_list {
+        let n = s.bars.len()
+        if (n > 0) {
+            let b = s.bars[n - 1]
+            syms.push(s.symbol.clone())
+            prices.push(b.close)
+            if (b.close_ts_ns > max_ts) {
+                max_ts = b.close_ts_ns
+            }
+        }
+    }
+    (syms, prices, max_ts)
+}
+
+pub fn find_f64_by_sym(syms: [str], vals: [f64], target: str, fallback: f64) -> f64 {
+    let n = if (syms.len() < vals.len()) { syms.len() } else { vals.len() }
+    for i in 0u64..n {
+        if (syms[i] == target) {
+            return vals[i]
+        }
+    }
+    fallback
+}
+
+pub fn collect_strategy_symbols(spec: vagus_core.StrategySpec) -> Vec<str> {
+    let out: Vec<str> = []
+    for sl in spec.sleeves {
+        if (!sl.enabled) { continue }
+        for sym in sl.symbols {
+            let exists = false
+            for e in out {
+                if (e == sym) {
+                    exists = true
+                    break
+                }
+            }
+            if (!exists) {
+                out.push(sym.clone())
+            }
+        }
+    }
+    out
+}
+
+pub fn compute_default_target_weights(spec: vagus_core.StrategySpec) -> (Vec<str>, Vec<f64>) {
+    let syms: Vec<str> = []
+    let weights: Vec<f64> = []
+    for sl in spec.sleeves {
+        if (!sl.enabled || sl.symbols.is_empty()) { continue }
+        let n = sl.symbols.len().to_f64()
+        let per_w = vagus_core.safe_div(sl.weight_frac, n, 0.0)
+        for sym in sl.symbols {
+            let found = false
+            for i in 0u64..syms.len() {
+                if (syms[i] == sym) {
+                    weights[i] = weights[i] + per_w
+                    found = true
+                    break
+                }
+            }
+            if (!found) {
+                syms.push(sym.clone())
+                weights.push(per_w)
+            }
+        }
+    }
+    (syms, weights)
+}

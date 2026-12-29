@@ -1,0 +1,168 @@
+namespace vagus_signals
+
+test "signals ready" {
+    assert ready()
+}
+
+test "sma ema hma accuracy and causality" {
+    let sma = sma_new(3)
+    assert sma.update(10.0).is_none()
+    assert sma.update(20.0).is_none()
+    let s3 = sma.update(30.0) ?? 0.0
+    assert vagus_core.approx_eq(s3, 20.0, 1e-9)
+    let s4 = sma.update(40.0) ?? 0.0
+    assert vagus_core.approx_eq(s4, 30.0, 1e-9)
+
+    let ema = ema_new(3)
+    assert vagus_core.approx_eq(ema.update(10.0), 10.0, 1e-9)
+    // alpha = 2 / 4 = 0.5 => 0.5*20 + 0.5*10 = 15
+    assert vagus_core.approx_eq(ema.update(20.0), 15.0, 1e-9)
+
+    let hma = hma_new(9)
+    let last_hma = 0.0
+    let got_hma = false
+    for i in 1u64..30 {
+        let out = hma.update(i.to_f64())
+        if (out is .Some(v)) {
+            last_hma = v
+            got_hma = true
+        }
+    }
+    assert got_hma
+    // On linear ramp 1..29, HMA tracks exact slope with zero lag (~29.0)
+    assert vagus_core.approx_eq(last_hma, 29.0, 0.5)
+}
+
+test "rsi atr vol roc zscore donchian percentile log_zscore_risk" {
+    let rsi = rsi_new(5)
+    let r_out: Option<f64> = .None
+    for i in 0u64..20 {
+        r_out = rsi.update(100.0 + i.to_f64())
+    }
+    assert (r_out ?? 0.0) > 99.0
+
+    let atr = atr_new(3)
+    assert atr.update(102.0, 98.0, 100.0).is_none()
+    assert atr.update(104.0, 100.0, 102.0).is_none()
+    let a3 = atr.update(106.0, 102.0, 104.0) ?? 0.0
+    assert vagus_core.approx_eq(a3, 4.0, 1e-9)
+
+    let rv = rolling_vol_new(4)
+    assert rv.update(0.01).is_none()
+    assert rv.update(-0.01).is_none()
+    assert rv.update(0.01).is_none()
+    let v4 = rv.update(-0.01) ?? 0.0
+    assert v4 > 0.01 && v4 < 0.013
+
+    let dv = downside_vol_new(4, 0.0)
+    let _ = dv.update(0.02)
+    let _ = dv.update(-0.02)
+    let _ = dv.update(0.03)
+    let d4 = dv.update(-0.02) ?? 0.0
+    assert d4 > 0.01
+
+    let rc = roc_new(2)
+    assert rc.update(100.0).is_none()
+    assert rc.update(105.0).is_none()
+    let roc_v = rc.update(110.0) ?? 0.0
+    assert vagus_core.approx_eq(roc_v, 0.10, 1e-9)
+
+    let zs = zscore_new(4)
+    let _ = zs.update(1.0)
+    let _ = zs.update(2.0)
+    let _ = zs.update(3.0)
+    let z4 = zs.update(4.0) ?? 0.0
+    assert z4 > 1.0
+
+    let pr = percentile_rank_new(4)
+    let _ = pr.update(10.0)
+    let _ = pr.update(20.0)
+    let _ = pr.update(30.0)
+    assert vagus_core.approx_eq(pr.update(40.0) ?? 0.0, 1.0, 1e-9)
+
+    let lr = log_zscore_risk_new(5)
+    let lr_out = 0.0
+    for i in 1u64..15 {
+        let p = 100.0 * std.f64.exp(i.to_f64() * 0.05)
+        if (lr.update(p) is .Some(v)) { lr_out = v }
+    }
+    assert lr_out > 0.7 && lr_out <= 1.0
+
+    let dp = donchian_pos_new(3)
+    let _ = dp.update(110.0, 100.0, 105.0)
+    let _ = dp.update(115.0, 102.0, 108.0)
+    let pos = dp.update(120.0, 100.0, 115.0) ?? 0.0
+    assert vagus_core.approx_eq(pos, 0.75, 1e-9)
+
+    let rs = rel_strength_new(2)
+    assert rs.update(100.0, 100.0).is_none()
+    assert rs.update(105.0, 100.0).is_none()
+    let rsv = rs.update(120.0, 100.0) ?? 0.0
+    assert vagus_core.approx_eq(rsv, 0.20, 1e-9)
+
+    let sigs: Vec<f64> = [1.0, -0.5, 2.0, 0.0]
+    assert vagus_core.approx_eq(breadth_above(sigs.view_of(), 0.0), 0.5, 1e-9)
+}
+
+test "black scholes put call parity greeks and implied vol" {
+    let spot = 100.0
+    let strike = 105.0
+    let t = 0.5
+    let r = 0.04
+    let vol = 0.25
+
+    let call = bs_greeks(.Call, spot, strike, t, r, vol)
+    let put = bs_greeks(.Put, spot, strike, t, r, vol)
+
+    // Put-Call parity: C - P = S - K * e^(-rT)
+    let lhs = call.price - put.price
+    let rhs = spot - strike * std.f64.exp(-r * t)
+    assert vagus_core.approx_eq(lhs, rhs, 1e-9)
+
+    // Delta parity: delta_call - delta_put = 1
+    assert vagus_core.approx_eq(call.delta - put.delta, 1.0, 1e-9)
+    // Equal gamma and vega
+    assert vagus_core.approx_eq(call.gamma, put.gamma, 1e-9)
+    assert vagus_core.approx_eq(call.vega, put.vega, 1e-9)
+
+    // Finite-difference delta & vega check
+    let eps_s = 1e-3
+    let fd_delta = (bs_price(.Call, spot + eps_s, strike, t, r, vol) - bs_price(.Call, spot - eps_s, strike, t, r, vol)) / (2.0 * eps_s)
+    assert vagus_core.approx_eq(call.delta, fd_delta, 1e-5)
+    let eps_v = 1e-4
+    let fd_vega = (bs_price(.Call, spot, strike, t, r, vol + eps_v) - bs_price(.Call, spot, strike, t, r, vol - eps_v)) / (2.0 * eps_v)
+    assert vagus_core.approx_eq(call.vega, fd_vega, 1e-4)
+
+    // Implied volatility round-trip
+    let iv_c = bs_implied_vol(.Call, spot, strike, t, r, call.price)?
+    let iv_p = bs_implied_vol(.Put, spot, strike, t, r, put.price)?
+    assert vagus_core.approx_eq(iv_c, vol, 1e-6)
+    assert vagus_core.approx_eq(iv_p, vol, 1e-6)
+}
+
+test "portfolio stats and deflated sharpe" {
+    let rets: Vec<f64> = [0.01, 0.02, -0.005, 0.015, 0.008, -0.003, 0.012, 0.018]
+    let sr = sharpe(rets.view_of(), 252.0, 0.0)
+    let so = sortino(rets.view_of(), 252.0, 0.0)
+    assert sr > 0.0
+    assert so > sr
+
+    let eq: Vec<f64> = [100.0, 110.0, 99.0, 105.0, 120.0]
+    let (mdd, uw) = max_drawdown(eq.view_of())
+    assert vagus_core.approx_eq(mdd, 0.10, 1e-9)
+    assert uw == 2
+    assert calmar(0.20, 0.10) > 1.9
+
+    let c = cagr(100.0, 121.0, 504, 252.0)
+    assert vagus_core.approx_eq(c, 0.10, 1e-6)
+
+    let dsr_hi = deflated_sharpe(0.8, 1, 100, 0.0, 0.0)
+    let dsr_lo = deflated_sharpe(0.05, 100, 100, 0.0, 0.0)
+    assert dsr_hi > 0.99
+    assert dsr_lo < dsr_hi
+
+    // Normal CDF / inverse roundtrip
+    let p = 0.95
+    let z = inv_normal_cdf(p)
+    assert vagus_core.approx_eq(normal_cdf(z), p, 1e-6)
+}

@@ -1,0 +1,178 @@
+namespace vagus_risk
+
+// Live Vagal Brake risk gauges & health status classification.
+
+pub fn resolve_venue(venues: [vagus_core.VenueRules], symbol: str) -> vagus_core.VenueRules {
+    vagus_core.find_venue_rule(venues, symbol) ?? vagus_core.default_venue_rule(symbol)
+}
+
+pub fn effective_maint_rate(v: vagus_core.VenueRules) -> f64 {
+    if (!vagus_core.is_perp_venue(v)) { return 0.0 }
+    if (v.maint_margin_rate > 0.0 && v.maint_margin_rate < 1.0) {
+        v.maint_margin_rate
+    } else {
+        // Safe fallback: half of initial margin requirement.
+        vagus_core.clamp_f64(0.5 / vagus_core.max_f64(v.max_leverage, 1.0), 0.01, 0.5)
+    }
+}
+
+pub fn effective_init_margin_rate(v: vagus_core.VenueRules) -> f64 {
+    if (!vagus_core.is_perp_venue(v)) { return 0.0 }
+    vagus_core.clamp_f64(1.0 / vagus_core.max_f64(v.max_leverage, 1.0), 0.01, 1.0)
+}
+
+pub fn classify_health(
+    margin_ratio: f64,
+    liq_buffer_pct: f64,
+    drawdown_pct: f64,
+    gross_leverage: f64,
+    account_halted: bool,
+    risk: vagus_core.RiskConfig,
+) -> vagus_core.HealthStatus {
+    if (risk.kill_switch) {
+        return .KillSwitch
+    }
+    let halt_frac = vagus_core.effective_halt_frac(risk)
+    if (account_halted || (halt_frac > 0.0 && drawdown_pct >= halt_frac - 1e-9)) {
+        return .Halted
+    }
+    let mr_breach = risk.margin_ratio_floor > 0.0 && margin_ratio < risk.margin_ratio_floor - 1e-9
+    let liq_breach = risk.min_liq_buffer_pct > 0.0 && liq_buffer_pct < risk.min_liq_buffer_pct - 1e-9
+    let dd_throttle = risk.drawdown_throttle_start_frac > 0.0 && drawdown_pct >= risk.drawdown_throttle_start_frac - 1e-9
+    let lev_breach = risk.max_gross_leverage > 0.0 && gross_leverage > risk.max_gross_leverage + 1e-9
+    if (mr_breach || liq_breach || dd_throttle || lev_breach) {
+        return .Throttled
+    }
+    .Healthy
+}
+
+pub fn compute_risk_gauges(
+    account: vagus_core.AccountState,
+    venues: [vagus_core.VenueRules],
+    risk: vagus_core.RiskConfig,
+) -> vagus_core.RiskGauges {
+    let eq = vagus_core.finite_or(account.equity, 0.0)
+    let peak = vagus_core.max_f64(vagus_core.finite_or(account.peak_equity, eq), eq)
+    let dd = if (peak > 0.0) {
+        vagus_core.clamp_f64((peak - eq) / peak, 0.0, 1.0)
+    } else {
+        0.0
+    }
+
+    let used_margin = 0.0
+    let maint_margin = 0.0
+    let gross_notional = 0.0
+    let gross_perp = 0.0
+    let net_notional = 0.0
+
+    for p in account.positions {
+        let notional = p.qty * p.mark_price
+        if (!vagus_core.is_finite(notional)) { continue }
+        let abs_n = vagus_core.abs_f64(notional)
+        gross_notional += abs_n
+        net_notional += notional
+        let vr = resolve_venue(venues, p.symbol)
+        if (vagus_core.is_perp_venue(vr)) {
+            gross_perp += abs_n
+            used_margin += abs_n * effective_init_margin_rate(vr)
+            maint_margin += abs_n * effective_maint_rate(vr)
+        }
+    }
+
+    let free_col = eq - used_margin
+    let mr = if (eq > 0.0) {
+        vagus_core.clamp_f64(free_col / eq, 0.0, 1.0)
+    } else {
+        0.0
+    }
+    let liq_buf = if (gross_perp <= 1e-12) {
+        1.0
+    } else if (eq <= maint_margin) {
+        0.0
+    } else {
+        vagus_core.clamp_f64((eq - maint_margin) / gross_perp, 0.0, 1.0)
+    }
+    let gross_lev = if (eq > 0.0) { gross_notional / eq } else { 0.0 }
+    let net_exp = if (eq > 0.0) { net_notional / eq } else { 0.0 }
+    let status = classify_health(mr, liq_buf, dd, gross_lev, account.halted, risk)
+
+    vagus_core.RiskGauges {
+        margin_ratio: mr,
+        liq_buffer_pct: liq_buf,
+        drawdown_vs_hwm_pct: dd,
+        gross_leverage: gross_lev,
+        net_exposure: net_exp,
+        equity: eq,
+        used_margin: used_margin,
+        free_collateral: free_col,
+        health_status: status,
+    }
+}
+
+pub fn compute_projected_gauges(
+    equity: f64,
+    peak_equity: f64,
+    symbols: [str],
+    weights: [f64],
+    venues: [vagus_core.VenueRules],
+    risk: vagus_core.RiskConfig,
+    account_halted: bool,
+) -> vagus_core.RiskGauges {
+    let eq = vagus_core.max_f64(vagus_core.finite_or(equity, 0.0), 0.0)
+    let peak = vagus_core.max_f64(vagus_core.finite_or(peak_equity, eq), eq)
+    let dd = if (peak > 0.0) {
+        vagus_core.clamp_f64((peak - eq) / peak, 0.0, 1.0)
+    } else {
+        0.0
+    }
+
+    let used_margin = 0.0
+    let maint_margin = 0.0
+    let gross_notional = 0.0
+    let gross_perp = 0.0
+    let net_notional = 0.0
+    let n = if (symbols.len() < weights.len()) { symbols.len() } else { weights.len() }
+
+    for i in 0u64..n {
+        let w = vagus_core.finite_or(weights[i], 0.0)
+        let notional = w * eq
+        let abs_n = vagus_core.abs_f64(notional)
+        gross_notional += abs_n
+        net_notional += notional
+        let vr = resolve_venue(venues, symbols[i])
+        if (vagus_core.is_perp_venue(vr)) {
+            gross_perp += abs_n
+            used_margin += abs_n * effective_init_margin_rate(vr)
+            maint_margin += abs_n * effective_maint_rate(vr)
+        }
+    }
+
+    let free_col = eq - used_margin
+    let mr = if (eq > 0.0) {
+        vagus_core.clamp_f64(free_col / eq, 0.0, 1.0)
+    } else {
+        0.0
+    }
+    let liq_buf = if (gross_perp <= 1e-12) {
+        1.0
+    } else if (eq <= maint_margin) {
+        0.0
+    } else {
+        vagus_core.clamp_f64((eq - maint_margin) / gross_perp, 0.0, 1.0)
+    }
+    let gross_lev = if (eq > 0.0) { gross_notional / eq } else { 0.0 }
+    let net_exp = if (eq > 0.0) { net_notional / eq } else { 0.0 }
+    let status = classify_health(mr, liq_buf, dd, gross_lev, account_halted, risk)
+
+    vagus_core.RiskGauges {
+        margin_ratio: mr,
+        liq_buffer_pct: liq_buf,
+        drawdown_vs_hwm_pct: dd,
+        gross_leverage: gross_lev,
+        net_exposure: net_exp,
+        equity: eq,
+        used_margin: used_margin,
+        free_collateral: free_col,
+        health_status: status,
+    }
+}

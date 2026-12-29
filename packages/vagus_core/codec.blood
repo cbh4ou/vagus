@@ -1,0 +1,252 @@
+namespace vagus_core
+
+// Safe JSON encode/decode helpers (zero panics on malformed input) and contract validators.
+
+pub fn encode_strategy_spec(spec: StrategySpec) -> str {
+    std.json.encode(spec)
+}
+
+pub fn decode_strategy_spec(text: str) -> StrategySpec fails { CoreError } {
+    std.json.decode<StrategySpec>(text) catch {
+        std.json.Bad { .. } => fail .BadJson { msg: "invalid StrategySpec JSON" }
+    }
+}
+
+pub fn encode_bar_series(series: BarSeries) -> str {
+    std.json.encode(series)
+}
+
+pub fn decode_bar_series(text: str) -> BarSeries fails { CoreError } {
+    std.json.decode<BarSeries>(text) catch {
+        std.json.Bad { .. } => fail .BadJson { msg: "invalid BarSeries JSON" }
+    }
+}
+
+pub fn encode_bar_series_list(series_list: Vec<BarSeries>) -> str {
+    std.json.encode(series_list)
+}
+
+pub fn decode_bar_series_list(text: str) -> Vec<BarSeries> fails { CoreError } {
+    std.json.decode<Vec<BarSeries>>(text) catch {
+        std.json.Bad { .. } => fail .BadJson { msg: "invalid Vec<BarSeries> JSON" }
+    }
+}
+
+pub fn encode_account_state(account: AccountState) -> str {
+    std.json.encode(account)
+}
+
+pub fn decode_account_state(text: str) -> AccountState fails { CoreError } {
+    std.json.decode<AccountState>(text) catch {
+        std.json.Bad { .. } => fail .BadJson { msg: "invalid AccountState JSON" }
+    }
+}
+
+pub fn encode_venue_rules(venue: VenueRules) -> str {
+    std.json.encode(venue)
+}
+
+pub fn decode_venue_rules(text: str) -> VenueRules fails { CoreError } {
+    std.json.decode<VenueRules>(text) catch {
+        std.json.Bad { .. } => fail .BadJson { msg: "invalid VenueRules JSON" }
+    }
+}
+
+pub fn encode_risk_config(risk: RiskConfig) -> str {
+    std.json.encode(risk)
+}
+
+pub fn decode_risk_config(text: str) -> RiskConfig fails { CoreError } {
+    std.json.decode<RiskConfig>(text) catch {
+        std.json.Bad { .. } => fail .BadJson { msg: "invalid RiskConfig JSON" }
+    }
+}
+
+pub fn encode_execution_plan(plan: ExecutionPlan) -> str {
+    std.json.encode(plan)
+}
+
+pub fn decode_execution_plan(text: str) -> ExecutionPlan fails { CoreError } {
+    std.json.decode<ExecutionPlan>(text) catch {
+        std.json.Bad { .. } => fail .BadJson { msg: "invalid ExecutionPlan JSON" }
+    }
+}
+
+pub fn encode_backtest_result(res: BacktestResult) -> str {
+    std.json.encode(res)
+}
+
+pub fn decode_backtest_result(text: str) -> BacktestResult fails { CoreError } {
+    std.json.decode<BacktestResult>(text) catch {
+        std.json.Bad { .. } => fail .BadJson { msg: "invalid BacktestResult JSON" }
+    }
+}
+
+pub fn encode_mcpt_result(res: McptResult) -> str {
+    std.json.encode(res)
+}
+
+pub fn decode_mcpt_result(text: str) -> McptResult fails { CoreError } {
+    std.json.decode<McptResult>(text) catch {
+        std.json.Bad { .. } => fail .BadJson { msg: "invalid McptResult JSON" }
+    }
+}
+
+// Contract validation helpers.
+
+pub fn validate_risk_config(r: RiskConfig) fails { CoreError } {
+    if (!is_finite(r.max_gross_leverage) || r.max_gross_leverage <= 0.0) {
+        fail .InvalidRisk { msg: "max_gross_leverage must be finite and > 0" }
+    }
+    if (!is_finite(r.max_net_leverage) || r.max_net_leverage < 0.0) {
+        fail .InvalidRisk { msg: "max_net_leverage must be finite and >= 0" }
+    }
+    if (!is_finite(r.max_symbol_weight_frac) || r.max_symbol_weight_frac <= 0.0) {
+        fail .InvalidRisk { msg: "max_symbol_weight_frac must be finite and > 0" }
+    }
+    if (!is_finite(r.max_sleeve_weight_frac) || r.max_sleeve_weight_frac <= 0.0) {
+        fail .InvalidRisk { msg: "max_sleeve_weight_frac must be finite and > 0" }
+    }
+    if (!is_finite(r.target_annual_vol_frac) || r.target_annual_vol_frac < 0.0) {
+        fail .InvalidRisk { msg: "target_annual_vol_frac must be finite and >= 0" }
+    }
+    if (r.target_annual_vol_frac > 0.0 && r.vol_lookback_bars < 2) {
+        fail .InvalidRisk { msg: "vol_lookback_bars must be >= 2 when vol target active" }
+    }
+    if (!is_finite(r.max_drawdown_halt_frac) || r.max_drawdown_halt_frac <= 0.0 || r.max_drawdown_halt_frac > 1.0) {
+        fail .InvalidRisk { msg: "max_drawdown_halt_frac must be in (0, 1]" }
+    }
+    if (!is_finite(r.drawdown_throttle_min_scale) || r.drawdown_throttle_min_scale < 0.0 || r.drawdown_throttle_min_scale > 1.0) {
+        fail .InvalidRisk { msg: "drawdown_throttle_min_scale must be in [0, 1]" }
+    }
+    if (!is_finite(r.max_turnover_frac_per_bar) || r.max_turnover_frac_per_bar < 0.0) {
+        fail .InvalidRisk { msg: "max_turnover_frac_per_bar must be finite and >= 0" }
+    }
+    if (!is_finite(r.min_trade_notional) || r.min_trade_notional < 0.0) {
+        fail .InvalidRisk { msg: "min_trade_notional must be finite and >= 0" }
+    }
+    if (!is_finite(r.margin_ratio_floor) || r.margin_ratio_floor < 0.0 || r.margin_ratio_floor > 1.0) {
+        fail .InvalidRisk { msg: "margin_ratio_floor must be in [0, 1]" }
+    }
+    if (!is_finite(r.min_liq_buffer_pct) || r.min_liq_buffer_pct < 0.0 || r.min_liq_buffer_pct > 1.0) {
+        fail .InvalidRisk { msg: "min_liq_buffer_pct must be in [0, 1]" }
+    }
+}
+
+pub fn validate_venue_rules(v: VenueRules) fails { CoreError } {
+    if (v.symbol.is_empty()) {
+        fail .InvalidVenue { msg: "venue symbol must not be empty" }
+    }
+    if (!is_finite(v.tick_size) || v.tick_size <= 0.0) {
+        fail .InvalidVenue { msg: "tick_size must be finite and > 0" }
+    }
+    if (!is_finite(v.lot_size) || v.lot_size <= 0.0) {
+        fail .InvalidVenue { msg: "lot_size must be finite and > 0" }
+    }
+    if (!is_finite(v.min_qty) || v.min_qty < 0.0) {
+        fail .InvalidVenue { msg: "min_qty must be finite and >= 0" }
+    }
+    if (!is_finite(v.min_notional) || v.min_notional < 0.0) {
+        fail .InvalidVenue { msg: "min_notional must be finite and >= 0" }
+    }
+    if (!is_finite(v.maker_fee_bps) || v.maker_fee_bps < 0.0) {
+        fail .InvalidVenue { msg: "maker_fee_bps must be finite and >= 0" }
+    }
+    if (!is_finite(v.taker_fee_bps) || v.taker_fee_bps < 0.0) {
+        fail .InvalidVenue { msg: "taker_fee_bps must be finite and >= 0" }
+    }
+    if (!is_finite(v.max_leverage) || v.max_leverage <= 0.0) {
+        fail .InvalidVenue { msg: "max_leverage must be finite and > 0" }
+    }
+    if (!is_finite(v.maint_margin_rate) || v.maint_margin_rate < 0.0 || v.maint_margin_rate >= 1.0) {
+        fail .InvalidVenue { msg: "maint_margin_rate must be in [0, 1)" }
+    }
+}
+
+pub fn validate_bar(b: Bar) fails { CoreError } {
+    if (b.close_ts_ns <= b.open_ts_ns) {
+        fail .InvalidData { msg: "bar close_ts_ns must exceed open_ts_ns" }
+    }
+    if (!is_finite(b.open) || b.open <= 0.0 || !is_finite(b.close) || b.close <= 0.0) {
+        fail .InvalidData { msg: "bar open/close must be finite and > 0" }
+    }
+    if (!is_finite(b.low) || b.low <= 0.0 || !is_finite(b.high) || b.high < b.low) {
+        fail .InvalidData { msg: "bar high/low must be finite with high >= low > 0" }
+    }
+    let hi_oc = max_f64(b.open, b.close)
+    let lo_oc = min_f64(b.open, b.close)
+    if (b.high + 1e-9 < hi_oc || b.low - 1e-9 > lo_oc) {
+        fail .InvalidData { msg: "bar high/low inconsistent with open/close" }
+    }
+    if (!is_finite(b.volume) || b.volume < 0.0) {
+        fail .InvalidData { msg: "bar volume must be finite and >= 0" }
+    }
+    if (!is_finite(b.funding_rate_bps)) {
+        fail .InvalidData { msg: "bar funding_rate_bps must be finite" }
+    }
+}
+
+pub fn validate_bar_series(s: BarSeries) fails { CoreError } {
+    if (s.symbol.is_empty()) {
+        fail .InvalidData { msg: "bar series symbol must not be empty" }
+    }
+    if (!is_strictly_ascending(s.bars.view_of())) {
+        fail .InvalidData { msg: "bars must be strictly ascending by open_ts_ns and close_ts_ns" }
+    }
+    for b in s.bars {
+        validate_bar(b)?
+    }
+}
+
+pub fn validate_account_state(a: AccountState) fails { CoreError } {
+    if (!is_finite(a.cash) || !is_finite(a.equity) || !is_finite(a.peak_equity)) {
+        fail .InvalidData { msg: "account equity/cash/peak_equity must be finite" }
+    }
+    if (a.peak_equity < 0.0) {
+        fail .InvalidData { msg: "account peak_equity must be >= 0" }
+    }
+    for p in a.positions {
+        if (!is_finite(p.qty) || !is_finite(p.mark_price) || p.mark_price <= 0.0) {
+            fail .InvalidData { msg: "position qty/mark_price invalid for ${p.symbol}" }
+        }
+    }
+}
+
+pub fn validate_strategy_spec(spec: StrategySpec) fails { CoreError } {
+    if (spec.schema_version != SCHEMA_VERSION) {
+        fail .InvalidSpec { msg: "unsupported schema_version: ${spec.schema_version}" }
+    }
+    if (spec.id.is_empty()) {
+        fail .InvalidSpec { msg: "strategy id must not be empty" }
+    }
+    if (!is_finite(spec.annualization_bars) || spec.annualization_bars <= 0.0) {
+        fail .InvalidSpec { msg: "annualization_bars must be finite and > 0" }
+    }
+    if (!is_finite(spec.initial_equity) || spec.initial_equity <= 0.0) {
+        fail .InvalidSpec { msg: "initial_equity must be finite and > 0" }
+    }
+    if (spec.rebalance_every_bars < 1) {
+        fail .InvalidSpec { msg: "rebalance_every_bars must be >= 1" }
+    }
+    if (spec.fill_timing != "next_open" && spec.fill_timing != "next_close") {
+        fail .InvalidSpec { msg: "fill_timing must be next_open or next_close" }
+    }
+    if (!is_finite(spec.slippage_bps) || spec.slippage_bps < 0.0) {
+        fail .InvalidSpec { msg: "slippage_bps must be finite and >= 0" }
+    }
+    if (spec.sleeves.is_empty()) {
+        fail .InvalidSpec { msg: "sleeves must not be empty" }
+    }
+    for sl in spec.sleeves {
+        if (sl.id.is_empty() || sl.symbols.is_empty()) {
+            fail .InvalidSpec { msg: "sleeve id and symbols must not be empty" }
+        }
+        if (!is_finite(sl.weight_frac) || sl.weight_frac < 0.0) {
+            fail .InvalidSpec { msg: "sleeve weight_frac must be finite and >= 0" }
+        }
+    }
+    validate_risk_config(spec.risk)?
+    for v in spec.venues {
+        validate_venue_rules(v)?
+    }
+}

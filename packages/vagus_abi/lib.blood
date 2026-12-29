@@ -1,9 +1,418 @@
 namespace vagus_abi
 
+// Pure (caps: []) C11 & freestanding Wasm32 ABI for Vagus.
+//
+// Zero mutable globals, zero `unsafe`, zero heap leaks across the boundary.
+// String/JSON exports use the standard caller-owned buffer two-call protocol:
+//   written_or_needed = vagus_*(in_ptr, in_len, out_ptr, out_len)
+// If return <= out_len, UTF-8 output is written into out[0..return].
+// If return > out_len, caller allocates `return` bytes and calls again.
+// On Wasm32, callers can allocate scratch memory with Blood's exported
+// `blood_alloc(n, 16)` and release with `blood_free(ptr, n)`.
+
 pub fn abi_version() -> u32 {
     1u32
 }
 
+fn write_str_to_out(s: str, mut out: [u8]) -> u64 {
+    let bytes = std.bytes.of_str(s)
+    let total = bytes.len()
+    let cap = out.len()
+    let copy_n = if (total < cap) { total } else { cap }
+    for i in 0u64..copy_n {
+        out[i] = bytes[i]
+    }
+    total
+}
+
+fn utf8_from_slice(input: [u8]) -> str fails { vagus_core.CoreError } {
+    std.text.from_utf8_slice(input) catch {
+        std.Malformed { .. } => fail .BadJson { msg: "invalid UTF-8 input" }
+    }
+}
+
+fn json_err(msg: str) -> str {
+    "{\"ok\":false,\"error\":\"${vagus_report.json_escape(msg)}\"}"
+}
+
+pub fn handle_validate_json(req_text: str) -> str {
+    try {
+        let spec = vagus_report.parse_strategy_spec_flex(req_text)?
+        vagus_core.validate_strategy_spec(spec)?
+        "{\"ok\":true,\"id\":\"${vagus_report.json_escape(spec.id)}\",\"schema_version\":\"${vagus_core.SCHEMA_VERSION}\",\"sleeves\":${spec.sleeves.len()},\"venues\":${spec.venues.len()}}"
+    } catch {
+        vagus_core.CoreError.BadJson { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidSpec { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidData { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidRisk { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidVenue { msg } => json_err(msg),
+    }
+}
+
+pub fn handle_run_json(req_text: str) -> str {
+    let raw = std.bytes.of_str(req_text)
+    try {
+        let c = std.json.Cursor.new(raw.view_of())
+        let spec = match c.opt_field("strategy")? {
+            .Some(sc) => vagus_report.parse_strategy_cursor(sc)?,
+            .None => vagus_report.parse_strategy_cursor(c)?,
+        }
+        let series_list: Vec<vagus_core.BarSeries> = match c.opt_field("dataset")? {
+            .Some(dc) => {
+                let mut_dc = dc
+                vagus_report.parse_dataset_cursor(mut mut_dc)?
+            },
+            .None => fail vagus_core.CoreError.BadJson { msg: "missing dataset field" },
+        }
+        let kill_override = c.bool_or("kill_switch", false)?
+        if (kill_override) {
+            spec.risk.kill_switch = true
+        }
+        let (acct_opt, acct_ks): (Option<vagus_core.AccountState>, bool) = match c.opt_field("account")? {
+            .Some(ac) => {
+                let (a, ks) = vagus_report.parse_account_cursor(ac)?
+                (.Some(a), ks)
+            },
+            .None => (.None, false),
+        }
+        if (acct_ks) {
+            spec.risk.kill_switch = true
+        }
+
+        let bt = vagus_engine.run_backtest(spec, series_list.view_of())
+
+        // Optional MCPT block: run when `mcpt` object present and permutations > 0.
+        let mcpt_json = "null"
+        match c.opt_field("mcpt")? {
+            .Some(mc) => {
+                let cfg = vagus_report.parse_mcpt_cursor(mc)
+                if (cfg.permutations > 0) {
+                    let mr = vagus_stats.run_is_mcpt(
+                        spec,
+                        series_list.view_of(),
+                        cfg.permutations,
+                        cfg.seed,
+                        cfg.block_size,
+                        cfg.metric,
+                        cfg.alpha,
+                    )
+                    mcpt_json = vagus_core.encode_mcpt_result(mr)
+                }
+            },
+            .None => {},
+        }
+
+        // Compute execution plan against provided account (or final backtest account).
+        let (latest_syms, latest_prices, latest_ts) = vagus_report.latest_prices_from_dataset(series_list.view_of())
+        let (tgt_syms, tgt_weights) = vagus_report.compute_default_target_weights(spec)
+        let ref_prices: Vec<f64> = []
+        for sym in tgt_syms {
+            let p = vagus_report.find_f64_by_sym(latest_syms.view_of(), latest_prices.view_of(), sym, 1.0)
+            ref_prices.push(p)
+        }
+        let plan_acct = match acct_opt {
+            .Some(a) => a,
+            .None => bt.final_account.clone(),
+        }
+        let plan = vagus_risk.plan_rebalance(
+            spec.id,
+            if (plan_acct.as_of_ts_ns > 0) { plan_acct.as_of_ts_ns } else { latest_ts },
+            plan_acct,
+            tgt_syms.view_of(),
+            tgt_weights.view_of(),
+            ref_prices.view_of(),
+            spec.venues.view_of(),
+            spec.risk,
+        )
+
+        let bt_json = vagus_core.encode_backtest_result(bt)
+        let plan_json = vagus_core.encode_execution_plan(plan)
+        "{\"backtest\":${bt_json},\"mcpt\":${mcpt_json},\"plan\":${plan_json}}"
+    } catch {
+        std.json.Bad { .. } => json_err("malformed run request JSON"),
+        vagus_core.CoreError.BadJson { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidSpec { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidData { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidRisk { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidVenue { msg } => json_err(msg),
+    }
+}
+
+pub fn handle_plan_json(req_text: str) -> str {
+    let raw = std.bytes.of_str(req_text)
+    try {
+        let c = std.json.Cursor.new(raw.view_of())
+        let spec = match c.opt_field("strategy")? {
+            .Some(sc) => vagus_report.parse_strategy_cursor(sc)?,
+            .None => fail vagus_core.CoreError.BadJson { msg: "missing strategy field" },
+        }
+        let (acct, acct_ks) = match c.opt_field("account")? {
+            .Some(ac) => vagus_report.parse_account_cursor(ac)?,
+            .None => (vagus_core.empty_account_state(0, spec.initial_equity), false),
+        }
+        let ks_req = c.bool_or("kill_switch", false)?
+        if (ks_req || acct_ks) {
+            spec.risk.kill_switch = true
+        }
+
+        // Venues override if provided at top level
+        let venues: Vec<vagus_core.VenueRules> = spec.venues.clone()
+        match c.opt_field("venues")? {
+            .Some(vc) => {
+                let extra = vagus_report.parse_venue_rules_flex(std.text.from_utf8_slice(vc.raw()?) ?? "[]") catch {
+                    _ => []
+                }
+                if (!extra.is_empty()) {
+                    venues = extra
+                }
+            },
+            .None => {},
+        }
+
+        let (ds_syms, ds_prices, ds_ts): (Vec<str>, Vec<f64>, i64) = match c.opt_field("dataset")? {
+            .Some(dc) => {
+                let mut_dc = dc
+                let ds = vagus_report.parse_dataset_cursor(mut mut_dc)?
+                vagus_report.latest_prices_from_dataset(ds.view_of())
+            },
+            .None => ([], [], 0),
+        }
+
+        let (price_syms, price_vals): (Vec<str>, Vec<f64>) = match c.opt_field("prices")? {
+            .Some(pc) => {
+                let mut_pc = pc
+                vagus_report.parse_str_f64_object(mut mut_pc)
+            },
+            .None => ([], []),
+        }
+
+        let (tgt_syms, tgt_weights): (Vec<str>, Vec<f64>) = match c.opt_field("target_weights")? {
+            .Some(wc) => {
+                let mut_wc = wc
+                vagus_report.parse_str_f64_object(mut mut_wc)
+            },
+            .None => vagus_report.compute_default_target_weights(spec),
+        }
+
+        let ref_prices: Vec<f64> = []
+        for sym in tgt_syms {
+            let p = vagus_report.find_f64_by_sym(price_syms.view_of(), price_vals.view_of(), sym, 0.0)
+            if (p <= 0.0) {
+                p = vagus_report.find_f64_by_sym(ds_syms.view_of(), ds_prices.view_of(), sym, 0.0)
+            }
+            if (p <= 0.0) {
+                for pos in acct.positions {
+                    if (pos.symbol == sym && pos.mark_price > 0.0) {
+                        p = pos.mark_price
+                        break
+                    }
+                }
+            }
+            if (p <= 0.0) { p = 1.0 }
+            ref_prices.push(p)
+        }
+
+        let as_of = if (acct.as_of_ts_ns > 0) { acct.as_of_ts_ns } else { ds_ts }
+        let plan = vagus_risk.plan_rebalance(
+            spec.id,
+            as_of,
+            acct,
+            tgt_syms.view_of(),
+            tgt_weights.view_of(),
+            ref_prices.view_of(),
+            venues.view_of(),
+            spec.risk,
+        )
+        vagus_core.encode_execution_plan(plan)
+    } catch {
+        std.json.Bad { .. } => json_err("malformed plan request JSON"),
+        vagus_core.CoreError.BadJson { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidSpec { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidData { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidRisk { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidVenue { msg } => json_err(msg),
+    }
+}
+
+pub fn handle_dashboard_svg_json(req_text: str) -> str {
+    let raw = std.bytes.of_str(req_text)
+    try {
+        let c = std.json.Cursor.new(raw.view_of())
+        let spec = match c.opt_field("strategy")? {
+            .Some(sc) => vagus_report.parse_strategy_cursor(sc)?,
+            .None => fail vagus_core.CoreError.BadJson { msg: "missing strategy field" },
+        }
+        let series_list: Vec<vagus_core.BarSeries> = match c.opt_field("dataset")? {
+            .Some(dc) => {
+                let mut_dc = dc
+                vagus_report.parse_dataset_cursor(mut mut_dc)?
+            },
+            .None => fail vagus_core.CoreError.BadJson { msg: "missing dataset field" },
+        }
+        if (c.bool_or("kill_switch", false)?) {
+            spec.risk.kill_switch = true
+        }
+        let bt = vagus_engine.run_backtest(spec, series_list.view_of())
+        let opt_mcpt: Option<vagus_core.McptResult> = match c.opt_field("mcpt")? {
+            .Some(mc) => {
+                let cfg = vagus_report.parse_mcpt_cursor(mc)
+                if (cfg.permutations > 0) {
+                    .Some(vagus_stats.run_is_mcpt(
+                        spec,
+                        series_list.view_of(),
+                        cfg.permutations,
+                        cfg.seed,
+                        cfg.block_size,
+                        cfg.metric,
+                        cfg.alpha,
+                    ))
+                } else {
+                    .None
+                }
+            },
+            .None => .None,
+        }
+        let (latest_syms, latest_prices, latest_ts) = vagus_report.latest_prices_from_dataset(series_list.view_of())
+        let (tgt_syms, tgt_weights) = vagus_report.compute_default_target_weights(spec)
+        let ref_prices: Vec<f64> = []
+        for sym in tgt_syms {
+            ref_prices.push(vagus_report.find_f64_by_sym(latest_syms.view_of(), latest_prices.view_of(), sym, 1.0))
+        }
+        let acct = match c.opt_field("account")? {
+            .Some(ac) => {
+                let (a, ks) = vagus_report.parse_account_cursor(ac)?
+                if (ks) { spec.risk.kill_switch = true }
+                a
+            },
+            .None => bt.final_account.clone(),
+        }
+        let plan = vagus_risk.plan_rebalance(
+            spec.id,
+            if (acct.as_of_ts_ns > 0) { acct.as_of_ts_ns } else { latest_ts },
+            acct,
+            tgt_syms.view_of(),
+            tgt_weights.view_of(),
+            ref_prices.view_of(),
+            spec.venues.view_of(),
+            spec.risk,
+        )
+        vagus_report.render_dashboard_svg(spec, bt, opt_mcpt, .Some(plan))
+    } catch {
+        std.json.Bad { .. } => "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"600\" height=\"80\"><rect width=\"600\" height=\"80\" fill=\"#0b1018\"/><text x=\"20\" y=\"45\" fill=\"#f45866\" font-size=\"14\">Error: malformed dashboard request</text></svg>",
+        vagus_core.CoreError.BadJson { msg } => "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"600\" height=\"80\"><rect width=\"600\" height=\"80\" fill=\"#0b1018\"/><text x=\"20\" y=\"45\" fill=\"#f45866\" font-size=\"14\">Error: ${vagus_report.xml_escape(msg)}</text></svg>",
+        _ => "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"600\" height=\"80\"><rect width=\"600\" height=\"80\" fill=\"#0b1018\"/><text x=\"20\" y=\"45\" fill=\"#f45866\" font-size=\"14\">Error rendering dashboard</text></svg>",
+    }
+}
+
+pub fn handle_tearsheet_md_json(req_text: str) -> str {
+    let raw = std.bytes.of_str(req_text)
+    try {
+        let c = std.json.Cursor.new(raw.view_of())
+        let spec = match c.opt_field("strategy")? {
+            .Some(sc) => vagus_report.parse_strategy_cursor(sc)?,
+            .None => fail vagus_core.CoreError.BadJson { msg: "missing strategy field" },
+        }
+        let series_list: Vec<vagus_core.BarSeries> = match c.opt_field("dataset")? {
+            .Some(dc) => {
+                let mut_dc = dc
+                vagus_report.parse_dataset_cursor(mut mut_dc)?
+            },
+            .None => fail vagus_core.CoreError.BadJson { msg: "missing dataset field" },
+        }
+        if (c.bool_or("kill_switch", false)?) {
+            spec.risk.kill_switch = true
+        }
+        let bt = vagus_engine.run_backtest(spec, series_list.view_of())
+        let opt_mcpt: Option<vagus_core.McptResult> = match c.opt_field("mcpt")? {
+            .Some(mc) => {
+                let cfg = vagus_report.parse_mcpt_cursor(mc)
+                if (cfg.permutations > 0) {
+                    .Some(vagus_stats.run_is_mcpt(
+                        spec,
+                        series_list.view_of(),
+                        cfg.permutations,
+                        cfg.seed,
+                        cfg.block_size,
+                        cfg.metric,
+                        cfg.alpha,
+                    ))
+                } else {
+                    .None
+                }
+            },
+            .None => .None,
+        }
+        vagus_report.render_tearsheet_md(spec, bt, opt_mcpt, .None)
+    } catch {
+        std.json.Bad { .. } => "# Error\n\nMalformed tearsheet request JSON.\n",
+        vagus_core.CoreError.BadJson { msg } => "# Error\n\n${msg}\n",
+        _ => "# Error\n\nFailed to render tearsheet.\n",
+    }
+}
+
+// --- C11 / Wasm32 exported ABI symbols ---
+
+@export("vagus_abi_version")
+pub fn vagus_abi_version() -> u32 {
+    abi_version()
+}
+
+@export("vagus_version")
+pub fn vagus_version(mut out: [u8]) -> u64 {
+    write_str_to_out("0.1.0 (schema 1.0)", mut out)
+}
+
+@export("vagus_validate_json")
+pub fn vagus_validate_json(input: [u8], mut out: [u8]) -> u64 {
+    let text = utf8_from_slice(input) catch {
+        vagus_core.CoreError.BadJson { msg } => return write_str_to_out(json_err(msg), mut out),
+        _ => return write_str_to_out(json_err("invalid input"), mut out),
+    }
+    write_str_to_out(handle_validate_json(text), mut out)
+}
+
+@export("vagus_run_json")
+pub fn vagus_run_json(input: [u8], mut out: [u8]) -> u64 {
+    let text = utf8_from_slice(input) catch {
+        vagus_core.CoreError.BadJson { msg } => return write_str_to_out(json_err(msg), mut out),
+        _ => return write_str_to_out(json_err("invalid input"), mut out),
+    }
+    write_str_to_out(handle_run_json(text), mut out)
+}
+
+@export("vagus_plan_json")
+pub fn vagus_plan_json(input: [u8], mut out: [u8]) -> u64 {
+    let text = utf8_from_slice(input) catch {
+        vagus_core.CoreError.BadJson { msg } => return write_str_to_out(json_err(msg), mut out),
+        _ => return write_str_to_out(json_err("invalid input"), mut out),
+    }
+    write_str_to_out(handle_plan_json(text), mut out)
+}
+
+@export("vagus_dashboard_svg_json")
+pub fn vagus_dashboard_svg_json(input: [u8], mut out: [u8]) -> u64 {
+    let text = utf8_from_slice(input) catch {
+        _ => return write_str_to_out("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"600\" height=\"80\"><text x=\"20\" y=\"45\">Invalid UTF-8</text></svg>", mut out),
+    }
+    write_str_to_out(handle_dashboard_svg_json(text), mut out)
+}
+
+@export("vagus_tearsheet_md_json")
+pub fn vagus_tearsheet_md_json(input: [u8], mut out: [u8]) -> u64 {
+    let text = utf8_from_slice(input) catch {
+        _ => return write_str_to_out("# Error\n\nInvalid UTF-8 input.\n", mut out),
+    }
+    write_str_to_out(handle_tearsheet_md_json(text), mut out)
+}
+
 test "abi ready" {
     assert abi_version() == 1u32 && vagus_engine.ready()
+}
+
+test "handle_validate_json validates and rejects bad spec" {
+    let good = "{\"schema_version\":\"1.0\",\"id\":\"t1\",\"name\":\"T1\",\"timeframe\":\"1d\",\"annualization_bars\":252.0,\"initial_equity\":100000.0,\"quote_currency\":\"USD\",\"rebalance_every_bars\":1,\"fill_timing\":\"next_open\",\"slippage_bps\":2.0,\"sleeves\":[{\"id\":\"s1\",\"name\":\"S1\",\"kind\":\"buy_and_hold\",\"asset_class\":\"etf\",\"symbols\":[\"SPY\"],\"weight_frac\":1.0,\"enabled\":true,\"params\":[]}],\"risk\":{\"max_gross_leverage\":1.0,\"max_net_leverage\":1.0,\"max_symbol_weight_frac\":1.0,\"max_sleeve_weight_frac\":1.0,\"target_annual_vol_frac\":0.0,\"vol_lookback_bars\":20,\"max_drawdown_halt_frac\":0.2,\"drawdown_throttle_start_frac\":0.1,\"drawdown_throttle_min_scale\":0.25,\"max_turnover_frac_per_bar\":1.0,\"min_trade_notional\":10.0},\"venues\":[]}"
+    let ok_out = handle_validate_json(good)
+    assert ok_out.contains("\"ok\":true")
+    let bad_out = handle_validate_json("{\"schema_version\":\"9.9\",\"sleeves\":[]}")
+    assert bad_out.contains("\"ok\":false")
 }
