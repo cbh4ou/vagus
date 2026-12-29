@@ -1,0 +1,946 @@
+namespace vagus_engine
+
+// Single-asset causal signal simulator and stateful bar-by-bar
+// order/bracket/OCO broker. Pure Blood, caps: [], zero unsafe.
+
+@derive(std.Json)
+pub struct SignalSimConfig {
+    pub symbol: str,
+    pub initial_cash: f64 = 100000.0,
+    pub fees_frac: f64 = 0.0,
+    pub slippage_frac: f64 = 0.0,
+    pub size_mode: str = "all_cash",
+    pub size_value: f64 = 1.0,
+    pub accumulate: bool = false,
+    pub upon_opposite: str = "ignore",
+    pub sl_stop: f64 = 0.0,
+    pub tp_stop: f64 = 0.0,
+    pub sl_trail: bool = false,
+    pub time_stop_bars: u64 = 0,
+    pub exec_price_mode: str = "close",
+    pub stop_check_mode: str = "ohlc",
+    pub conservative_stop_first: bool = true,
+    pub annualization_bars: f64 = 365.0,
+}
+
+@derive(std.Json)
+pub struct OrderSpec {
+    pub id: str,
+    pub bar_idx: u64,
+    pub symbol: str,
+    pub side: str,
+    pub order_type: str,
+    pub size: f64,
+    pub size_type: str = "amount",
+    pub limit_price: f64 = 0.0,
+    pub stop_price: f64 = 0.0,
+    pub trail_pct: f64 = 0.0,
+    pub oco_group: str = "",
+    pub parent_id: str = "",
+    pub exec_price: f64 = 0.0,
+}
+
+@derive(std.Json)
+pub struct SignalBacktestResult {
+    pub symbol: str,
+    pub n_bars: u64,
+    pub initial_cash: f64,
+    pub final_equity: f64,
+    pub timestamps: Vec<i64>,
+    pub equity_curve: Vec<f64>,
+    pub cash_curve: Vec<f64>,
+    pub position_curve: Vec<f64>,
+    pub trades: Vec<vagus_core.TradeRecord>,
+    pub fills: Vec<vagus_core.TradeFill>,
+    pub metrics: vagus_core.PerfMetrics,
+}
+
+struct PendingOrder {
+    pub spec: OrderSpec,
+    pub active: bool,
+    pub active_from_bar: u64,
+    pub cancelled: bool,
+    pub filled: bool,
+    pub trail_anchor: f64,
+    pub dyn_stop: f64,
+}
+
+pub struct SimSession {
+    pub symbol: str,
+    pub initial_cash: f64,
+    pub cash: f64,
+    pub fees_frac: f64,
+    pub slippage_frac: f64,
+    pub exec_price_mode: str,
+    pub annualization_bars: f64,
+    pub qty: f64,
+    pub avg_entry: f64,
+    pub entry_bar: u64,
+    pub entry_ts: i64,
+    pub entry_fee: f64,
+    pub mae_frac: f64,
+    pub mfe_frac: f64,
+    pub total_fees: f64,
+    pub total_slippage: f64,
+    pub total_turnover: f64,
+    pub pending: Vec<PendingOrder>,
+    pub timestamps: Vec<i64>,
+    pub equity_curve: Vec<f64>,
+    pub cash_curve: Vec<f64>,
+    pub position_curve: Vec<f64>,
+    pub trades: Vec<vagus_core.TradeRecord>,
+    pub fills: Vec<vagus_core.TradeFill>,
+}
+
+fn empty_perf_metrics() -> vagus_core.PerfMetrics {
+    vagus_core.PerfMetrics {
+        total_return_frac: 0.0,
+        cagr_frac: 0.0,
+        annual_vol_frac: 0.0,
+        sharpe: 0.0,
+        sortino: 0.0,
+        calmar: 0.0,
+        max_drawdown_frac: 0.0,
+        max_drawdown_bars: 0,
+        win_rate_frac: 0.0,
+        profit_factor: 0.0,
+        avg_trade_return_bps: 0.0,
+        total_turnover_frac: 0.0,
+        total_fees: 0.0,
+        total_funding: 0.0,
+        total_slippage: 0.0,
+        trade_count: 0,
+    }
+}
+
+fn build_signal_metrics(
+    init_cash: f64,
+    eq_curve: [f64],
+    trades: [vagus_core.TradeRecord],
+    total_fees: f64,
+    total_slippage: f64,
+    total_turnover: f64,
+    ann_bars: f64,
+) -> vagus_core.PerfMetrics {
+    let n = eq_curve.len()
+    if (n == 0 || init_cash <= 0.0) { return empty_perf_metrics() }
+    let final_eq = eq_curve[n - 1]
+    let total_ret = (final_eq / init_cash) - 1.0
+    let rets: Vec<f64> = []
+    for t in 1u64..n {
+        let prev = eq_curve[t - 1]
+        if (prev > 0.0) {
+            rets.push((eq_curve[t] - prev) / prev)
+        } else {
+            rets.push(0.0)
+        }
+    }
+    let cg = vagus_signals.cagr(init_cash, final_eq, n, ann_bars)
+    let av = vagus_signals.annual_vol(rets.view_of(), ann_bars)
+    let sr = vagus_signals.sharpe(rets.view_of(), ann_bars, 0.0)
+    let so = vagus_signals.sortino(rets.view_of(), ann_bars, 0.0)
+    let (mdd, mdd_bars) = vagus_signals.max_drawdown(eq_curve)
+    let cal = vagus_signals.calmar(cg, mdd)
+
+    let closed_pnls: Vec<f64> = []
+    let ret_bps_sum = 0.0
+    for tr in trades {
+        if (!tr.is_open) {
+            closed_pnls.push(tr.net_pnl)
+            ret_bps_sum += tr.return_frac * 10000.0
+        }
+    }
+    let wr = vagus_signals.win_rate(closed_pnls.view_of())
+    let pf = vagus_signals.profit_factor(closed_pnls.view_of())
+    let avg_bps = if (closed_pnls.is_empty()) { 0.0 } else { ret_bps_sum / closed_pnls.len().to_f64() }
+
+    vagus_core.PerfMetrics {
+        total_return_frac: total_ret,
+        cagr_frac: cg,
+        annual_vol_frac: av,
+        sharpe: sr,
+        sortino: so,
+        calmar: cal,
+        max_drawdown_frac: mdd,
+        max_drawdown_bars: mdd_bars,
+        win_rate_frac: wr,
+        profit_factor: pf,
+        avg_trade_return_bps: avg_bps,
+        total_turnover_frac: total_turnover,
+        total_fees: total_fees,
+        total_funding: 0.0,
+        total_slippage: total_slippage,
+        trade_count: closed_pnls.len(),
+    }
+}
+
+fn update_excursion(qty: f64, avg_entry: f64, high: f64, low: f64, mut mae: f64, mut mfe: f64) {
+    if (vagus_core.abs_f64(qty) <= 1e-12 || avg_entry <= 0.0) { return }
+    if (qty > 0.0) {
+        let adv = (low - avg_entry) / avg_entry
+        let fav = (high - avg_entry) / avg_entry
+        if (adv < mae) { mae = adv }
+        if (fav > mfe) { mfe = fav }
+    } else {
+        let adv = (avg_entry - high) / avg_entry
+        let fav = (avg_entry - low) / avg_entry
+        if (adv < mae) { mae = adv }
+        if (fav > mfe) { mfe = fav }
+    }
+}
+
+// Execute a signed quantity delta on a single-asset ledger (exact cash accounting:
+// cash changes by -signed_dq * fill_px - fee; equity = cash + qty * mark_price).
+fn apply_signed_fill(
+    sym: str,
+    bar_idx: u64,
+    ts_ns: i64,
+    signed_dq: f64,
+    raw_px: f64,
+    fees_frac: f64,
+    slippage_frac: f64,
+    exit_reason: str,
+    mut cash: f64,
+    mut qty: f64,
+    mut avg_entry: f64,
+    mut entry_bar: u64,
+    mut entry_ts: i64,
+    mut entry_fee: f64,
+    mut mae_frac: f64,
+    mut mfe_frac: f64,
+    mut total_fees: f64,
+    mut total_slippage: f64,
+    mut total_turnover: f64,
+    mut trades: Vec<vagus_core.TradeRecord>,
+    mut fills: Vec<vagus_core.TradeFill>,
+) {
+    if (vagus_core.abs_f64(signed_dq) <= 1e-12 || raw_px <= 0.0) { return }
+    let side_sign = if (signed_dq > 0.0) { 1.0 } else { -1.0 }
+    let abs_dq = vagus_core.abs_f64(signed_dq)
+    let fill_px = raw_px * (1.0 + side_sign * slippage_frac)
+    let slip_cost = vagus_core.abs_f64(fill_px - raw_px) * abs_dq
+    let notional = abs_dq * fill_px
+    let fee = notional * fees_frac
+    let eq_pre = cash + qty * raw_px
+
+    let old_q = qty
+    let new_q = old_q + signed_dq
+    let rpnl = 0.0
+
+    if (old_q * signed_dq < 0.0) {
+        let abs_old = vagus_core.abs_f64(old_q)
+        let closed_q = vagus_core.min_f64(abs_old, abs_dq)
+        let old_sign = if (old_q > 0.0) { 1.0 } else { -1.0 }
+        let gross = (fill_px - avg_entry) * old_sign * closed_q
+        let frac_closed = if (abs_old > 1e-12) { closed_q / abs_old } else { 1.0 }
+        let alloc_entry_fee = entry_fee * frac_closed
+        let exit_fee_part = fee * (closed_q / abs_dq)
+        let net = gross - alloc_entry_fee - exit_fee_part
+        let entry_not = closed_q * avg_entry
+        let ret_f = if (entry_not > 0.0) { net / entry_not } else { 0.0 }
+        rpnl = gross
+
+        trades.push(vagus_core.TradeRecord {
+            symbol: sym.clone(),
+            side: if (old_q > 0.0) { "long" } else { "short" },
+            entry_ts_ns: entry_ts,
+            exit_ts_ns: ts_ns,
+            entry_bar: entry_bar,
+            exit_bar: bar_idx,
+            qty: closed_q,
+            entry_price: avg_entry,
+            exit_price: fill_px,
+            gross_pnl: gross,
+            fees: alloc_entry_fee + exit_fee_part,
+            funding: 0.0,
+            net_pnl: net,
+            return_frac: ret_f,
+            hold_bars: if (bar_idx >= entry_bar) { bar_idx - entry_bar } else { 0 },
+            mae_frac: mae_frac,
+            mfe_frac: mfe_frac,
+            exit_reason: exit_reason.clone(),
+            is_open: false,
+        })
+
+        entry_fee -= alloc_entry_fee
+        if (vagus_core.abs_f64(new_q) <= 1e-12) {
+            new_q = 0.0
+            avg_entry = 0.0
+            entry_fee = 0.0
+            mae_frac = 0.0
+            mfe_frac = 0.0
+        } else if (old_q * new_q < 0.0) {
+            avg_entry = fill_px
+            entry_bar = bar_idx
+            entry_ts = ts_ns
+            entry_fee = fee - exit_fee_part
+            mae_frac = 0.0
+            mfe_frac = 0.0
+        }
+    } else {
+        let abs_old = vagus_core.abs_f64(old_q)
+        let abs_new = vagus_core.abs_f64(new_q)
+        if (abs_old <= 1e-12) {
+            avg_entry = fill_px
+            entry_bar = bar_idx
+            entry_ts = ts_ns
+            entry_fee = fee
+            mae_frac = 0.0
+            mfe_frac = 0.0
+        } else {
+            avg_entry = (abs_old * avg_entry + abs_dq * fill_px) / abs_new
+            entry_fee += fee
+        }
+    }
+
+    qty = new_q
+    cash = cash - signed_dq * fill_px - fee
+    total_fees += fee
+    total_slippage += slip_cost
+    if (eq_pre > 0.0) { total_turnover += notional / eq_pre }
+
+    fills.push(vagus_core.TradeFill {
+        ts_ns: ts_ns,
+        symbol: sym.clone(),
+        sleeve_id: "signals",
+        side: if (signed_dq > 0.0) { "buy" } else { "sell" },
+        qty: abs_dq,
+        fill_price: fill_px,
+        notional: notional,
+        fee: fee,
+        slippage_cost: slip_cost,
+        realized_pnl: rpnl,
+    })
+}
+
+fn compute_entry_qty(
+    cfg: SignalSimConfig,
+    cash: f64,
+    eq_at_px: f64,
+    exec_px: f64,
+    is_long: bool,
+) -> f64 {
+    if (exec_px <= 0.0) { return 0.0 }
+    let eff_px = exec_px * (1.0 + (if (is_long) { 1.0 } else { -1.0 }) * cfg.slippage_frac)
+    let unit_cost = eff_px * (1.0 + cfg.fees_frac)
+    if (unit_cost <= 0.0) { return 0.0 }
+    let avail = if (is_long) { vagus_core.max_f64(cash, 0.0) } else { vagus_core.max_f64(eq_at_px, 0.0) }
+    if (cfg.size_mode == "fixed_qty") {
+        let q = vagus_core.max_f64(cfg.size_value, 0.0)
+        if (is_long && q * unit_cost > avail) { avail / unit_cost } else { q }
+    } else if (cfg.size_mode == "fixed_notional") {
+        let not_v = vagus_core.min_f64(vagus_core.max_f64(cfg.size_value, 0.0), avail)
+        not_v / unit_cost
+    } else if (cfg.size_mode == "target_weight") {
+        let target_v = vagus_core.max_f64(eq_at_px, 0.0) * vagus_core.max_f64(cfg.size_value, 0.0)
+        let capped = if (is_long) { vagus_core.min_f64(target_v, avail) } else { target_v }
+        capped / unit_cost
+    } else {
+        // "all_cash" default: spend 100% of available cash including fees.
+        avail / unit_cost
+    }
+}
+
+pub fn run_signals(
+    cfg: SignalSimConfig,
+    bars: [vagus_core.Bar],
+    long_entries: [bool],
+    long_exits: [bool],
+    short_entries: [bool],
+    short_exits: [bool],
+) -> SignalBacktestResult {
+    let n = bars.len()
+    let cash: f64 = cfg.initial_cash
+    let qty: f64 = 0.0
+    let avg_entry: f64 = 0.0
+    let entry_bar: u64 = 0
+    let entry_ts: i64 = 0
+    let entry_fee: f64 = 0.0
+    let mae_frac: f64 = 0.0
+    let mfe_frac: f64 = 0.0
+    let peak_px: f64 = 0.0
+    let trough_px: f64 = 0.0
+    let total_fees: f64 = 0.0
+    let total_slippage: f64 = 0.0
+    let total_turnover: f64 = 0.0
+
+    let timestamps: Vec<i64> = Vec.with_capacity(n)
+    let equity_curve: Vec<f64> = Vec.with_capacity(n)
+    let cash_curve: Vec<f64> = Vec.with_capacity(n)
+    let position_curve: Vec<f64> = Vec.with_capacity(n)
+    let trades: Vec<vagus_core.TradeRecord> = []
+    let fills: Vec<vagus_core.TradeFill> = []
+
+    let use_next_open = cfg.exec_price_mode == "next_open"
+    let ohlc_stops = cfg.stop_check_mode != "close"
+    let pend_long_in = false
+    let pend_long_out = false
+    let pend_short_in = false
+    let pend_short_out = false
+
+    for t in 0u64..n {
+        let b = bars[t]
+        timestamps.push(b.close_ts_ns)
+
+        let le = if (use_next_open) { pend_long_in } else if (t < long_entries.len()) { long_entries[t] } else { false }
+        let lx = if (use_next_open) { pend_long_out } else if (t < long_exits.len()) { long_exits[t] } else { false }
+        let se = if (use_next_open) { pend_short_in } else if (t < short_entries.len()) { short_entries[t] } else { false }
+        let sx = if (use_next_open) { pend_short_out } else if (t < short_exits.len()) { short_exits[t] } else { false }
+        let exec_px = if (use_next_open) { b.open } else { b.close }
+
+        // 1. In next_open mode, execute prior-bar market signals at today's open first.
+        if (use_next_open && (le || lx || se || sx)) {
+            if (qty > 0.0 && (lx || (se && (cfg.upon_opposite == "close" || cfg.upon_opposite == "reverse")))) {
+                apply_signed_fill(
+                    cfg.symbol, t, b.close_ts_ns, -qty, exec_px,
+                    cfg.fees_frac, cfg.slippage_frac, if (lx) { "signal_exit" } else { "opposite_close" },
+                    mut cash, mut qty, mut avg_entry, mut entry_bar, mut entry_ts,
+                    mut entry_fee, mut mae_frac, mut mfe_frac,
+                    mut total_fees, mut total_slippage, mut total_turnover, mut trades, mut fills,
+                )
+                peak_px = 0.0
+                trough_px = 0.0
+            } else if (qty < 0.0 && (sx || (le && (cfg.upon_opposite == "close" || cfg.upon_opposite == "reverse")))) {
+                apply_signed_fill(
+                    cfg.symbol, t, b.close_ts_ns, -qty, exec_px,
+                    cfg.fees_frac, cfg.slippage_frac, if (sx) { "signal_exit" } else { "opposite_close" },
+                    mut cash, mut qty, mut avg_entry, mut entry_bar, mut entry_ts,
+                    mut entry_fee, mut mae_frac, mut mfe_frac,
+                    mut total_fees, mut total_slippage, mut total_turnover, mut trades, mut fills,
+                )
+                peak_px = 0.0
+                trough_px = 0.0
+            }
+            if (le && !lx && (qty == 0.0 || (qty > 0.0 && cfg.accumulate))) {
+                let eq_now = cash + qty * exec_px
+                let dq = compute_entry_qty(cfg, cash, eq_now, exec_px, true)
+                if (dq > 1e-12) {
+                    apply_signed_fill(
+                        cfg.symbol, t, b.close_ts_ns, dq, exec_px,
+                        cfg.fees_frac, cfg.slippage_frac, "",
+                        mut cash, mut qty, mut avg_entry, mut entry_bar, mut entry_ts,
+                        mut entry_fee, mut mae_frac, mut mfe_frac,
+                        mut total_fees, mut total_slippage, mut total_turnover, mut trades, mut fills,
+                    )
+                    peak_px = exec_px
+                    trough_px = exec_px
+                }
+            } else if (se && !sx && (qty == 0.0 || (qty < 0.0 && cfg.accumulate))) {
+                let eq_now = cash + qty * exec_px
+                let dq = compute_entry_qty(cfg, cash, eq_now, exec_px, false)
+                if (dq > 1e-12) {
+                    apply_signed_fill(
+                        cfg.symbol, t, b.close_ts_ns, -dq, exec_px,
+                        cfg.fees_frac, cfg.slippage_frac, "",
+                        mut cash, mut qty, mut avg_entry, mut entry_bar, mut entry_ts,
+                        mut entry_fee, mut mae_frac, mut mfe_frac,
+                        mut total_fees, mut total_slippage, mut total_turnover, mut trades, mut fills,
+                    )
+                    peak_px = exec_px
+                    trough_px = exec_px
+                }
+            }
+        }
+
+        // 2. Check SL / TP / Trailing Stop / Time Stop on open position.
+        let stopped_out = false
+        if (qty != 0.0 && t > entry_bar) {
+            update_excursion(qty, avg_entry, b.high, b.low, mut mae_frac, mut mfe_frac)
+            let is_long = qty > 0.0
+            let stop_reason = ""
+            let stop_px = 0.0
+
+            if (is_long) {
+                let sl_lvl = if (cfg.sl_stop > 0.0) {
+                    let base = if (cfg.sl_trail) { peak_px } else { avg_entry }
+                    base * (1.0 - cfg.sl_stop)
+                } else {
+                    0.0
+                }
+                let tp_lvl = if (cfg.tp_stop > 0.0) { avg_entry * (1.0 + cfg.tp_stop) } else { 0.0 }
+
+                let sl_hit = cfg.sl_stop > 0.0 && (if (ohlc_stops) { b.low <= sl_lvl } else { b.close <= sl_lvl })
+                let tp_hit = cfg.tp_stop > 0.0 && (if (ohlc_stops) { b.high >= tp_lvl } else { b.close >= tp_lvl })
+
+                if (sl_hit && tp_hit) {
+                    if (cfg.conservative_stop_first) {
+                        stop_reason = if (cfg.sl_trail) { "trailing_stop" } else { "stop_loss" }
+                        stop_px = if (ohlc_stops) { vagus_core.min_f64(b.open, sl_lvl) } else { b.close }
+                    } else {
+                        stop_reason = "take_profit"
+                        stop_px = if (ohlc_stops) { vagus_core.max_f64(b.open, tp_lvl) } else { b.close }
+                    }
+                } else if (sl_hit) {
+                    stop_reason = if (cfg.sl_trail) { "trailing_stop" } else { "stop_loss" }
+                    stop_px = if (ohlc_stops) { vagus_core.min_f64(b.open, sl_lvl) } else { b.close }
+                } else if (tp_hit) {
+                    stop_reason = "take_profit"
+                    stop_px = if (ohlc_stops) { vagus_core.max_f64(b.open, tp_lvl) } else { b.close }
+                }
+                if (b.high > peak_px && ohlc_stops) { peak_px = b.high }
+                if (b.close > peak_px && !ohlc_stops) { peak_px = b.close }
+            } else {
+                let sl_lvl = if (cfg.sl_stop > 0.0) {
+                    let base = if (cfg.sl_trail) { trough_px } else { avg_entry }
+                    base * (1.0 + cfg.sl_stop)
+                } else {
+                    0.0
+                }
+                let tp_lvl = if (cfg.tp_stop > 0.0) { avg_entry * (1.0 - cfg.tp_stop) } else { 0.0 }
+
+                let sl_hit = cfg.sl_stop > 0.0 && (if (ohlc_stops) { b.high >= sl_lvl } else { b.close >= sl_lvl })
+                let tp_hit = cfg.tp_stop > 0.0 && (if (ohlc_stops) { b.low <= tp_lvl } else { b.close <= tp_lvl })
+
+                if (sl_hit && tp_hit) {
+                    if (cfg.conservative_stop_first) {
+                        stop_reason = if (cfg.sl_trail) { "trailing_stop" } else { "stop_loss" }
+                        stop_px = if (ohlc_stops) { vagus_core.max_f64(b.open, sl_lvl) } else { b.close }
+                    } else {
+                        stop_reason = "take_profit"
+                        stop_px = if (ohlc_stops) { vagus_core.min_f64(b.open, tp_lvl) } else { b.close }
+                    }
+                } else if (sl_hit) {
+                    stop_reason = if (cfg.sl_trail) { "trailing_stop" } else { "stop_loss" }
+                    stop_px = if (ohlc_stops) { vagus_core.max_f64(b.open, sl_lvl) } else { b.close }
+                } else if (tp_hit) {
+                    stop_reason = "take_profit"
+                    stop_px = if (ohlc_stops) { vagus_core.min_f64(b.open, tp_lvl) } else { b.close }
+                }
+                if ((b.low < trough_px || trough_px <= 0.0) && ohlc_stops) { trough_px = b.low }
+                if ((b.close < trough_px || trough_px <= 0.0) && !ohlc_stops) { trough_px = b.close }
+            }
+
+            if (stop_reason.is_empty() && cfg.time_stop_bars > 0 && t >= entry_bar + cfg.time_stop_bars) {
+                stop_reason = "time_stop"
+                stop_px = b.close
+            }
+
+            if (!stop_reason.is_empty()) {
+                apply_signed_fill(
+                    cfg.symbol, t, b.close_ts_ns, -qty, stop_px,
+                    cfg.fees_frac, cfg.slippage_frac, stop_reason,
+                    mut cash, mut qty, mut avg_entry, mut entry_bar, mut entry_ts,
+                    mut entry_fee, mut mae_frac, mut mfe_frac,
+                    mut total_fees, mut total_slippage, mut total_turnover, mut trades, mut fills,
+                )
+                peak_px = 0.0
+                trough_px = 0.0
+                stopped_out = true
+            }
+        }
+
+        // 3. In close mode, evaluate signal exits/entries at bar close.
+        if (!use_next_open && !stopped_out) {
+            if (qty > 0.0 && (lx || (se && (cfg.upon_opposite == "close" || cfg.upon_opposite == "reverse")))) {
+                let was_opp = !lx && se
+                apply_signed_fill(
+                    cfg.symbol, t, b.close_ts_ns, -qty, b.close,
+                    cfg.fees_frac, cfg.slippage_frac, if (lx) { "signal_exit" } else { "opposite_close" },
+                    mut cash, mut qty, mut avg_entry, mut entry_bar, mut entry_ts,
+                    mut entry_fee, mut mae_frac, mut mfe_frac,
+                    mut total_fees, mut total_slippage, mut total_turnover, mut trades, mut fills,
+                )
+                peak_px = 0.0
+                trough_px = 0.0
+                if (was_opp && cfg.upon_opposite == "reverse") {
+                    let eq_now = cash
+                    let dq = compute_entry_qty(cfg, cash, eq_now, b.close, false)
+                    if (dq > 1e-12) {
+                        apply_signed_fill(
+                            cfg.symbol, t, b.close_ts_ns, -dq, b.close,
+                            cfg.fees_frac, cfg.slippage_frac, "",
+                            mut cash, mut qty, mut avg_entry, mut entry_bar, mut entry_ts,
+                            mut entry_fee, mut mae_frac, mut mfe_frac,
+                            mut total_fees, mut total_slippage, mut total_turnover, mut trades, mut fills,
+                        )
+                        peak_px = b.close
+                        trough_px = b.close
+                    }
+                }
+            } else if (qty < 0.0 && (sx || (le && (cfg.upon_opposite == "close" || cfg.upon_opposite == "reverse")))) {
+                let was_opp = !sx && le
+                apply_signed_fill(
+                    cfg.symbol, t, b.close_ts_ns, -qty, b.close,
+                    cfg.fees_frac, cfg.slippage_frac, if (sx) { "signal_exit" } else { "opposite_close" },
+                    mut cash, mut qty, mut avg_entry, mut entry_bar, mut entry_ts,
+                    mut entry_fee, mut mae_frac, mut mfe_frac,
+                    mut total_fees, mut total_slippage, mut total_turnover, mut trades, mut fills,
+                )
+                peak_px = 0.0
+                trough_px = 0.0
+                if (was_opp && cfg.upon_opposite == "reverse") {
+                    let eq_now = cash
+                    let dq = compute_entry_qty(cfg, cash, eq_now, b.close, true)
+                    if (dq > 1e-12) {
+                        apply_signed_fill(
+                            cfg.symbol, t, b.close_ts_ns, dq, b.close,
+                            cfg.fees_frac, cfg.slippage_frac, "",
+                            mut cash, mut qty, mut avg_entry, mut entry_bar, mut entry_ts,
+                            mut entry_fee, mut mae_frac, mut mfe_frac,
+                            mut total_fees, mut total_slippage, mut total_turnover, mut trades, mut fills,
+                        )
+                        peak_px = b.close
+                        trough_px = b.close
+                    }
+                }
+            } else if (qty == 0.0) {
+                if (le && !lx) {
+                    let eq_now = cash
+                    let dq = compute_entry_qty(cfg, cash, eq_now, b.close, true)
+                    if (dq > 1e-12) {
+                        apply_signed_fill(
+                            cfg.symbol, t, b.close_ts_ns, dq, b.close,
+                            cfg.fees_frac, cfg.slippage_frac, "",
+                            mut cash, mut qty, mut avg_entry, mut entry_bar, mut entry_ts,
+                            mut entry_fee, mut mae_frac, mut mfe_frac,
+                            mut total_fees, mut total_slippage, mut total_turnover, mut trades, mut fills,
+                        )
+                        peak_px = b.close
+                        trough_px = b.close
+                    }
+                } else if (se && !sx) {
+                    let eq_now = cash
+                    let dq = compute_entry_qty(cfg, cash, eq_now, b.close, false)
+                    if (dq > 1e-12) {
+                        apply_signed_fill(
+                            cfg.symbol, t, b.close_ts_ns, -dq, b.close,
+                            cfg.fees_frac, cfg.slippage_frac, "",
+                            mut cash, mut qty, mut avg_entry, mut entry_bar, mut entry_ts,
+                            mut entry_fee, mut mae_frac, mut mfe_frac,
+                            mut total_fees, mut total_slippage, mut total_turnover, mut trades, mut fills,
+                        )
+                        peak_px = b.close
+                        trough_px = b.close
+                    }
+                }
+            } else if (cfg.accumulate) {
+                if (qty > 0.0 && le && !lx) {
+                    let eq_now = cash + qty * b.close
+                    let dq = compute_entry_qty(cfg, cash, eq_now, b.close, true)
+                    if (dq > 1e-12) {
+                        apply_signed_fill(
+                            cfg.symbol, t, b.close_ts_ns, dq, b.close,
+                            cfg.fees_frac, cfg.slippage_frac, "",
+                            mut cash, mut qty, mut avg_entry, mut entry_bar, mut entry_ts,
+                            mut entry_fee, mut mae_frac, mut mfe_frac,
+                            mut total_fees, mut total_slippage, mut total_turnover, mut trades, mut fills,
+                        )
+                    }
+                } else if (qty < 0.0 && se && !sx) {
+                    let eq_now = cash + qty * b.close
+                    let dq = compute_entry_qty(cfg, cash, eq_now, b.close, false)
+                    if (dq > 1e-12) {
+                        apply_signed_fill(
+                            cfg.symbol, t, b.close_ts_ns, -dq, b.close,
+                            cfg.fees_frac, cfg.slippage_frac, "",
+                            mut cash, mut qty, mut avg_entry, mut entry_bar, mut entry_ts,
+                            mut entry_fee, mut mae_frac, mut mfe_frac,
+                            mut total_fees, mut total_slippage, mut total_turnover, mut trades, mut fills,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (use_next_open) {
+            pend_long_in = if (t < long_entries.len()) { long_entries[t] } else { false }
+            pend_long_out = if (t < long_exits.len()) { long_exits[t] } else { false }
+            pend_short_in = if (t < short_entries.len()) { short_entries[t] } else { false }
+            pend_short_out = if (t < short_exits.len()) { short_exits[t] } else { false }
+        }
+
+        let eq = cash + qty * b.close
+        equity_curve.push(eq)
+        cash_curve.push(cash)
+        position_curve.push(qty)
+    }
+
+    // Record open position if still held at final bar.
+    if (n > 0 && vagus_core.abs_f64(qty) > 1e-12) {
+        let last_b = bars[n - 1]
+        let old_sign = if (qty > 0.0) { 1.0 } else { -1.0 }
+        let abs_q = vagus_core.abs_f64(qty)
+        let gross = (last_b.close - avg_entry) * old_sign * abs_q
+        let net = gross - entry_fee
+        let entry_not = abs_q * avg_entry
+        trades.push(vagus_core.TradeRecord {
+            symbol: cfg.symbol.clone(),
+            side: if (qty > 0.0) { "long" } else { "short" },
+            entry_ts_ns: entry_ts,
+            exit_ts_ns: last_b.close_ts_ns,
+            entry_bar: entry_bar,
+            exit_bar: n - 1,
+            qty: abs_q,
+            entry_price: avg_entry,
+            exit_price: last_b.close,
+            gross_pnl: gross,
+            fees: entry_fee,
+            funding: 0.0,
+            net_pnl: net,
+            return_frac: if (entry_not > 0.0) { net / entry_not } else { 0.0 },
+            hold_bars: if (n - 1 >= entry_bar) { (n - 1) - entry_bar } else { 0 },
+            mae_frac: mae_frac,
+            mfe_frac: mfe_frac,
+            exit_reason: "open",
+            is_open: true,
+        })
+    }
+
+    let final_eq = if (equity_curve.is_empty()) { cfg.initial_cash } else { equity_curve[n - 1] }
+    let metrics = build_signal_metrics(
+        cfg.initial_cash, equity_curve.view_of(), trades.view_of(),
+        total_fees, total_slippage, total_turnover, cfg.annualization_bars,
+    )
+    SignalBacktestResult {
+        symbol: cfg.symbol.clone(),
+        n_bars: n,
+        initial_cash: cfg.initial_cash,
+        final_equity: final_eq,
+        timestamps: timestamps,
+        equity_curve: equity_curve,
+        cash_curve: cash_curve,
+        position_curve: position_curve,
+        trades: trades,
+        fills: fills,
+        metrics: metrics,
+    }
+}
+
+// ============================================================================
+// Stateful Order/Bracket/OCO Broker (`SimSession` + `run_orders`)
+// ============================================================================
+
+pub fn sim_session_new(
+    symbol: str,
+    initial_cash: f64,
+    fees_frac: f64,
+    slippage_frac: f64,
+    exec_price_mode: str,
+    annualization_bars: f64,
+) -> SimSession {
+    SimSession {
+        symbol: symbol.clone(),
+        initial_cash: initial_cash,
+        cash: initial_cash,
+        fees_frac: fees_frac,
+        slippage_frac: slippage_frac,
+        exec_price_mode: exec_price_mode.clone(),
+        annualization_bars: annualization_bars,
+        qty: 0.0,
+        avg_entry: 0.0,
+        entry_bar: 0,
+        entry_ts: 0,
+        entry_fee: 0.0,
+        mae_frac: 0.0,
+        mfe_frac: 0.0,
+        total_fees: 0.0,
+        total_slippage: 0.0,
+        total_turnover: 0.0,
+        pending: [],
+        timestamps: [],
+        equity_curve: [],
+        cash_curve: [],
+        position_curve: [],
+        trades: [],
+        fills: [],
+    }
+}
+
+pub fn sim_session_submit(mut sess: SimSession, order: OrderSpec) {
+    let is_active = order.parent_id.is_empty()
+    let from_bar = order.bar_idx
+    sess.pending.push(PendingOrder {
+        spec: order.clone(),
+        active: is_active,
+        active_from_bar: from_bar,
+        cancelled: false,
+        filled: false,
+        trail_anchor: 0.0,
+        dyn_stop: 0.0,
+    })
+}
+
+fn resolve_order_signed_qty(
+    spec: OrderSpec,
+    cash: f64,
+    cur_qty: f64,
+    raw_px: f64,
+    fees_frac: f64,
+    slippage_frac: f64,
+) -> f64 {
+    if (raw_px <= 0.0) { return 0.0 }
+    let sign = if (spec.side == "sell") { -1.0 } else { 1.0 }
+    let fill_px = raw_px * (1.0 + sign * slippage_frac)
+    if (spec.size_type == "value") {
+        let abs_q = vagus_core.max_f64(spec.size, 0.0) / (fill_px * (1.0 + fees_frac))
+        sign * abs_q
+    } else if (spec.size_type == "target_percent") {
+        let eq = cash + cur_qty * raw_px
+        let target_q = (eq * spec.size) / fill_px
+        target_q - cur_qty
+    } else {
+        sign * vagus_core.max_f64(spec.size, 0.0)
+    }
+}
+
+fn activate_children_and_cancel_oco(mut pending: Vec<PendingOrder>, filled_id: str, filled_oco: str, fill_bar: u64) {
+    for p in mut pending {
+        if (p.filled || p.cancelled) { continue }
+        if (!filled_oco.is_empty() && p.spec.oco_group == filled_oco && p.spec.id != filled_id) {
+            p.cancelled = true
+        } else if (!filled_id.is_empty() && !p.active && p.spec.parent_id == filled_id) {
+            p.active = true
+            // Bracket children activate on bars strictly after the parent fill bar.
+            let next_b = fill_bar + 1
+            if (p.active_from_bar < next_b) { p.active_from_bar = next_b }
+        }
+    }
+}
+
+pub fn sim_session_step(mut sess: SimSession, bar_idx: u64, bar: vagus_core.Bar) {
+    sess.timestamps.push(bar.close_ts_ns)
+    if (sess.qty != 0.0 && bar_idx > sess.entry_bar) {
+        update_excursion(sess.qty, sess.avg_entry, bar.high, bar.low, mut sess.mae_frac, mut sess.mfe_frac)
+    }
+    let default_px = if (sess.exec_price_mode == "next_open") { bar.open } else { bar.close }
+    let filled_events: Vec<(str, str)> = []
+
+    let n_ord = sess.pending.len()
+    for i in 0u64..n_ord {
+        let p = sess.pending[i].clone()
+        if (!p.active || p.cancelled || p.filled || bar_idx < p.active_from_bar) { continue }
+        let is_buy = p.spec.side != "sell"
+        let ot = p.spec.order_type
+        let triggered = false
+        let exec_px = 0.0
+        let reason = ot.clone()
+
+        if (ot == "market") {
+            triggered = true
+            exec_px = if (p.spec.exec_price > 0.0) { p.spec.exec_price } else { default_px }
+            reason = "market_order"
+        } else if (ot == "limit") {
+            if (is_buy && bar.low <= p.spec.limit_price) {
+                triggered = true
+                exec_px = vagus_core.min_f64(bar.open, p.spec.limit_price)
+                reason = "limit_buy"
+            } else if (!is_buy && bar.high >= p.spec.limit_price) {
+                triggered = true
+                exec_px = vagus_core.max_f64(bar.open, p.spec.limit_price)
+                reason = "limit_sell"
+            }
+        } else if (ot == "stop") {
+            if (is_buy && bar.high >= p.spec.stop_price) {
+                triggered = true
+                exec_px = vagus_core.max_f64(bar.open, p.spec.stop_price)
+                reason = "stop_buy"
+            } else if (!is_buy && bar.low <= p.spec.stop_price) {
+                triggered = true
+                exec_px = vagus_core.min_f64(bar.open, p.spec.stop_price)
+                reason = "stop_sell"
+            }
+        } else if (ot == "stop_trail") {
+            let pct = p.spec.trail_pct
+            if (!is_buy) {
+                if (sess.pending[i].trail_anchor <= 0.0) {
+                    let seed = if (p.spec.stop_price > 0.0) { p.spec.stop_price } else { bar.open }
+                    sess.pending[i].trail_anchor = seed
+                    sess.pending[i].dyn_stop = seed * (1.0 - pct)
+                }
+                let stop_lvl = sess.pending[i].dyn_stop
+                if (bar.low <= stop_lvl) {
+                    triggered = true
+                    exec_px = vagus_core.min_f64(bar.open, stop_lvl)
+                    reason = "trailing_stop"
+                } else if (bar.high > sess.pending[i].trail_anchor) {
+                    sess.pending[i].trail_anchor = bar.high
+                    sess.pending[i].dyn_stop = bar.high * (1.0 - pct)
+                }
+            } else {
+                if (sess.pending[i].trail_anchor <= 0.0) {
+                    let seed = if (p.spec.stop_price > 0.0) { p.spec.stop_price } else { bar.open }
+                    sess.pending[i].trail_anchor = seed
+                    sess.pending[i].dyn_stop = seed * (1.0 + pct)
+                }
+                let stop_lvl = sess.pending[i].dyn_stop
+                if (bar.high >= stop_lvl) {
+                    triggered = true
+                    exec_px = vagus_core.max_f64(bar.open, stop_lvl)
+                    reason = "trailing_stop"
+                } else if (bar.low < sess.pending[i].trail_anchor) {
+                    sess.pending[i].trail_anchor = bar.low
+                    sess.pending[i].dyn_stop = bar.low * (1.0 + pct)
+                }
+            }
+        }
+
+        if (triggered && exec_px > 0.0) {
+            let sdq = resolve_order_signed_qty(
+                p.spec, sess.cash, sess.qty, exec_px, sess.fees_frac, sess.slippage_frac,
+            )
+            sess.pending[i].filled = true
+            if (vagus_core.abs_f64(sdq) > 1e-12) {
+                apply_signed_fill(
+                    sess.symbol.clone(), bar_idx, bar.close_ts_ns, sdq, exec_px,
+                    sess.fees_frac, sess.slippage_frac, reason,
+                    mut sess.cash, mut sess.qty, mut sess.avg_entry, mut sess.entry_bar, mut sess.entry_ts,
+                    mut sess.entry_fee, mut sess.mae_frac, mut sess.mfe_frac,
+                    mut sess.total_fees, mut sess.total_slippage, mut sess.total_turnover,
+                    mut sess.trades, mut sess.fills,
+                )
+            }
+            let fid = sess.pending[i].spec.id.clone()
+            let foco = sess.pending[i].spec.oco_group.clone()
+            filled_events.push((fid.clone(), foco.clone()))
+            activate_children_and_cancel_oco(mut sess.pending, fid, foco, bar_idx)
+        }
+    }
+
+    let _ev_cnt = filled_events.len()
+    let eq = sess.cash + sess.qty * bar.close
+    sess.equity_curve.push(eq)
+    sess.cash_curve.push(sess.cash)
+    sess.position_curve.push(sess.qty)
+}
+
+pub fn sim_session_finish(sess: SimSession) -> SignalBacktestResult {
+    let n = sess.equity_curve.len()
+    let final_eq = if (n == 0) { sess.initial_cash } else { sess.equity_curve[n - 1] }
+    let metrics = build_signal_metrics(
+        sess.initial_cash, sess.equity_curve.view_of(), sess.trades.view_of(),
+        sess.total_fees, sess.total_slippage, sess.total_turnover, sess.annualization_bars,
+    )
+    SignalBacktestResult {
+        symbol: sess.symbol.clone(),
+        n_bars: n,
+        initial_cash: sess.initial_cash,
+        final_equity: final_eq,
+        timestamps: sess.timestamps.clone(),
+        equity_curve: sess.equity_curve.clone(),
+        cash_curve: sess.cash_curve.clone(),
+        position_curve: sess.position_curve.clone(),
+        trades: sess.trades.clone(),
+        fills: sess.fills.clone(),
+        metrics: metrics,
+    }
+}
+
+pub fn run_orders(
+    symbol: str,
+    initial_cash: f64,
+    fees_frac: f64,
+    slippage_frac: f64,
+    exec_price_mode: str,
+    annualization_bars: f64,
+    bars: [vagus_core.Bar],
+    orders: [OrderSpec],
+) -> SignalBacktestResult {
+    let sess = sim_session_new(symbol, initial_cash, fees_frac, slippage_frac, exec_price_mode, annualization_bars)
+    for o in orders {
+        sim_session_submit(mut sess, o)
+    }
+    for t in 0u64..bars.len() {
+        sim_session_step(mut sess, t, bars[t])
+    }
+    sim_session_finish(sess)
+}

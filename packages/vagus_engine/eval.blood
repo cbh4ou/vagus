@@ -298,6 +298,7 @@ pub fn indicator_key(ind: IndicatorSpec) -> str {
         .RelStrength { symbol, benchmark, period } => "rs:${symbol}:${benchmark}:${period}",
         .Breadth { symbols, period, threshold } => "br:${symbols.len()}:${period}:${threshold}",
         .External { series, period } => "ext:${series}:${period}",
+        .Expr { expr } => "expr:${vagus_signals.expr_key(expr)}",
     }
 }
 
@@ -572,7 +573,296 @@ pub fn precompute_indicator_series(m: MarketView, ind: IndicatorSpec) -> CachedS
             }
             cs
         },
+        .Expr { expr } => {
+            let ss = eval_expr(m, expr)
+            CachedSeries { values: ss.values, valid: ss.valid }
+        },
     }
+}
+
+fn market_field_series(m: MarketView, symbol: str, field: str) -> vagus_signals.SignalSeries {
+    let n = m.n_bars
+    let out = vagus_signals.signal_series_empty(n)
+    let .Some(s) = market_find_sym(m, symbol) else { return out }
+    let base = s * n
+    for t in 0u64..n {
+        let c = m.closes[base + t]
+        let ok = c > 0.0 || field == "funding"
+        if (!ok) { continue }
+        let v = if (field == "open") {
+            m.opens[base + t]
+        } else if (field == "high") {
+            m.highs[base + t]
+        } else if (field == "low") {
+            m.lows[base + t]
+        } else if (field == "volume") {
+            m.volumes[base + t]
+        } else if (field == "funding") {
+            m.fundings[base + t]
+        } else {
+            c
+        }
+        if (vagus_core.is_finite(v)) {
+            out.values[t] = v
+            out.valid[t] = true
+        }
+    }
+    out
+}
+
+fn market_ohlcv_valid(m: MarketView, s: u64) -> Vec<bool> {
+    let n = m.n_bars
+    let base = s * n
+    let valid: Vec<bool> = Vec.filled(n, false)
+    for t in 0u64..n {
+        if (m.closes[base + t] > 0.0 && vagus_core.is_finite(m.closes[base + t]) &&
+            vagus_core.is_finite(m.highs[base + t]) && vagus_core.is_finite(m.lows[base + t])) {
+            valid[t] = true
+        }
+    }
+    valid
+}
+
+fn eval_expr_memo(m: MarketView, expr: vagus_signals.Expr, mut memo: Map<str, vagus_signals.SignalSeries>) -> vagus_signals.SignalSeries {
+    let key = vagus_signals.expr_key(expr)
+    if (memo.get_view(key) is .Some(cached)) {
+        return vagus_signals.SignalSeries { values: cached.values.clone(), valid: cached.valid.clone() }
+    }
+    let n = m.n_bars
+    let res = match expr {
+        .Const { value } => vagus_signals.signal_series_const(n, value),
+        .Field { symbol, field } => market_field_series(m, symbol, field),
+        .External { series } => {
+            // Strictly 1-bar lagged causal lookup: bar t reads ext_values[<= t - 1].
+            let out = vagus_signals.signal_series_empty(n)
+            if (market_find_ext(m, series) is .Some(ei)) {
+                let base = ei * n
+                for t in 1u64..n {
+                    let v = m.ext_values[base + t - 1]
+                    if (vagus_core.is_finite(v)) {
+                        out.values[t] = v
+                        out.valid[t] = true
+                    }
+                }
+            }
+            out
+        },
+        .Unary { op, x } => {
+            let xs = eval_expr_memo(m, x, mut memo)
+            let out = vagus_signals.signal_series_empty(n)
+            for t in 0u64..n {
+                if (!xs.valid[t]) { continue }
+                let v = xs.values[t]
+                let r = if (op == "neg") {
+                    -v
+                } else if (op == "abs") {
+                    vagus_core.abs_f64(v)
+                } else if (op == "log") {
+                    if (v > 0.0) { std.f64.ln(v) } else { std.f64.NAN }
+                } else if (op == "sqrt") {
+                    if (v >= 0.0) { std.f64.sqrt(v) } else { std.f64.NAN }
+                } else if (op == "sign") {
+                    if (v > 0.0) { 1.0 } else if (v < 0.0) { -1.0 } else { 0.0 }
+                } else {
+                    std.f64.NAN
+                }
+                if (vagus_core.is_finite(r)) {
+                    out.values[t] = r
+                    out.valid[t] = true
+                }
+            }
+            out
+        },
+        .Binary { op, lhs, rhs } => {
+            let ls = eval_expr_memo(m, lhs, mut memo)
+            let rs = eval_expr_memo(m, rhs, mut memo)
+            let out = vagus_signals.signal_series_empty(n)
+            for t in 0u64..n {
+                if (!ls.valid[t] || !rs.valid[t]) { continue }
+                let a = ls.values[t]
+                let b = rs.values[t]
+                let r = if (op == "add") {
+                    a + b
+                } else if (op == "sub") {
+                    a - b
+                } else if (op == "mul") {
+                    a * b
+                } else if (op == "div") {
+                    if (b != 0.0) { a / b } else { std.f64.NAN }
+                } else if (op == "min") {
+                    vagus_core.min_f64(a, b)
+                } else if (op == "max") {
+                    vagus_core.max_f64(a, b)
+                } else if (op == "pow") {
+                    std.f64.pow(a, b)
+                } else {
+                    std.f64.NAN
+                }
+                if (vagus_core.is_finite(r)) {
+                    out.values[t] = r
+                    out.valid[t] = true
+                }
+            }
+            out
+        },
+        .Compare { op, lhs, rhs } => {
+            let ls = eval_expr_memo(m, lhs, mut memo)
+            let rs = eval_expr_memo(m, rhs, mut memo)
+            let out = vagus_signals.signal_series_empty(n)
+            for t in 0u64..n {
+                if (!ls.valid[t] || !rs.valid[t]) { continue }
+                let a = ls.values[t]
+                let b = rs.values[t]
+                if (op == "cross_above") {
+                    if (t > 0 && ls.valid[t - 1] && rs.valid[t - 1]) {
+                        out.values[t] = if (a > b && ls.values[t - 1] <= rs.values[t - 1]) { 1.0 } else { 0.0 }
+                        out.valid[t] = true
+                    }
+                } else if (op == "cross_below") {
+                    if (t > 0 && ls.valid[t - 1] && rs.valid[t - 1]) {
+                        out.values[t] = if (a < b && ls.values[t - 1] >= rs.values[t - 1]) { 1.0 } else { 0.0 }
+                        out.valid[t] = true
+                    }
+                } else {
+                    let hit = if (op == "gt") {
+                        a > b
+                    } else if (op == "gte") {
+                        a >= b
+                    } else if (op == "lt") {
+                        a < b
+                    } else {
+                        a <= b
+                    }
+                    out.values[t] = if (hit) { 1.0 } else { 0.0 }
+                    out.valid[t] = true
+                }
+            }
+            out
+        },
+        .BoolOp { op, lhs, rhs } => {
+            let ls = eval_expr_memo(m, lhs, mut memo)
+            if (op == "not") {
+                let out = vagus_signals.signal_series_empty(n)
+                for t in 0u64..n {
+                    if (!ls.valid[t]) { continue }
+                    out.values[t] = if (ls.values[t] == 0.0) { 1.0 } else { 0.0 }
+                    out.valid[t] = true
+                }
+                out
+            } else {
+                let rs = eval_expr_memo(m, rhs, mut memo)
+                let out = vagus_signals.signal_series_empty(n)
+                for t in 0u64..n {
+                    if (!ls.valid[t] || !rs.valid[t]) { continue }
+                    let lb = ls.values[t] != 0.0
+                    let rb = rs.values[t] != 0.0
+                    let hit = if (op == "and") { lb && rb } else { lb || rb }
+                    out.values[t] = if (hit) { 1.0 } else { 0.0 }
+                    out.valid[t] = true
+                }
+                out
+            }
+        },
+        .Shift { x, lag } => {
+            let xs = eval_expr_memo(m, x, mut memo)
+            let out = vagus_signals.signal_series_empty(n)
+            for t in lag..n {
+                let src = t - lag
+                if (xs.valid[src]) {
+                    out.values[t] = xs.values[src]
+                    out.valid[t] = true
+                }
+            }
+            out
+        },
+        .Rolling { func, x, period, compat } => {
+            let xs = eval_expr_memo(m, x, mut memo)
+            let std_mode = vagus_signals.norm_compat(compat) == "standard"
+            if (func == "sma") {
+                vagus_signals.series_sma(xs, period)
+            } else if (func == "ema") {
+                vagus_signals.series_ema(xs, period, std_mode)
+            } else if (func == "wma") {
+                vagus_signals.series_wma(xs, period)
+            } else if (func == "hma") {
+                vagus_signals.series_hma(xs, period)
+            } else if (func == "rsi") {
+                vagus_signals.series_rsi(xs, period)
+            } else if (func == "stddev") {
+                vagus_signals.series_stddev(xs, period, std_mode)
+            } else if (func == "var") {
+                vagus_signals.series_var(xs, period, std_mode)
+            } else if (func == "zscore") {
+                vagus_signals.series_zscore(xs, period)
+            } else if (func == "pct_rank") {
+                vagus_signals.series_pct_rank(xs, period)
+            } else if (func == "rolling_min") {
+                vagus_signals.series_min(xs, period)
+            } else if (func == "rolling_max") {
+                vagus_signals.series_max(xs, period)
+            } else if (func == "roc") {
+                vagus_signals.series_roc(xs, period)
+            } else if (func == "rocp") {
+                vagus_signals.series_rocp(xs, period)
+            } else if (func == "sum") {
+                vagus_signals.series_sum(xs, period)
+            } else {
+                vagus_signals.signal_series_empty(n)
+            }
+        },
+        .Macd { x, fast, slow, signal, output } => {
+            let xs = eval_expr_memo(m, x, mut memo)
+            let (mc, sg, hs) = vagus_signals.series_macd(xs, fast, slow, signal)
+            if (output == "signal") { sg } else if (output == "hist") { hs } else { mc }
+        },
+        .Bbands { x, period, nbdevup, nbdevdn, output } => {
+            let xs = eval_expr_memo(m, x, mut memo)
+            let (up, md, lo) = vagus_signals.series_bbands(xs, period, nbdevup, nbdevdn)
+            if (output == "upper") { up } else if (output == "lower") { lo } else { md }
+        },
+        .Ohlcv { func, symbol, period, param2, param3, mult, output, compat } => {
+            let .Some(si) = market_find_sym(m, symbol) else {
+                memo.insert(key, vagus_signals.signal_series_empty(n))
+                return vagus_signals.signal_series_empty(n)
+            }
+            let base = si * n
+            let hs = m.highs[base..(base + n)]
+            let ls = m.lows[base..(base + n)]
+            let cs = m.closes[base..(base + n)]
+            let vs = m.volumes[base..(base + n)]
+            let valid = market_ohlcv_valid(m, si)
+            let std_mode = vagus_signals.norm_compat(compat) == "standard"
+            if (func == "trange") {
+                vagus_signals.ohlcv_trange(hs, ls, cs, valid.view_of())
+            } else if (func == "atr") {
+                vagus_signals.ohlcv_atr(hs, ls, cs, valid.view_of(), period, std_mode)
+            } else if (func == "stoch") {
+                let (sk, sd) = vagus_signals.ohlcv_stoch(hs, ls, cs, valid.view_of(), period, param2, param3)
+                if (output == "slowd") { sd } else { sk }
+            } else if (func == "adx" || func == "plus_di" || func == "minus_di") {
+                let (adx_s, pdi_s, mdi_s) = vagus_signals.ohlcv_adx(hs, ls, cs, valid.view_of(), period)
+                if (func == "plus_di") { pdi_s } else if (func == "minus_di") { mdi_s } else { adx_s }
+            } else if (func == "obv") {
+                vagus_signals.ohlcv_obv(cs, vs, valid.view_of())
+            } else if (func == "vwap") {
+                vagus_signals.ohlcv_vwap(hs, ls, cs, vs, valid.view_of(), period)
+            } else if (func == "donchian") {
+                vagus_signals.ohlcv_donchian(hs, ls, cs, valid.view_of(), period)
+            } else if (func == "supertrend") {
+                let (ln, dr) = vagus_signals.ohlcv_supertrend(hs, ls, cs, valid.view_of(), period, mult)
+                if (output == "dir") { dr } else { ln }
+            } else {
+                vagus_signals.signal_series_empty(n)
+            }
+        },
+    }
+    memo.insert(key, vagus_signals.SignalSeries { values: res.values.clone(), valid: res.valid.clone() })
+    res
+}
+
+pub fn eval_expr(m: MarketView, expr: vagus_signals.Expr) -> vagus_signals.SignalSeries {
+    let memo: Map<str, vagus_signals.SignalSeries> = Map.new()
+    eval_expr_memo(m, expr, mut memo)
 }
 
 fn ensure_ind_cached(mut cache: IndicatorCache, m: MarketView, ind: IndicatorSpec) {

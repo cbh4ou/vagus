@@ -5,6 +5,7 @@ Package {
     ffi: Ffi { symbols: ["vagus_*"] }
     deps: [
         Dep { name: "vagus_core", source: .Path { path: "../vagus_core" }, caps: [] }
+        Dep { name: "vagus_signals", source: .Path { path: "../vagus_signals" }, caps: [] }
         Dep { name: "vagus_engine", source: .Path { path: "../vagus_engine" }, caps: [] }
         Dep { name: "vagus_risk", source: .Path { path: "../vagus_risk" }, caps: [] }
         Dep { name: "vagus_stats", source: .Path { path: "../vagus_stats" }, caps: [] }

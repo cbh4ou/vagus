@@ -616,3 +616,89 @@ test "verify.property: VGBN roundtrip and top_drawdowns invariants" {
         true
     })
 }
+
+test "eval_expr supports nesting, cross_above, and strict causality" {
+    let s1 = gen_synth_series("BTC-USD", "crypto_spot", 40000.0, 80, 77, 0.002, 0.025, 0.0)
+    let s2 = gen_synth_series("ETH-USD", "crypto_spot", 2500.0, 80, 88, 0.001, 0.03, 0.0)
+    let list_a: Vec<vagus_core.BarSeries> = [s1.clone(), s2.clone()]
+    let s1_mut = s1.clone()
+    let s2_mut = s2.clone()
+    for t in 50u64..80 {
+        s1_mut.bars[t].close = 999999.0
+        s1_mut.bars[t].high = 1000500.0
+        s1_mut.bars[t].low = 999000.0
+        s2_mut.bars[t].close = 50000.0
+    }
+    let list_b: Vec<vagus_core.BarSeries> = [s1_mut, s2_mut]
+    let ma = build_market_view(list_a.view_of())
+    let mb = build_market_view(list_b.view_of())
+
+    let .Ok(en) = try vagus_signals.decode_expr(
+        "{\"op\":\"sma\",\"period\":10,\"x\":{\"op\":\"rsi\",\"period\":14,\"x\":{\"op\":\"close\",\"symbol\":\"BTC-USD\"}}}"
+    ) else { assert false; return }
+    let .Ok(er) = try vagus_signals.decode_expr(
+        "{\"op\":\"ema\",\"period\":12,\"x\":{\"op\":\"div\",\"lhs\":{\"op\":\"close\",\"symbol\":\"ETH-USD\"},\"rhs\":{\"op\":\"close\",\"symbol\":\"BTC-USD\"}}}"
+    ) else { assert false; return }
+    let .Ok(ec) = try vagus_signals.decode_expr(
+        "{\"op\":\"cross_above\",\"lhs\":{\"op\":\"ema\",\"period\":5,\"x\":{\"op\":\"close\",\"symbol\":\"BTC-USD\"}},\"rhs\":{\"op\":\"ema\",\"period\":15,\"x\":{\"op\":\"close\",\"symbol\":\"BTC-USD\"}}}"
+    ) else { assert false; return }
+
+    let na = eval_expr(ma, en)
+    let nb = eval_expr(mb, en)
+    let ra = eval_expr(ma, er)
+    let rb = eval_expr(mb, er)
+    let ca = eval_expr(ma, ec)
+    let cb = eval_expr(mb, ec)
+
+    for t in 0u64..50 {
+        assert na.valid[t] == nb.valid[t]
+        if (na.valid[t]) { assert vagus_core.approx_eq(na.values[t], nb.values[t], 1e-12) }
+        assert ra.valid[t] == rb.valid[t]
+        if (ra.valid[t]) { assert vagus_core.approx_eq(ra.values[t], rb.values[t], 1e-12) }
+        assert ca.valid[t] == cb.valid[t]
+        if (ca.valid[t]) { assert vagus_core.approx_eq(ca.values[t], cb.values[t], 1e-12) }
+    }
+    assert !na.valid[22] && na.valid[23]
+}
+
+test "StrategyNode IfElse with IndicatorSpec.Expr matches legacy Sma backtest" {
+    let s1 = gen_synth_series("BTC-USD", "crypto_spot", 40000.0, 90, 123, 0.002, 0.03, 0.0)
+    let list: Vec<vagus_core.BarSeries> = [s1]
+    let spec = mk_demo_spec()
+    let m = build_market_view(list.view_of())
+
+    let legacy_root = StrategyNode.IfElse {
+        node_id: "g1",
+        lhs: .Close { symbol: "BTC-USD" },
+        op: .Gt,
+        rhs: .Sma { symbol: "BTC-USD", period: 20 },
+        hysteresis_pct: 0.0,
+        true_label: "on",
+        false_label: "off",
+        then_branch: [.Asset { symbol: "BTC-USD", is_perp: false, leverage: 1.0, side_sign: 1.0 }],
+        else_branch: [.Cash],
+    }
+    let expr_sma = vagus_signals.Expr.Rolling {
+        func: "sma",
+        x: .Field { symbol: "BTC-USD", field: "close" },
+        period: 20,
+        compat: "standard",
+    }
+    let expr_root = StrategyNode.IfElse {
+        node_id: "g1",
+        lhs: .Expr { expr: .Field { symbol: "BTC-USD", field: "close" } },
+        op: .Gt,
+        rhs: .Expr { expr: expr_sma },
+        hysteresis_pct: 0.0,
+        true_label: "on",
+        false_label: "off",
+        then_branch: [.Asset { symbol: "BTC-USD", is_perp: false, leverage: 1.0, side_sign: 1.0 }],
+        else_branch: [.Cash],
+    }
+    let r1 = run_backtest_ast_mv(spec, legacy_root, m)
+    let r2 = run_backtest_ast_mv(spec, expr_root, m)
+    assert r1.equity_curve.len() == r2.equity_curve.len()
+    for t in 0u64..r1.equity_curve.len() {
+        assert vagus_core.approx_eq(r1.equity_curve[t].equity, r2.equity_curve[t].equity, 1e-6)
+    }
+}

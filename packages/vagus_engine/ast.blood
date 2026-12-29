@@ -21,6 +21,7 @@ pub enum IndicatorSpec {
     Breadth { symbols: Vec<str>, period: u64, threshold: f64 },
     External { series: str, period: u64 },
     Constant { value: f64 },
+    Expr { expr: vagus_signals.Expr },
 }
 
 @derive(std.Json, std.Eq, Copy)

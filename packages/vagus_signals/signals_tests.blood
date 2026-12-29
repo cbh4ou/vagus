@@ -166,3 +166,95 @@ test "portfolio stats and deflated sharpe" {
     let z = inv_normal_cdf(p)
     assert vagus_core.approx_eq(normal_cdf(z), p, 1e-6)
 }
+
+test "recursive Expr JSON roundtrip and nested key" {
+    let raw = "{\"op\":\"sma\",\"period\":10,\"x\":{\"op\":\"rsi\",\"period\":14,\"x\":{\"op\":\"field\",\"symbol\":\"BTC-USD\",\"field\":\"close\"}}}"
+    let e = decode_expr(raw)?
+    let enc = encode_expr(e)
+    let e2 = decode_expr(enc)?
+    assert expr_key(e) == expr_key(e2)
+    assert expr_key(e).contains("r:sma:10:standard(r:rsi:14:standard(f:BTC-USD:close))")
+}
+
+test "SignalSeries preserves nested warmup and large-price precision" {
+    let vals: Vec<f64> = []
+    let valid: Vec<bool> = []
+    for i in 0u64..40 {
+        vals.push(100000.0 + (i % 5).to_f64())
+        valid.push(true)
+    }
+    let s = SignalSeries { values: vals, valid: valid }
+    let r = series_rsi(s, 14)
+    let sm = series_sma(r, 10)
+    // RSI(14) starts at idx 14; SMA(10) of RSI starts at idx 14 + 9 = 23
+    assert !r.valid[13] && r.valid[14]
+    assert !sm.valid[22] && sm.valid[23]
+    let sd = series_stddev(s, 5, true)
+    assert !sd.valid[3] && sd.valid[4]
+    assert sd.values[4] > 1.4 && sd.values[4] < 1.42
+}
+
+fn assert_golden(got: SignalSeries, beg: u64, v_beg: f64, v_34: f64, tol: f64) {
+    if (beg > 0) {
+        assert !got.valid[beg - 1]
+    }
+    assert got.valid[beg] && got.valid[34]
+    assert vagus_core.approx_eq(got.values[beg], v_beg, tol)
+    assert vagus_core.approx_eq(got.values[34], v_34, tol)
+}
+
+test "golden technical indicator core math invariants (compiler drift guard)" {
+    let n: u64 = 35
+    let highs: Vec<f64> = []
+    let lows: Vec<f64> = []
+    let closes: Vec<f64> = []
+    let vols: Vec<f64> = []
+    let valid: Vec<bool> = []
+    for i in 0u64..n {
+        let fi = i.to_f64()
+        let c = 100.0 + 3.0 * std.f64.sin(fi * 0.4) + 0.5 * fi
+        highs.push(c + 1.5)
+        lows.push(c - 1.2)
+        closes.push(c)
+        vols.push(1000.0 + 50.0 * (i % 7).to_f64())
+        valid.push(true)
+    }
+    let cs = SignalSeries { values: closes.clone(), valid: valid.clone() }
+    let hv = highs.view_of()
+    let lv = lows.view_of()
+    let cv = closes.view_of()
+    let vv = vols.view_of()
+    let okv = valid.view_of()
+
+    assert_golden(series_sma(cs, 5), 4, 102.823032273330156, 116.588340836729884, 1e-10)
+    assert_golden(series_ema(cs, 5, true), 4, 102.823032273330156, 116.918626600580126, 1e-10)
+    assert_golden(series_wma(cs, 5), 4, 103.664719196611799, 117.631503601236929, 1e-10)
+    assert_golden(series_rsi(cs, 5), 5, 100.000000000000000, 95.088980542401060, 1e-10)
+    assert_golden(ohlcv_trange(hv, lv, cv, okv), 1, 3.168255026925948, 2.801264900447819, 1e-10)
+    assert_golden(ohlcv_atr(hv, lv, cv, okv, 5, true), 5, 2.850413654539716, 2.905715988420769, 1e-10)
+    assert_golden(series_stddev(cs, 5, true), 4, 1.806371300176905, 2.215197316290308, 1e-10)
+    assert_golden(series_var(cs, 5, true), 4, 3.262977274102802, 4.907099150099782, 1e-10)
+    assert_golden(series_roc(cs, 5), 5, 5.227892280477042, 6.735579075533860, 1e-10)
+    assert_golden(series_rocp(cs, 5), 5, 0.052278922804771, 0.067355790755339, 1e-10)
+
+    let (macd, msig, mhist) = series_macd(cs, 3, 6, 4)
+    assert_golden(macd, 8, 0.352310212495738, 1.740874338284513, 1e-10)
+    assert_golden(msig, 8, 0.981433817899308, 1.374115948481151, 1e-10)
+    assert_golden(mhist, 8, -0.629123605403571, 0.366758389803362, 1e-10)
+
+    let (bb_u, bb_m, bb_l) = series_bbands(cs, 5, 2.0, 2.0)
+    assert_golden(bb_u, 4, 106.435774873683968, 121.018735469310499, 1e-10)
+    assert_golden(bb_m, 4, 102.823032273330156, 116.588340836729884, 1e-10)
+    assert_golden(bb_l, 4, 99.210289672976344, 112.157946204149269, 1e-10)
+
+    let (sk, sd) = ohlcv_stoch(hv, lv, cv, okv, 5, 3, 3)
+    assert_golden(sk, 8, 44.137206362902496, 82.783120237435654, 1e-10)
+    assert_golden(sd, 8, 59.171019699241640, 80.742312485502495, 1e-10)
+
+    let (adx, pdi, mdi) = ohlcv_adx(hv, lv, cv, okv, 5)
+    assert_golden(adx, 9, 55.814394226502756, 66.087418857449975, 1e-10)
+    assert_golden(pdi, 5, 35.406719201396832, 39.355889847596856, 1e-10)
+    assert_golden(mdi, 5, 0.000000000000000, 2.033146701061784, 1e-10)
+
+    assert_golden(ohlcv_obv(cv, vv, okv), 0, 1000.000000000000000, 15150.000000000000000, 1e-10)
+}

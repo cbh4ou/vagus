@@ -1,0 +1,358 @@
+namespace vagus_stats
+
+// Pure-Blood (caps: [], zero unsafe) institutional return analytics.
+// Sign convention: max_drawdown, var_95, and cvar_95 are negative.
+
+@derive(std.Json)
+pub struct MonthlyReturnRow {
+    pub year: i64,
+    pub months: Vec<f64>,
+    pub has_month: Vec<bool>,
+    pub eoy: f64,
+}
+
+@derive(std.Json)
+pub struct AnalyticsReport {
+    pub n_obs: u64,
+    pub annualization_bars: f64,
+    pub total_return: f64,
+    pub cagr: f64,
+    pub annual_vol: f64,
+    pub sharpe: f64,
+    pub sortino: f64,
+    pub calmar: f64,
+    pub max_drawdown: f64,
+    pub omega: f64,
+    pub ulcer_index: f64,
+    pub ulcer_performance_index: f64,
+    pub tail_ratio: f64,
+    pub kelly_criterion: f64,
+    pub var_95: f64,
+    pub cvar_95: f64,
+    pub recovery_factor: f64,
+    pub skew: f64,
+    pub kurtosis: f64,
+    pub has_benchmark: bool,
+    pub alpha: f64,
+    pub beta: f64,
+    pub monthly_returns: Vec<MonthlyReturnRow>,
+    pub rolling_sharpe: Vec<f64>,
+    pub rolling_sharpe_valid: Vec<bool>,
+}
+
+// Howard Hinnant's exact civil-from-days algorithm (UTC, zero external deps).
+pub fn utc_year_month_day(ts_ns: i64) -> (i64, u64, u64) {
+    let day_ns = vagus_core.NS_PER_DAY
+    let z = if (ts_ns >= 0) {
+        ts_ns / day_ns
+    } else {
+        (ts_ns - day_ns + 1) / day_ns
+    }
+    let z2 = z + 719468
+    let era = if (z2 >= 0) { z2 } else { z2 - 146096 } / 146097
+    let doe = (z2 - era * 146097)
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if (mp < 10) { mp + 3 } else { mp - 9 }
+    let year = if (m <= 2) { y + 1 } else { y }
+    (year, m.to_u64(), d.to_u64())
+}
+
+pub fn utc_year_month(ts_ns: i64) -> (i64, u64) {
+    let (y, m, _d) = utc_year_month_day(ts_ns)
+    (y, m)
+}
+
+pub fn stat_comp(returns: [f64]) -> f64 {
+    let prod = 1.0
+    for r in returns {
+        prod = prod * (1.0 + vagus_core.finite_or(r, 0.0))
+    }
+    prod - 1.0
+}
+
+// Builds cumulative drawdown series relative to running peak (values <= 0).
+fn stat_drawdown_series(returns: [f64]) -> Vec<f64> {
+    let n = returns.len()
+    let dd: Vec<f64> = Vec.with_capacity(n)
+    let eq = 1.0
+    let peak = 1.0
+    for r in returns {
+        eq = eq * (1.0 + vagus_core.finite_or(r, 0.0))
+        if (eq > peak) { peak = eq }
+        if (peak > 0.0) {
+            dd.push((eq / peak) - 1.0)
+        } else {
+            dd.push(0.0)
+        }
+    }
+    dd
+}
+
+pub fn stat_max_drawdown(returns: [f64]) -> f64 {
+    let dd = stat_drawdown_series(returns)
+    let worst = 0.0
+    for v in dd {
+        if (v < worst) { worst = v }
+    }
+    worst
+}
+
+pub fn stat_omega(returns: [f64], required_return: f64, periods: f64) -> f64 {
+    if (returns.len() < 2 || required_return <= -1.0) { return 0.0 }
+    let thresh = if (periods == 1.0 || periods <= 0.0) {
+        required_return
+    } else {
+        std.f64.pow(1.0 + required_return, 1.0 / periods) - 1.0
+    }
+    let numer = 0.0
+    let denom = 0.0
+    for r in returns {
+        let d = vagus_core.finite_or(r, 0.0) - thresh
+        if (d > 0.0) {
+            numer += d
+        } else if (d < 0.0) {
+            denom -= d
+        }
+    }
+    if (denom <= 1e-15) { return 0.0 }
+    numer / denom
+}
+
+pub fn stat_ulcer_index(returns: [f64]) -> f64 {
+    let n = returns.len()
+    if (n < 2) { return 0.0 }
+    let dd = stat_drawdown_series(returns)
+    let sum_sq = 0.0
+    for v in dd {
+        sum_sq += v * v
+    }
+    std.f64.sqrt(sum_sq / (n - 1).to_f64())
+}
+
+pub fn stat_ulcer_performance_index(returns: [f64], rf: f64) -> f64 {
+    let ui = stat_ulcer_index(returns)
+    if (ui <= 1e-15) { return 0.0 }
+    (stat_comp(returns) - rf) / ui
+}
+
+// Linear-interpolated quantile over sorted observations.
+pub fn stat_quantile(xs: [f64], q: f64) -> f64 {
+    let n = xs.len()
+    if (n == 0) { return 0.0 }
+    let sorted = sort_f64_asc(xs)
+    let qc = vagus_core.clamp_f64(q, 0.0, 1.0)
+    let pos = qc * (n - 1).to_f64()
+    let lo = std.f64.floor(pos).to_u64()
+    let hi = lo + 1
+    if (hi >= n) { return sorted[n - 1] }
+    let frac = pos - lo.to_f64()
+    sorted[lo] + frac * (sorted[hi] - sorted[lo])
+}
+
+pub fn stat_tail_ratio(returns: [f64], cutoff: f64) -> f64 {
+    if (returns.is_empty()) { return 0.0 }
+    let hi = stat_quantile(returns, cutoff)
+    let lo = stat_quantile(returns, 1.0 - cutoff)
+    if (vagus_core.abs_f64(lo) <= 1e-15) { return 0.0 }
+    vagus_core.abs_f64(hi / lo)
+}
+
+pub fn stat_kelly_criterion(returns: [f64]) -> f64 {
+    let wins: u64 = 0
+    let losses: u64 = 0
+    let win_sum = 0.0
+    let loss_sum = 0.0
+    for r in returns {
+        let v = vagus_core.finite_or(r, 0.0)
+        if (v > 0.0) {
+            wins += 1
+            win_sum += v
+        } else if (v < 0.0) {
+            losses += 1
+            loss_sum += v
+        }
+    }
+    let nz = wins + losses
+    if (nz == 0 || wins == 0 || losses == 0) { return 0.0 }
+    let avg_win = win_sum / wins.to_f64()
+    let avg_loss = vagus_core.abs_f64(loss_sum / losses.to_f64())
+    if (avg_loss <= 1e-15) { return 0.0 }
+    let payoff = avg_win / avg_loss
+    if (payoff <= 1e-15) { return 0.0 }
+    let p_win = wins.to_f64() / nz.to_f64()
+    let p_lose = 1.0 - p_win
+    ((payoff * p_win) - p_lose) / payoff
+}
+
+pub fn stat_var(returns: [f64], sigma: f64, confidence: f64) -> f64 {
+    if (returns.len() < 2) { return 0.0 }
+    let conf = if (confidence > 1.0) { confidence / 100.0 } else { confidence }
+    let mu = vagus_signals.mean(returns)
+    let sd = sigma * vagus_signals.stddev(returns, true)
+    let z = vagus_signals.inv_normal_cdf(1.0 - conf)
+    mu + sd * z
+}
+
+pub fn stat_cvar(returns: [f64], sigma: f64, confidence: f64) -> f64 {
+    if (returns.len() < 2) { return 0.0 }
+    let conf = if (confidence > 1.0) { confidence / 100.0 } else { confidence }
+    let alpha = 1.0 - conf
+    if (alpha <= 1e-12) { return 0.0 }
+    let mu = vagus_signals.mean(returns)
+    let sd = sigma * vagus_signals.stddev(returns, true)
+    if (sd <= 1e-15) { return mu }
+    let z = vagus_signals.inv_normal_cdf(alpha)
+    mu - sd * vagus_signals.normal_pdf(z) / alpha
+}
+
+pub fn stat_recovery_factor(returns: [f64], rf: f64) -> f64 {
+    let mdd = stat_max_drawdown(returns)
+    if (vagus_core.abs_f64(mdd) <= 1e-15) { return 0.0 }
+    let sum_r = 0.0
+    for r in returns {
+        sum_r += vagus_core.finite_or(r, 0.0)
+    }
+    vagus_core.abs_f64(sum_r - rf) / vagus_core.abs_f64(mdd)
+}
+
+pub fn stat_alpha_beta(returns: [f64], benchmark: [f64], periods: f64) -> (f64, f64) {
+    let n = if (returns.len() < benchmark.len()) { returns.len() } else { benchmark.len() }
+    if (n < 2) { return (0.0, 0.0) }
+    let mr = 0.0
+    let mb = 0.0
+    for i in 0u64..n {
+        mr += vagus_core.finite_or(returns[i], 0.0)
+        mb += vagus_core.finite_or(benchmark[i], 0.0)
+    }
+    mr = mr / n.to_f64()
+    mb = mb / n.to_f64()
+    let cov = 0.0
+    let var_b = 0.0
+    for i in 0u64..n {
+        let dr = vagus_core.finite_or(returns[i], 0.0) - mr
+        let db = vagus_core.finite_or(benchmark[i], 0.0) - mb
+        cov += dr * db
+        var_b += db * db
+    }
+    if (var_b <= 1e-18) { return (0.0, 0.0) }
+    let beta = cov / var_b
+    let alpha = (mr - beta * mb) * periods
+    (alpha, beta)
+}
+
+pub fn stat_monthly_returns(timestamps_ns: [i64], returns: [f64]) -> Vec<MonthlyReturnRow> {
+    let n = if (timestamps_ns.len() < returns.len()) { timestamps_ns.len() } else { returns.len() }
+    let rows: Vec<MonthlyReturnRow> = []
+    for i in 0u64..n {
+        let (yr, mo) = utc_year_month(timestamps_ns[i])
+        let m_idx = if (mo >= 1 && mo <= 12) { mo - 1 } else { 0u64 }
+        let r = vagus_core.finite_or(returns[i], 0.0)
+        let pos: Option<u64> = for k in 0u64..rows.len() {
+            if (rows[k].year == yr) { break .Some(k) }
+        } else {
+            .None
+        }
+        let r_idx = match pos {
+            .Some(k) => k,
+            .None => {
+                rows.push(MonthlyReturnRow {
+                    year: yr,
+                    months: Vec.filled(12, 1.0),
+                    has_month: Vec.filled(12, false),
+                    eoy: 1.0,
+                })
+                rows.len() - 1
+            },
+        }
+        rows[r_idx].months[m_idx] = rows[r_idx].months[m_idx] * (1.0 + r)
+        rows[r_idx].has_month[m_idx] = true
+        rows[r_idx].eoy = rows[r_idx].eoy * (1.0 + r)
+    }
+    for row in mut rows {
+        for m in 0u64..12 {
+            if (row.has_month[m]) {
+                row.months[m] = row.months[m] - 1.0
+            } else {
+                row.months[m] = 0.0
+            }
+        }
+        row.eoy = row.eoy - 1.0
+    }
+    rows
+}
+
+pub fn stat_rolling_sharpe(returns: [f64], window: u64, periods: f64) -> (Vec<f64>, Vec<bool>) {
+    let n = returns.len()
+    let w = if (window < 2) { 2 } else { window }
+    let vals: Vec<f64> = Vec.filled(n, 0.0)
+    let ok: Vec<bool> = Vec.filled(n, false)
+    if (n < w || periods <= 0.0) { return (vals, ok) }
+    let sqp = std.f64.sqrt(periods)
+    for t in (w - 1)..n {
+        let base = t + 1 - w
+        let slice = returns[base..(t + 1)]
+        let m = vagus_signals.mean(slice)
+        let sd = vagus_signals.stddev(slice, true)
+        if (sd > 1e-15) {
+            vals[t] = (m / sd) * sqp
+            ok[t] = true
+        }
+    }
+    (vals, ok)
+}
+
+pub fn compute_analytics_report(
+    timestamps_ns: [i64],
+    returns: [f64],
+    benchmark: [f64],
+    periods: f64,
+    rolling_window: u64,
+) -> AnalyticsReport {
+    let n = returns.len()
+    let p = if (periods > 0.0) { periods } else { 252.0 }
+    let comp = stat_comp(returns)
+    let final_eq = 1.0 + comp
+    let cg = if (n > 0 && final_eq > 0.0) { vagus_signals.cagr(1.0, final_eq, n, p) } else { 0.0 }
+    let av = vagus_signals.annual_vol(returns, p)
+    let sr = vagus_signals.sharpe(returns, p, 0.0)
+    let so = vagus_signals.sortino(returns, p, 0.0)
+    let mdd_neg = stat_max_drawdown(returns)
+    let cal = vagus_signals.calmar(cg, vagus_core.abs_f64(mdd_neg))
+    let has_bm = benchmark.len() >= 2 && n >= 2
+    let (alpha, beta): (f64, f64) = if (has_bm) { stat_alpha_beta(returns, benchmark, p) } else { (0.0, 0.0) }
+    let monthly = if (timestamps_ns.len() > 0) { stat_monthly_returns(timestamps_ns, returns) } else { [] }
+    let rw = if (rolling_window < 2) { 126u64 } else { rolling_window }
+    let (r_sr, r_ok) = stat_rolling_sharpe(returns, rw, p)
+
+    AnalyticsReport {
+        n_obs: n,
+        annualization_bars: p,
+        total_return: comp,
+        cagr: cg,
+        annual_vol: av,
+        sharpe: sr,
+        sortino: so,
+        calmar: cal,
+        max_drawdown: mdd_neg,
+        omega: stat_omega(returns, 0.0, p),
+        ulcer_index: stat_ulcer_index(returns),
+        ulcer_performance_index: stat_ulcer_performance_index(returns, 0.0),
+        tail_ratio: stat_tail_ratio(returns, 0.95),
+        kelly_criterion: stat_kelly_criterion(returns),
+        var_95: stat_var(returns, 1.0, 0.95),
+        cvar_95: stat_cvar(returns, 1.0, 0.95),
+        recovery_factor: stat_recovery_factor(returns, 0.0),
+        skew: vagus_signals.skewness(returns),
+        kurtosis: vagus_signals.excess_kurtosis(returns),
+        has_benchmark: has_bm,
+        alpha: alpha,
+        beta: beta,
+        monthly_returns: monthly,
+        rolling_sharpe: r_sr,
+        rolling_sharpe_valid: r_ok,
+    }
+}
