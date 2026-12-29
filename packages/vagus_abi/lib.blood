@@ -1124,6 +1124,29 @@ pub fn vagus_eval_weights_json(input: [u8], mut out: [u8]) -> u64 {
     write_str_to_out(handle_eval_weights_json(text), mut out)
 }
 
+@derive(std.Json)
+struct LobReplayReq {
+    pub config: vagus_lob.LobConfig,
+    pub events: Vec<vagus_lob.TickEvent>,
+    pub actions: Vec<vagus_lob.LobAction> = [],
+}
+
+pub fn handle_lob_replay_json(req_text: str) -> str {
+    let req = std.json.decode<LobReplayReq>(req_text) catch {
+        std.json.Bad { .. } => return json_err("invalid lob_replay JSON request"),
+    }
+    let res = vagus_lob.run_lob_replay(req.config, req.events.view_of(), req.actions.view_of())
+    "{\"ok\":true,\"result\":${std.json.encode(res)}}"
+}
+
+@export("vagus_lob_replay_json")
+pub fn vagus_lob_replay_json(input: [u8], mut out: [u8]) -> u64 {
+    let text = utf8_from_slice(input) catch {
+        e => return write_str_to_out(json_err(core_err_msg(e)), mut out),
+    }
+    write_str_to_out(handle_lob_replay_json(text), mut out)
+}
+
 test "abi ready" {
     assert abi_version() == 2u32 && vagus_engine.ready()
 }

@@ -1,0 +1,150 @@
+namespace vagus_lob
+
+// Pure-Blood (caps: [], zero unsafe) Level-2 market-by-price order-book,
+// queue-position, and dual-clock latency microstructure data model.
+
+@derive(std.Json, std.Eq, Copy)
+pub enum Side {
+    Buy,
+    Sell,
+}
+
+@derive(std.Json, std.Eq, Copy)
+pub enum TimeInForce {
+    Gtc,
+    Gtx,
+    Ioc,
+    Fok,
+}
+
+@derive(std.Json, std.Eq, Copy)
+pub enum OrderStatus {
+    PendingNew,
+    New,
+    PartiallyFilled,
+    Filled,
+    PendingCancel,
+    Cancelled,
+    Rejected,
+}
+
+@derive(std.Json, Copy)
+pub enum QueueModel {
+    RiskAdverse,
+    PowerProb { power: f64 },
+}
+
+@derive(std.Json, Copy)
+pub struct LatencyModel {
+    pub entry_ns: i64 = 0,
+    pub response_ns: i64 = 0,
+}
+
+@derive(std.Json, std.Eq, Copy)
+pub enum TickKind {
+    DepthSet,
+    DepthClear,
+    Trade,
+}
+
+@derive(std.Json, Copy)
+pub struct TickEvent {
+    pub exch_ts_ns: i64,
+    pub local_ts_ns: i64,
+    pub kind: TickKind,
+    pub side: Side,
+    pub price_tick: i64,
+    pub qty: f64,
+}
+
+@derive(std.Json, Copy)
+pub struct BookLevel {
+    pub price_tick: i64,
+    pub price: f64,
+    pub qty: f64,
+}
+
+@derive(std.Json)
+pub struct LobConfig {
+    pub symbol: str,
+    pub tick_size: f64 = 0.01,
+    pub lot_size: f64 = 0.001,
+    pub maker_fee_bps: f64 = 0.0,
+    pub taker_fee_bps: f64 = 5.0,
+    pub initial_cash: f64 = 100000.0,
+    pub queue_model: QueueModel = .RiskAdverse,
+    pub latency: LatencyModel = LatencyModel {},
+}
+
+@derive(std.Json)
+pub struct LobOrder {
+    pub id: u64,
+    pub side: Side,
+    pub price_tick: i64,
+    pub qty: f64,
+    pub filled_qty: f64,
+    pub tif: TimeInForce,
+    pub status: OrderStatus,
+    pub queue_ahead: f64,
+    pub submit_local_ts_ns: i64,
+    pub exch_arrive_ts_ns: i64,
+    pub cancel_arrive_ts_ns: i64,
+    pub local_ack_ts_ns: i64,
+}
+
+@derive(std.Json, Copy)
+pub struct LobFill {
+    pub ts_ns: i64,
+    pub order_id: u64,
+    pub side: Side,
+    pub price_tick: i64,
+    pub price: f64,
+    pub qty: f64,
+    pub is_maker: bool,
+    pub fee: f64,
+    pub realized_pnl: f64,
+}
+
+@derive(std.Json)
+pub struct LobSnapshot {
+    pub ts_ns: i64,
+    pub best_bid_tick: i64,
+    pub best_ask_tick: i64,
+    pub best_bid_qty: f64,
+    pub best_ask_qty: f64,
+    pub mid_price: f64,
+    pub spread_ticks: i64,
+    pub microprice: f64,
+    pub imbalance_top1: f64,
+    pub position: f64,
+    pub avg_entry: f64,
+    pub cash: f64,
+    pub equity: f64,
+    pub realized_pnl: f64,
+    pub unrealized_pnl: f64,
+    pub fees_paid: f64,
+    pub maker_fills: u64,
+    pub taker_fills: u64,
+}
+
+@derive(std.Json)
+pub struct LobAction {
+    pub local_ts_ns: i64,
+    pub kind: str,
+    pub order_id: u64 = 0,
+    pub side: Side = .Buy,
+    pub price_tick: i64 = 0,
+    pub qty: f64 = 0.0,
+    pub tif: TimeInForce = .Gtc,
+}
+
+@derive(std.Json)
+pub struct LobReplayResult {
+    pub symbol: str,
+    pub events_processed: u64,
+    pub final_snapshot: LobSnapshot,
+    pub fills: Vec<LobFill>,
+    pub orders: Vec<LobOrder>,
+    pub top_bids: Vec<BookLevel>,
+    pub top_asks: Vec<BookLevel>,
+}

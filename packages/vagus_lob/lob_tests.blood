@@ -1,0 +1,184 @@
+namespace vagus_lob
+
+// Zero-dependency pure-Blood unit and property tests for L2 order-book,
+// queue-position models, TIF semantics, latency races, and PnL conservation.
+
+fn mk_ev(exch_ts: i64, local_ts: i64, kind: TickKind, side: Side, pt: i64, qty: f64) -> TickEvent {
+    TickEvent { exch_ts_ns: exch_ts, local_ts_ns: local_ts, kind: kind, side: side, price_tick: pt, qty: qty }
+}
+
+test "L2Book BBO maintenance, rescan, microprice, and imbalance" {
+    let b = book_new(0.01)
+    let _p0 = book_set_level(mut b, .Buy, 10000, 5.0)
+    let _p1 = book_set_level(mut b, .Buy, 9999, 10.0)
+    let _p2 = book_set_level(mut b, .Sell, 10002, 15.0)
+    let _p3 = book_set_level(mut b, .Sell, 10003, 20.0)
+
+    assert b.has_bid && b.best_bid_tick == 10000
+    assert b.has_ask && b.best_ask_tick == 10002
+    assert book_spread_ticks(b) == 2
+    assert vagus_core.approx_eq(book_mid(b), 100.01, 1e-12)
+    // microprice = (100.00 * 15 + 100.02 * 5) / 20 = 100.005
+    assert vagus_core.approx_eq(book_microprice(b), 100.005, 1e-12)
+    // top-1 imbalance = (5 - 15) / 20 = -0.5
+    assert vagus_core.approx_eq(book_imbalance(b, 1), -0.5, 1e-12)
+
+    // Delete best bid => must rescan to 9999.
+    let _prev = book_set_level(mut b, .Buy, 10000, 0.0)
+    assert b.has_bid && b.best_bid_tick == 9999
+    assert book_spread_ticks(b) == 3
+
+    let asks = book_top_levels(b, .Sell, 2)
+    assert asks.len() == 2 && asks[0].price_tick == 10002 && asks[1].price_tick == 10003
+    book_clear_side(mut b, .Sell)
+    assert !b.has_ask
+}
+
+test "GTX post-only reject on crossing and accept when passive" {
+    let cfg = LobConfig { symbol: "BTC-USD", tick_size: 1.0, maker_fee_bps: -1.0, taker_fee_bps: 5.0 }
+    let sim = lob_sim_new(cfg)
+    lob_process_event(mut sim, mk_ev(10, 10, .DepthSet, .Buy, 100, 5.0))
+    lob_process_event(mut sim, mk_ev(10, 10, .DepthSet, .Sell, 102, 5.0))
+
+    let bad_id = lob_submit_order(mut sim, .Buy, 102, 1.0, .Gtx, 11)
+    let ok_id = lob_submit_order(mut sim, .Buy, 101, 2.0, .Gtx, 11)
+    lob_advance_exchange_to(mut sim, 12)
+    assert sim.orders[bad_id - 1].status == .Rejected
+    assert sim.orders[ok_id - 1].status == .New
+    assert vagus_core.approx_eq(sim.orders[ok_id - 1].queue_ahead, 0.0, 1e-12)
+}
+
+test "IOC partial sweep and FOK all-or-nothing across multiple levels" {
+    let cfg = LobConfig { symbol: "ETH-USD", tick_size: 1.0, taker_fee_bps: 5.0, initial_cash: 10000.0 }
+    let sim = lob_sim_new(cfg)
+    lob_process_event(mut sim, mk_ev(10, 10, .DepthSet, .Sell, 100, 2.0))
+    lob_process_event(mut sim, mk_ev(10, 10, .DepthSet, .Sell, 101, 3.0))
+
+    // FOK for 6.0 must cancel with 0 fills (only 5.0 available).
+    let fok_fail = lob_submit_order(mut sim, .Buy, 101, 6.0, .Fok, 11)
+    lob_advance_exchange_to(mut sim, 12)
+    assert sim.orders[fok_fail - 1].status == .Cancelled && sim.fills.is_empty()
+
+    // IOC for 4.0 sweeps 2@100 + 2@101, leaves 1@101 on book.
+    let ioc_id = lob_submit_order(mut sim, .Buy, 101, 4.0, .Ioc, 13)
+    lob_advance_exchange_to(mut sim, 14)
+    assert sim.orders[ioc_id - 1].status == .Filled
+    assert vagus_core.approx_eq(book_qty_at(sim.book, .Sell, 100), 0.0, 1e-12)
+    assert vagus_core.approx_eq(book_qty_at(sim.book, .Sell, 101), 1.0, 1e-12)
+
+    // IOC for 3.0 at 101 fills only remaining 1.0 and cancels remainder.
+    let ioc_part = lob_submit_order(mut sim, .Buy, 101, 3.0, .Ioc, 15)
+    lob_advance_exchange_to(mut sim, 16)
+    assert sim.orders[ioc_part - 1].status == .Cancelled
+    assert vagus_core.approx_eq(sim.orders[ioc_part - 1].filled_qty, 1.0, 1e-12)
+    assert vagus_core.approx_eq(sim.position, 5.0, 1e-12)
+}
+
+test "QueueModel RiskAdverse vs PowerProb and trade-through fill" {
+    // RiskAdverse: cancel of 6 from 10 ahead does NOT advance queue (stays clamped at remaining depth 4).
+    let cfg_ra = LobConfig { symbol: "SOL-USD", tick_size: 1.0, queue_model: .RiskAdverse }
+    let s_ra = lob_sim_new(cfg_ra)
+    lob_process_event(mut s_ra, mk_ev(10, 10, .DepthSet, .Buy, 100, 10.0))
+    let id_ra = lob_submit_order(mut s_ra, .Buy, 100, 2.0, .Gtc, 11)
+    lob_advance_exchange_to(mut s_ra, 12)
+    assert vagus_core.approx_eq(s_ra.orders[id_ra - 1].queue_ahead, 10.0, 1e-12)
+    lob_process_event(mut s_ra, mk_ev(13, 13, .DepthSet, .Buy, 100, 6.0))
+    // RiskAdverse clamps to min(10, 6) = 6.
+    assert vagus_core.approx_eq(s_ra.orders[id_ra - 1].queue_ahead, 6.0, 1e-12)
+    // Trade of 5 leaves 1 ahead => no fill yet.
+    lob_process_event(mut s_ra, mk_ev(14, 14, .Trade, .Sell, 100, 5.0))
+    assert vagus_core.approx_eq(s_ra.orders[id_ra - 1].queue_ahead, 1.0, 1e-12)
+    assert s_ra.fills.is_empty()
+    // Trade of 2 fills 1.0 (partial!).
+    lob_process_event(mut s_ra, mk_ev(15, 15, .Trade, .Sell, 100, 2.0))
+    assert s_ra.orders[id_ra - 1].status == .PartiallyFilled
+    assert vagus_core.approx_eq(s_ra.orders[id_ra - 1].filled_qty, 1.0, 1e-12)
+    // Trade through below bid (tick 99) fills remaining 1.0 at our limit price 100!
+    lob_process_event(mut s_ra, mk_ev(16, 16, .Trade, .Sell, 99, 0.1))
+    assert s_ra.orders[id_ra - 1].status == .Filled
+    assert vagus_core.approx_eq(s_ra.fills[1].price, 100.0, 1e-12)
+
+    // PowerProb(power=2): when at 50% of queue (5/10), drop of 4 advances queue by 4 * 0.25 = 1.0.
+    let cfg_pp = LobConfig { symbol: "SOL-USD", tick_size: 1.0, queue_model: .PowerProb { power: 2.0 } }
+    let s_pp = lob_sim_new(cfg_pp)
+    lob_process_event(mut s_pp, mk_ev(10, 10, .DepthSet, .Buy, 100, 10.0))
+    let id_pp = lob_submit_order(mut s_pp, .Buy, 100, 1.0, .Gtc, 11)
+    lob_advance_exchange_to(mut s_pp, 12)
+    // Simulate 5 ahead via trade of 5.
+    lob_process_event(mut s_pp, mk_ev(13, 13, .Trade, .Sell, 100, 5.0))
+    assert vagus_core.approx_eq(s_pp.orders[id_pp - 1].queue_ahead, 5.0, 1e-12)
+    // Depth drops from 10 to 6 (delta=4); frac_ahead = (5/10)^2 = 0.25 => 5 - 1 = 4.
+    lob_process_event(mut s_pp, mk_ev(14, 14, .DepthSet, .Buy, 100, 6.0))
+    assert vagus_core.approx_eq(s_pp.orders[id_pp - 1].queue_ahead, 4.0, 1e-12)
+}
+
+test "latency race condition: late cancel loses to adverse fill" {
+    let cfg = LobConfig {
+        symbol: "BTC-USD",
+        tick_size: 1.0,
+        maker_fee_bps: -1.0,
+        taker_fee_bps: 5.0,
+        initial_cash: 10000.0,
+        latency: LatencyModel { entry_ns: 50, response_ns: 50 },
+    }
+    let events: Vec<TickEvent> = [
+        mk_ev(100, 100, .DepthSet, .Buy, 100, 0.0),
+        mk_ev(100, 100, .DepthSet, .Sell, 102, 5.0),
+        // Adverse trade hits our bid at exch_ts=200 BEFORE our cancel arrives at 210!
+        mk_ev(200, 200, .Trade, .Sell, 100, 2.0),
+    ]
+    let actions: Vec<LobAction> = [
+        LobAction { local_ts_ns: 110, kind: "submit", side: .Buy, price_tick: 100, qty: 2.0, tif: .Gtc },
+        // Cancel submitted at local_ts=160 arrives at exch_ts=210 > 200.
+        LobAction { local_ts_ns: 160, kind: "cancel", order_id: 1 },
+    ]
+    let res = run_lob_replay(cfg, events.view_of(), actions.view_of())
+    assert res.orders[0].status == .Filled
+    assert res.final_snapshot.maker_fills == 1
+    // Maker rebate of -1 bps on $200 notional = -$0.02 fee.
+    assert vagus_core.approx_eq(res.final_snapshot.fees_paid, -0.02, 1e-12)
+    let expected_eq = 10000.0 + res.final_snapshot.realized_pnl + res.final_snapshot.unrealized_pnl - res.final_snapshot.fees_paid
+    assert vagus_core.approx_eq(res.final_snapshot.equity, expected_eq, 1e-9)
+}
+
+test "verify.property: random L2 replay preserves equity conservation" {
+    let opts = verify.TrialOptions { seed: 202604, trials: 20, name: "lob_conservation" }
+    verify.property(opts, { mut tape =>
+        let init_cash = 50000.0
+        let cfg = LobConfig {
+            symbol: "PROP",
+            tick_size: 1.0,
+            maker_fee_bps: -0.5,
+            taker_fee_bps: 4.0,
+            initial_cash: init_cash,
+            latency: LatencyModel { entry_ns: 5, response_ns: 5 },
+        }
+        let sim = lob_sim_new(cfg)
+        let ts: i64 = 100
+        for _step in 0u64..25 {
+            ts += 10
+            let is_buy = tape.uint_span(0, 1) == 0
+            let side = if (is_buy) { Side.Buy } else { Side.Sell }
+            let pt = (95 + tape.uint_span(0, 10)).to_i64()
+            let qty = (1 + tape.uint_span(0, 5)).to_f64()
+            let kind_pick = tape.uint_span(0, 2)
+            if (kind_pick == 0) {
+                lob_process_event(mut sim, mk_ev(ts, ts, .DepthSet, side, pt, qty))
+            } else if (kind_pick == 1) {
+                lob_process_event(mut sim, mk_ev(ts, ts, .Trade, side, pt, qty))
+            } else {
+                let tif_pick = tape.uint_span(0, 3)
+                let tif = if (tif_pick == 0) { TimeInForce.Gtc }
+                    else if (tif_pick == 1) { TimeInForce.Gtx }
+                    else if (tif_pick == 2) { TimeInForce.Ioc }
+                    else { TimeInForce.Fok }
+                let _id = lob_submit_order(mut sim, side, pt, qty, tif, ts)
+            }
+        }
+        lob_advance_exchange_to(mut sim, ts + 20)
+        let snap = lob_snapshot(sim)
+        if (!vagus_core.is_finite(snap.equity) || !vagus_core.is_finite(snap.cash)) { return false }
+        let expected_eq = init_cash + snap.realized_pnl + snap.unrealized_pnl - snap.fees_paid
+        vagus_core.approx_eq(snap.equity, expected_eq, 1e-6)
+    })
+}
