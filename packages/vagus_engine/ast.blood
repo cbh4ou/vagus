@@ -171,7 +171,7 @@ fn compile_sleeve(sl: vagus_core.SleeveSpec, venues: [vagus_core.VenueRules]) ->
     let gross_exp = vagus_core.sleeve_param(sl, "gross_exposure", 1.0)
     let net_bias = vagus_core.sleeve_param(sl, "net_bias_frac", 0.0)
 
-    // 1. Explicit Long/Short Perp cross-sectional sleeve (e.g., h5 perp_crypto_ls).
+    // 1. Explicit Long/Short Perp cross-sectional sleeve (e.g., perp_crypto_ls).
     if (top_k_short > 0) {
         let kl = if (top_k_long > 0) { top_k_long } else if (top_k > 0) { top_k } else { 1 }
         return .FilterRank {

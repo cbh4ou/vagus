@@ -46,6 +46,7 @@ rm -rf "${SITE_DIR}"
 mkdir -p "${SITE_DIR}/presets" "${SITE_DIR}/data"
 
 cp -r "${ROOT_DIR}/examples/studio/web/." "${SITE_DIR}/"
+cp -r "${ROOT_DIR}/packages/vagus-ui" "${SITE_DIR}/vagus-ui"
 cp "${ROOT_DIR}/dist/vagus.wasm" "${SITE_DIR}/vagus.wasm"
 cp -r "${ROOT_DIR}/examples/presets/." "${SITE_DIR}/presets/"
 cp "${ROOT_DIR}"/examples/data/*.jsonl "${SITE_DIR}/data/"
