@@ -255,6 +255,29 @@ pub struct TradeFill {
 }
 
 @derive(std.Json)
+pub struct TradeRecord {
+    pub symbol: str,
+    pub side: str,
+    pub entry_ts_ns: i64,
+    pub exit_ts_ns: i64,
+    pub entry_bar: u64,
+    pub exit_bar: u64,
+    pub qty: f64,
+    pub entry_price: f64,
+    pub exit_price: f64,
+    pub gross_pnl: f64,
+    pub fees: f64,
+    pub funding: f64,
+    pub net_pnl: f64,
+    pub return_frac: f64,
+    pub hold_bars: u64,
+    pub mae_frac: f64,
+    pub mfe_frac: f64,
+    pub exit_reason: str,
+    pub is_open: bool,
+}
+
+@derive(std.Json)
 pub struct SleeveAttribution {
     pub sleeve_id: str,
     pub realized_pnl: f64,
@@ -344,6 +367,7 @@ pub struct BacktestResult {
     pub est_short_term_tax_paid: f64 = 0.0,
     pub top_drawdowns: Vec<DrawdownEpisode> = [],
     pub risk_gauges: Option<RiskGauges>,
+    pub round_trip_trades: Vec<TradeRecord> = [],
 }
 
 @derive(std.Json, Copy)

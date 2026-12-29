@@ -165,3 +165,48 @@ test "parse_ohlcv_csv multi-symbol dates and malformed refusal" {
     assert (try parse_ohlcv_csv("a,b\n1,2\n", "X", "1d")).is_err()
     assert (try parse_ohlcv_csv("", "X", "1d")).is_err()
 }
+
+test "resample_bars 1d to 1w ISO weeks and align_htf_causal zero look-ahead" {
+    // 2024-01-01 is Monday (1704067200s); build 10 daily bars spanning 2 ISO weeks.
+    let mon_s: i64 = 1704067200
+    let bars: Vec<Bar> = []
+    for d in 0i64..10 {
+        let o = (mon_s + d * 86400) * 1000000000
+        let cl = o + NS_PER_DAY
+        let px = 100.0 + d.to_f64()
+        bars.push(Bar {
+            open_ts_ns: o,
+            close_ts_ns: cl,
+            open: px,
+            high: px + 2.0,
+            low: px - 1.0,
+            close: px + 0.5,
+            volume: 10.0,
+            funding_rate_bps: 0.2,
+        })
+    }
+    let daily = BarSeries { symbol: "SPY", asset_class: "etf", timeframe: "1d", bars: bars.clone() }
+    let weekly = resample_bars(daily, "1w")
+    assert weekly.bars.len() == 2
+    assert vagus_core.approx_eq(weekly.bars[0].open, 100.0, 1e-12)
+    assert vagus_core.approx_eq(weekly.bars[0].high, 108.0, 1e-12)
+    assert vagus_core.approx_eq(weekly.bars[0].low, 99.0, 1e-12)
+    assert vagus_core.approx_eq(weekly.bars[0].close, 106.5, 1e-12)
+    assert vagus_core.approx_eq(weekly.bars[0].volume, 70.0, 1e-12)
+    assert vagus_core.approx_eq(weekly.bars[1].open, 107.0, 1e-12)
+    assert vagus_core.approx_eq(weekly.bars[1].close, 109.5, 1e-12)
+    assert vagus_core.approx_eq(weekly.bars[1].volume, 30.0, 1e-12)
+
+    let base_ts: Vec<i64> = []
+    for b in bars { base_ts.push(b.close_ts_ns) }
+    let htf_ts: Vec<i64> = [weekly.bars[0].close_ts_ns, weekly.bars[1].close_ts_ns]
+    let htf_vals: Vec<f64> = [106.5, 109.5]
+    let htf_ok: Vec<bool> = [true, true]
+    let (av, aok) = align_htf_causal(base_ts.view_of(), htf_ts.view_of(), htf_vals.view_of(), htf_ok.view_of())
+    // Days 0..5 MUST NOT see week 0 close (strict zero look-ahead).
+    for i in 0u64..6 { assert !aok[i] }
+    // Days 6..8 see week 0 close only.
+    for i in 6u64..9 { assert aok[i] && vagus_core.approx_eq(av[i], 106.5, 1e-12) }
+    // Day 9 sees week 1 close.
+    assert aok[9] && vagus_core.approx_eq(av[9], 109.5, 1e-12)
+}

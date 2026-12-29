@@ -1,0 +1,112 @@
+namespace vagus_core
+
+// Causal UTC OHLCV resampler and zero-lookahead higher-timeframe aligner.
+
+pub fn timeframe_ns(tf: str) -> u64 {
+    match tf {
+        "1s" => NS_PER_SEC.to_u64(),
+        "1m" => NS_PER_MIN.to_u64(),
+        "5m" => (NS_PER_MIN * 5).to_u64(),
+        "15m" => (NS_PER_MIN * 15).to_u64(),
+        "30m" => (NS_PER_MIN * 30).to_u64(),
+        "1h" | "1H" => NS_PER_HOUR.to_u64(),
+        "4h" | "4H" => (NS_PER_HOUR * 4).to_u64(),
+        "1d" | "1D" => NS_PER_DAY.to_u64(),
+        "1w" | "1W" | "7d" => (NS_PER_DAY * 7).to_u64(),
+        _ => 0u64,
+    }
+}
+
+fn bucket_key_for_bar(open_ts_ns: i64, target_tf: str) -> i64 {
+    let week_ns = NS_PER_DAY * 7
+    if (target_tf == "1w" || target_tf == "1W") {
+        // 1970-01-05 00:00:00Z is Monday => exact ISO Monday..Sunday UTC weeks.
+        let monday_epoch = NS_PER_DAY * 4
+        let shifted = open_ts_ns - monday_epoch
+        if (shifted >= 0) {
+            shifted / week_ns
+        } else {
+            ((shifted - week_ns + 1) / week_ns)
+        }
+    } else {
+        let step_u = timeframe_ns(target_tf)
+        let step = if (step_u == 0) { NS_PER_DAY } else { step_u.to_i64() }
+        if (open_ts_ns >= 0) {
+            open_ts_ns / step
+        } else {
+            ((open_ts_ns - step + 1) / step)
+        }
+    }
+}
+
+pub fn resample_bars(series: BarSeries, target_tf: str) -> BarSeries {
+    let out_bars: Vec<Bar> = []
+    if (series.bars.is_empty()) {
+        return BarSeries {
+            symbol: series.symbol.clone(),
+            asset_class: series.asset_class.clone(),
+            timeframe: target_tf.clone(),
+            bars: out_bars,
+        }
+    }
+    let first = series.bars[0]
+    let cur_key = bucket_key_for_bar(first.open_ts_ns, target_tf)
+    let cur = first
+    for i in 1u64..series.bars.len() {
+        let b = series.bars[i]
+        let k = bucket_key_for_bar(b.open_ts_ns, target_tf)
+        if (k == cur_key) {
+            if (b.high > cur.high) { cur.high = b.high }
+            if (b.low < cur.low) { cur.low = b.low }
+            cur.close = b.close
+            cur.volume += b.volume
+            cur.funding_rate_bps += b.funding_rate_bps
+            if (b.close_ts_ns > cur.close_ts_ns) { cur.close_ts_ns = b.close_ts_ns }
+        } else {
+            out_bars.push(cur)
+            cur_key = k
+            cur = b
+        }
+    }
+    out_bars.push(cur)
+    BarSeries {
+        symbol: series.symbol.clone(),
+        asset_class: series.asset_class.clone(),
+        timeframe: target_tf.clone(),
+        bars: out_bars,
+    }
+}
+
+// Strictly causal alignment: base bar t reads ONLY the latest closed HTF bar
+// where htf_close_ts[j] <= base_close_ts[t]. Intra-bucket look-ahead is impossible.
+pub fn align_htf_causal(
+    base_close_ts: [i64],
+    htf_close_ts: [i64],
+    htf_values: [f64],
+    htf_valid: [bool],
+) -> (Vec<f64>, Vec<bool>) {
+    let nb = base_close_ts.len()
+    let nh = htf_close_ts.len()
+    let out_vals: Vec<f64> = Vec.filled(nb, 0.0)
+    let out_ok: Vec<bool> = Vec.filled(nb, false)
+    let j: u64 = 0
+    let has_last = false
+    let last_v = 0.0
+    let last_ok = false
+    for t in 0u64..nb {
+        let ts = base_close_ts[t]
+        while (j < nh && htf_close_ts[j] <= ts) {
+            if (j < htf_values.len() && j < htf_valid.len()) {
+                last_v = htf_values[j]
+                last_ok = htf_valid[j]
+                has_last = true
+            }
+            j += 1
+        }
+        if (has_last && last_ok) {
+            out_vals[t] = last_v
+            out_ok[t] = true
+        }
+    }
+    (out_vals, out_ok)
+}
