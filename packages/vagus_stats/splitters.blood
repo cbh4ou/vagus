@@ -109,3 +109,143 @@ pub fn split_purged_embargo(n_bars: u64, n_folds: u64, purge_bars: u64, embargo_
     }
     folds
 }
+
+@derive(std.Json)
+pub struct SplitEvalFold {
+    pub fold_index: u64,
+    pub train_spans: Vec<SplitSpan>,
+    pub test_start: u64,
+    pub test_end: u64,
+    pub train_return_frac: f64,
+    pub train_sharpe: f64,
+    pub test_return_frac: f64,
+    pub test_sharpe: f64,
+    pub test_max_dd_frac: f64,
+}
+
+@derive(std.Json)
+pub struct SplitEvalResult {
+    pub schema_version: str,
+    pub strategy_id: str,
+    pub splitter: str,
+    pub fold_count: u64,
+    pub mean_train_sharpe: f64,
+    pub mean_test_sharpe: f64,
+    pub positive_test_fold_frac: f64,
+    pub stitched_oos_timestamps: Vec<i64>,
+    pub stitched_oos_equity: Vec<f64>,
+    pub stitched_oos_return_frac: f64,
+    pub stitched_oos_sharpe: f64,
+    pub stitched_oos_max_dd_frac: f64,
+    pub folds: Vec<SplitEvalFold>,
+}
+
+// Evaluates a strategy across IS/OOS, Rolling, Expanding, or Purged/Embargo folds
+// on strictly sliced MarketView windows (zero cross-fold look-ahead).
+pub fn run_split_eval(
+    spec: vagus_core.StrategySpec,
+    m: vagus_engine.MarketView,
+    splitter: str,
+    param1: u64,
+    param2: u64,
+    param3: u64,
+) -> SplitEvalResult {
+    let init_eq = vagus_core.max_f64(spec.initial_equity, 1.0)
+    let n = m.n_bars
+    let raw_folds: Vec<CvFold> = if (splitter == "is_oos") {
+        let cut = if (param1 == 0 || param1 >= n) { (n * 7) / 10 } else { param1 }
+        if (cut < 2 || n - cut < 2) {
+            []
+        } else {
+            [CvFold {
+                fold_index: 0,
+                train_spans: [SplitSpan { start: 0, end: cut }],
+                test_start: cut,
+                test_end: n,
+            }]
+        }
+    } else if (splitter == "expanding") {
+        split_expanding(n, param1, param2, param3)
+    } else if (splitter == "purged_embargo") {
+        split_purged_embargo(n, param1, param2, param3)
+    } else {
+        split_rolling(n, param1, param2, param3)
+    }
+
+    let root = vagus_engine.compile_strategy_spec(spec)
+    let eval_folds: Vec<SplitEvalFold> = []
+    let stitched_ts: Vec<i64> = []
+    let stitched_eq: Vec<f64> = []
+    let stitched_rets: Vec<f64> = []
+    let eq_cursor = init_eq
+    let sum_tr_sr = 0.0
+    let sum_te_sr = 0.0
+    let pos_cnt: u64 = 0
+
+    for f in raw_folds {
+        // Pick largest contiguous train span for strict zero-leakage evaluation.
+        let tr_start: u64 = 0
+        let tr_end: u64 = 0
+        let best_len: u64 = 0
+        for sp in f.train_spans {
+            if (sp.end > sp.start && (sp.end - sp.start) > best_len) {
+                best_len = sp.end - sp.start
+                tr_start = sp.start
+                tr_end = sp.end
+            }
+        }
+        let tr_ret = 0.0
+        let tr_sr = 0.0
+        if (best_len >= 2) {
+            let tr_m = slice_market_view(m, tr_start, tr_end)
+            let tr_res = vagus_engine.run_backtest_ast_mv(spec, root, tr_m)
+            tr_ret = tr_res.metrics.total_return_frac
+            tr_sr = tr_res.metrics.sharpe
+        }
+        let te_m = slice_market_view(m, f.test_start, f.test_end)
+        let te_res = vagus_engine.run_backtest_ast_mv(spec, root, te_m)
+        let te_ret = te_res.metrics.total_return_frac
+        let te_sr = te_res.metrics.sharpe
+        let te_mdd = te_res.metrics.max_drawdown_frac
+        if (te_sr > 0.0) { pos_cnt += 1 }
+        sum_tr_sr += tr_sr
+        sum_te_sr += te_sr
+
+        for pt in te_res.equity_curve {
+            let r = pt.bar_return_frac
+            eq_cursor = eq_cursor * (1.0 + r)
+            stitched_ts.push(pt.ts_ns)
+            stitched_eq.push(eq_cursor)
+            stitched_rets.push(r)
+        }
+        eval_folds.push(SplitEvalFold {
+            fold_index: f.fold_index,
+            train_spans: f.train_spans.clone(),
+            test_start: f.test_start,
+            test_end: f.test_end,
+            train_return_frac: tr_ret,
+            train_sharpe: tr_sr,
+            test_return_frac: te_ret,
+            test_sharpe: te_sr,
+            test_max_dd_frac: te_mdd,
+        })
+    }
+
+    let nf = eval_folds.len()
+    let (mdd, _uw) = vagus_signals.max_drawdown(stitched_eq.view_of())
+    SplitEvalResult {
+        schema_version: vagus_core.SCHEMA_VERSION,
+        strategy_id: spec.id.clone(),
+        splitter: splitter.clone(),
+        fold_count: nf,
+        mean_train_sharpe: if (nf > 0) { sum_tr_sr / nf.to_f64() } else { 0.0 },
+        mean_test_sharpe: if (nf > 0) { sum_te_sr / nf.to_f64() } else { 0.0 },
+        positive_test_fold_frac: if (nf > 0) { pos_cnt.to_f64() / nf.to_f64() } else { 0.0 },
+        stitched_oos_timestamps: stitched_ts,
+        stitched_oos_equity: stitched_eq,
+        stitched_oos_return_frac: if (init_eq > 0.0) { (eq_cursor / init_eq) - 1.0 } else { 0.0 },
+        stitched_oos_sharpe: vagus_signals.sharpe(stitched_rets.view_of(), spec.annualization_bars, 0.0),
+        stitched_oos_max_dd_frac: mdd,
+        folds: eval_folds,
+    }
+}

@@ -1147,6 +1147,157 @@ pub fn vagus_lob_replay_json(input: [u8], mut out: [u8]) -> u64 {
     write_str_to_out(handle_lob_replay_json(text), mut out)
 }
 
+pub fn handle_mcpt_curves_json(req_text: str) -> str {
+    let raw = std.bytes.of_str(req_text)
+    try {
+        let c = std.json.Cursor.new(raw.view_of())
+        let spec = match c.opt_field("strategy")? {
+            .Some(sc) => vagus_report.parse_strategy_cursor(sc)?,
+            .None => fail vagus_core.CoreError.BadJson { msg: "missing strategy field" },
+        }
+        let series_list: Vec<vagus_core.BarSeries> = match c.opt_field("dataset")? {
+            .Some(dc) => {
+                let mut_dc = dc
+                vagus_report.parse_dataset_cursor(mut mut_dc)?
+            },
+            .None => fail vagus_core.CoreError.BadJson { msg: "missing dataset field" },
+        }
+        let method = c.str_or("method", "is_mcpt")?
+        let perms = c.u64_or("permutations", 100)?
+        let seed = c.u64_or("seed", 20260101)?
+        let block_size = c.u64_or("block_size", 5)?
+        let metric = c.str_or("metric", "sharpe")?
+        let alpha = c.f64_or("alpha", 0.05)?
+
+        if (method == "wf_mcpt") {
+            let tr_b = c.u64_or("train_bars", 500)?
+            let te_b = c.u64_or("test_bars", 180)?
+            let st_b = c.u64_or("step_bars", 180)?
+            let mr = vagus_stats.run_wf_mcpt(
+                spec, series_list.view_of(), perms, seed, tr_b, te_b, st_b, metric, alpha,
+            )
+            return "{\"ok\":true,\"mcpt\":${vagus_core.encode_mcpt_result(mr)},\"bands\":null}"
+        }
+        let max_sc = c.u64_or("max_sample_curves", 50)?
+        let (mr, bands) = vagus_stats.run_is_mcpt_with_curves(
+            spec, series_list.view_of(), perms, seed, block_size, metric, alpha, max_sc,
+        )
+        "{\"ok\":true,\"mcpt\":${vagus_core.encode_mcpt_result(mr)},\"bands\":${std.json.encode(bands)}}"
+    } catch {
+        std.json.Bad { .. } => json_err("invalid mcpt_curves JSON request"),
+        vagus_core.CoreError.BadJson { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidSpec { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidData { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidRisk { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidVenue { msg } => json_err(msg),
+    }
+}
+
+@export("vagus_mcpt_curves_json")
+pub fn vagus_mcpt_curves_json(input: [u8], mut out: [u8]) -> u64 {
+    let text = utf8_from_slice(input) catch {
+        e => return write_str_to_out(json_err(core_err_msg(e)), mut out),
+    }
+    write_str_to_out(handle_mcpt_curves_json(text), mut out)
+}
+
+pub fn handle_wfo_json(req_text: str) -> str {
+    let raw = std.bytes.of_str(req_text)
+    try {
+        let c = std.json.Cursor.new(raw.view_of())
+        let spec = match c.opt_field("strategy")? {
+            .Some(sc) => vagus_report.parse_strategy_cursor(sc)?,
+            .None => fail vagus_core.CoreError.BadJson { msg: "missing strategy field" },
+        }
+        let series_list: Vec<vagus_core.BarSeries> = match c.opt_field("dataset")? {
+            .Some(dc) => {
+                let mut_dc = dc
+                vagus_report.parse_dataset_cursor(mut mut_dc)?
+            },
+            .None => fail vagus_core.CoreError.BadJson { msg: "missing dataset field" },
+        }
+        let param_key = c.str_or("param_key", "")?
+        if (param_key.is_empty()) {
+            fail vagus_core.CoreError.BadJson { msg: "missing param_key field" }
+        }
+        let values: Vec<f64> = []
+        match c.opt_field("values")? {
+            .Some(vc) => {
+                let arr = vc
+                loop {
+                    match arr.next_elem()? {
+                        .Some(item) => values.push(item.as_f64()?),
+                        .None => break,
+                    }
+                }
+            },
+            .None => fail vagus_core.CoreError.BadJson { msg: "missing values array" },
+        }
+        let tr_b = c.u64_or("train_bars", 500)?
+        let te_b = c.u64_or("test_bars", 180)?
+        let st_b = c.u64_or("step_bars", 180)?
+        let metric = c.str_or("metric", "sharpe")?
+        let m = vagus_engine.build_market_view(series_list.view_of())
+        let res = vagus_stats.run_wfo(spec, m, param_key, values.view_of(), tr_b, te_b, st_b, metric)
+        "{\"ok\":true,\"result\":${std.json.encode(res)}}"
+    } catch {
+        std.json.Bad { .. } => json_err("invalid wfo JSON request"),
+        vagus_core.CoreError.BadJson { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidSpec { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidData { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidRisk { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidVenue { msg } => json_err(msg),
+    }
+}
+
+@export("vagus_wfo_json")
+pub fn vagus_wfo_json(input: [u8], mut out: [u8]) -> u64 {
+    let text = utf8_from_slice(input) catch {
+        e => return write_str_to_out(json_err(core_err_msg(e)), mut out),
+    }
+    write_str_to_out(handle_wfo_json(text), mut out)
+}
+
+pub fn handle_split_eval_json(req_text: str) -> str {
+    let raw = std.bytes.of_str(req_text)
+    try {
+        let c = std.json.Cursor.new(raw.view_of())
+        let spec = match c.opt_field("strategy")? {
+            .Some(sc) => vagus_report.parse_strategy_cursor(sc)?,
+            .None => fail vagus_core.CoreError.BadJson { msg: "missing strategy field" },
+        }
+        let series_list: Vec<vagus_core.BarSeries> = match c.opt_field("dataset")? {
+            .Some(dc) => {
+                let mut_dc = dc
+                vagus_report.parse_dataset_cursor(mut mut_dc)?
+            },
+            .None => fail vagus_core.CoreError.BadJson { msg: "missing dataset field" },
+        }
+        let splitter = c.str_or("splitter", "is_oos")?
+        let p1 = c.u64_or("param1", 0)?
+        let p2 = c.u64_or("param2", 0)?
+        let p3 = c.u64_or("param3", 0)?
+        let m = vagus_engine.build_market_view(series_list.view_of())
+        let res = vagus_stats.run_split_eval(spec, m, splitter, p1, p2, p3)
+        "{\"ok\":true,\"result\":${std.json.encode(res)}}"
+    } catch {
+        std.json.Bad { .. } => json_err("invalid split_eval JSON request"),
+        vagus_core.CoreError.BadJson { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidSpec { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidData { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidRisk { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidVenue { msg } => json_err(msg),
+    }
+}
+
+@export("vagus_split_eval_json")
+pub fn vagus_split_eval_json(input: [u8], mut out: [u8]) -> u64 {
+    let text = utf8_from_slice(input) catch {
+        e => return write_str_to_out(json_err(core_err_msg(e)), mut out),
+    }
+    write_str_to_out(handle_split_eval_json(text), mut out)
+}
+
 test "abi ready" {
     assert abi_version() == 2u32 && vagus_engine.ready()
 }
