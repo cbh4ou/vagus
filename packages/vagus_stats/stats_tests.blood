@@ -186,3 +186,83 @@ test "param grid sweep and walk-forward optimization run cleanly" {
     assert !wfo.stitched_oos_equity.is_empty()
     assert vagus_core.is_finite(wfo.stitched_oos_sharpe)
 }
+
+test "utc_year_month_day handles epoch and leap years accurately" {
+    let (y0, m0, d0) = utc_year_month_day(0)
+    assert y0 == 1970 && m0 == 1 && d0 == 1
+    // 2020-02-29T00:00:00Z = 1582934400s
+    let (y1, m1, d1) = utc_year_month_day(1582934400i64 * 1000000000i64)
+    assert y1 == 2020 && m1 == 2 && d1 == 29
+    // 2024-01-01T00:00:00Z = 1704067200s
+    let (y2, m2, d2) = utc_year_month_day(1704067200i64 * 1000000000i64)
+    assert y2 == 2024 && m2 == 1 && d2 == 1
+    // 2026-12-29T00:00:00Z = 1798502400s
+    let (y3, m3, d3) = utc_year_month_day(1798502400i64 * 1000000000i64)
+    assert y3 == 2026 && m3 == 12 && d3 == 29
+}
+
+test "golden QuantStats 0.0.86 core math invariants (compiler drift guard)" {
+    let n: u64 = 60
+    let ts: Vec<i64> = []
+    let rets: Vec<f64> = []
+    let bench: Vec<f64> = []
+    let start_s: i64 = 1704067200
+    for i in 0u64..n {
+        let fi = i.to_f64()
+        ts.push((start_s + i.to_i64() * 86400) * 1000000000)
+        rets.push(0.002 + 0.018 * std.f64.sin(fi * 0.45) + 0.005 * std.f64.cos(fi * 1.1))
+        bench.push(0.001 + 0.012 * std.f64.sin(fi * 0.45 + 0.2))
+    }
+    let rep = compute_quantstats_report(ts.view_of(), rets.view_of(), bench.view_of(), 252.0, 20)
+    assert rep.n_obs == 60 && rep.has_benchmark
+    assert vagus_core.approx_eq(rep.total_return, 0.175493233117009, 1e-10)
+    assert vagus_core.approx_eq(rep.sharpe, 3.330093371991811, 1e-10)
+    assert vagus_core.approx_eq(rep.sortino, 5.729513179645491, 1e-10)
+    assert vagus_core.approx_eq(rep.max_drawdown, -0.068539336663426, 1e-10)
+    assert vagus_core.approx_eq(rep.omega, 1.609402250194492, 1e-10)
+    assert vagus_core.approx_eq(rep.ulcer_index, 0.037912043780921, 1e-10)
+    assert vagus_core.approx_eq(rep.ulcer_performance_index, 4.628957334273919, 1e-10)
+    assert vagus_core.approx_eq(rep.tail_ratio, 1.343513101970069, 1e-10)
+    assert vagus_core.approx_eq(rep.kelly_criterion, 0.201947358653056, 1e-10)
+    assert vagus_core.approx_eq(rep.var_95, -0.019051469216990, 1e-7)
+    assert vagus_core.approx_eq(rep.cvar_95, -0.024598787409319, 1e-7)
+    assert vagus_core.approx_eq(rep.recovery_factor, 2.437926584547516, 1e-10)
+    assert vagus_core.approx_eq(rep.alpha, 0.123340958882135, 1e-10)
+    assert vagus_core.approx_eq(rep.beta, 1.463690351647862, 1e-10)
+    assert !rep.rolling_sharpe_valid[18] && rep.rolling_sharpe_valid[19]
+    assert vagus_core.approx_eq(rep.rolling_sharpe[19], 6.984096835220884, 1e-10)
+    assert vagus_core.approx_eq(rep.rolling_sharpe[59], 4.024311246103299, 1e-10)
+    assert rep.monthly_returns.len() == 1 && rep.monthly_returns[0].year == 2024
+    assert rep.monthly_returns[0].has_month[0] && rep.monthly_returns[0].has_month[1]
+}
+
+test "CV splitters enforce non-overlap, purge, and embargo invariants" {
+    let rf = split_rolling(100, 40, 20, 20)
+    assert rf.len() == 3
+    assert rf[0].train_spans[0].start == 0 && rf[0].train_spans[0].end == 40
+    assert rf[0].test_start == 40 && rf[0].test_end == 60
+    assert rf[2].train_spans[0].start == 40 && rf[2].test_end == 100
+
+    let ef = split_expanding(100, 40, 20, 20)
+    assert ef.len() == 3
+    assert ef[2].train_spans[0].start == 0 && ef[2].train_spans[0].end == 80
+    assert ef[2].test_start == 80 && ef[2].test_end == 100
+
+    let specs: [(u64, u64, u64, u64)] = [(0, 50, 50, 80), (10, 60, 60, 120)]
+    let rng = split_ranges(100, specs)
+    assert rng.len() == 2 && rng[1].test_end == 100
+
+    let pf = split_purged_embargo(100, 5, 3, 2)
+    assert pf.len() == 5
+    for f in pf {
+        for sp in f.train_spans {
+            // Pre-test span must stop at least purge_bars before test_start
+            if (sp.end <= f.test_start) {
+                assert sp.end + 3 <= f.test_start
+            } else {
+                // Post-test span must start at least embargo_bars after test_end
+                assert sp.start >= f.test_end + 2
+            }
+        }
+    }
+}

@@ -8,6 +8,7 @@ dependencies = [
     "vectorbt",
     "plotly<6",
     "backtrader",
+    "quantstats",
     "numpy>=1.26,<2.1",
     "pytest>=8.0",
 ]

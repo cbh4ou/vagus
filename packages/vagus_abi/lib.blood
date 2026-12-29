@@ -986,6 +986,144 @@ pub fn vagus_resample_json(input: [u8], mut out: [u8]) -> u64 {
     write_str_to_out(handle_resample_json(text), mut out)
 }
 
+pub fn handle_quantstats_json(req_text: str) -> str {
+    let raw = std.bytes.of_str(req_text)
+    try {
+        let c = std.json.Cursor.new(raw.view_of())
+        let timestamps: Vec<i64> = []
+        match c.opt_field("timestamps")? {
+            .Some(tc) => {
+                let arr = tc
+                loop {
+                    match arr.next_elem()? {
+                        .Some(item) => timestamps.push(item.as_i64()?),
+                        .None => break,
+                    }
+                }
+            },
+            .None => {},
+        }
+        let returns: Vec<f64> = []
+        match c.opt_field("returns")? {
+            .Some(rc) => {
+                let arr = rc
+                loop {
+                    match arr.next_elem()? {
+                        .Some(item) => returns.push(item.as_f64()?),
+                        .None => break,
+                    }
+                }
+            },
+            .None => fail vagus_core.CoreError.BadJson { msg: "missing returns array" },
+        }
+        let benchmark: Vec<f64> = []
+        match c.opt_field("benchmark")? {
+            .Some(bc) => {
+                let arr = bc
+                loop {
+                    match arr.next_elem()? {
+                        .Some(item) => benchmark.push(item.as_f64()?),
+                        .None => break,
+                    }
+                }
+            },
+            .None => {},
+        }
+        let periods = c.f64_or("annualization_bars", 252.0)?
+        let rw = c.u64_or("rolling_window", 126)?
+        let rep = vagus_stats.compute_quantstats_report(
+            timestamps.view_of(), returns.view_of(), benchmark.view_of(), periods, rw,
+        )
+        "{\"ok\":true,\"report\":${std.json.encode(rep)}}"
+    } catch {
+        std.json.Bad { .. } => json_err("invalid quantstats JSON request"),
+        vagus_core.CoreError.BadJson { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidSpec { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidData { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidRisk { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidVenue { msg } => json_err(msg),
+    }
+}
+
+@export("vagus_quantstats_json")
+pub fn vagus_quantstats_json(input: [u8], mut out: [u8]) -> u64 {
+    let text = utf8_from_slice(input) catch {
+        e => return write_str_to_out(json_err(core_err_msg(e)), mut out),
+    }
+    write_str_to_out(handle_quantstats_json(text), mut out)
+}
+
+pub fn handle_eval_weights_json(req_text: str) -> str {
+    let raw = std.bytes.of_str(req_text)
+    try {
+        let c = std.json.Cursor.new(raw.view_of())
+        let series_list: Vec<vagus_core.BarSeries> = match c.opt_field("dataset")? {
+            .Some(dc) => {
+                let mut_dc = dc
+                vagus_report.parse_dataset_cursor(mut mut_dc)?
+            },
+            .None => fail vagus_core.CoreError.BadJson { msg: "missing dataset field" },
+        }
+        let root_node = match c.opt_field("root")? {
+            .Some(rc) => {
+                let raw_bytes = rc.raw()?
+                let raw_root = utf8_from_slice(raw_bytes)?
+                vagus_engine.decode_strategy_node(raw_root)?
+            },
+            .None => match c.opt_field("strategy")? {
+                .Some(sc) => {
+                    let spec = vagus_report.parse_strategy_cursor(sc)?
+                    vagus_engine.compile_strategy_spec(spec)
+                },
+                .None => fail vagus_core.CoreError.BadJson { msg: "missing root or strategy field" },
+            },
+        }
+        let m = vagus_engine.build_market_view(series_list.view_of())
+        let cache = vagus_engine.build_indicator_cache(m, root_node)
+        let st = vagus_engine.eval_state_new()
+
+        let out = "{\"ok\":true,\"symbols\":["
+        for s in 0u64..m.n_syms {
+            if (s > 0) { out.push(",") }
+            out.push("\"${vagus_report.json_escape(m.symbols[s])}\"")
+        }
+        out.push("],\"timestamps\":[")
+        for t in 0u64..m.n_bars {
+            if (t > 0) { out.push(",") }
+            out.push("${m.timestamps[t]}")
+        }
+        out.push("],\"weights\":[")
+        for t in 0u64..m.n_bars {
+            if (t > 0) { out.push(",") }
+            let ev = vagus_engine.eval_node_at_cached(mut st, root_node, m, cache, t)
+            out.push("[")
+            for s in 0u64..m.n_syms {
+                if (s > 0) { out.push(",") }
+                let w = if (s < ev.weights.len()) { vagus_core.finite_or(ev.weights[s], 0.0) } else { 0.0 }
+                out.push("${w}")
+            }
+            out.push("]")
+        }
+        out.push("]}")
+        out
+    } catch {
+        std.json.Bad { .. } => json_err("invalid eval_weights JSON request"),
+        vagus_core.CoreError.BadJson { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidSpec { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidData { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidRisk { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidVenue { msg } => json_err(msg),
+    }
+}
+
+@export("vagus_eval_weights_json")
+pub fn vagus_eval_weights_json(input: [u8], mut out: [u8]) -> u64 {
+    let text = utf8_from_slice(input) catch {
+        e => return write_str_to_out(json_err(core_err_msg(e)), mut out),
+    }
+    write_str_to_out(handle_eval_weights_json(text), mut out)
+}
+
 test "abi ready" {
     assert abi_version() == 2u32 && vagus_engine.ready()
 }
