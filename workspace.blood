@@ -1,0 +1,15 @@
+Workspace {
+    toolchain: "0.0.26"
+    members: [
+        "packages/vagus_core",
+        "packages/vagus_signals",
+        "packages/vagus_risk",
+        "packages/vagus_engine",
+        "packages/vagus_stats",
+        "packages/vagus_report",
+        "packages/vagus_abi",
+        "packages/vagus_cli",
+        "packages/vagus_server",
+        "packages/vagus_mcp",
+    ]
+}

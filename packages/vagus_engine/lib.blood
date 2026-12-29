@@ -1,0 +1,9 @@
+namespace vagus_engine
+
+pub fn ready() -> bool {
+    vagus_core.schema_version() == "1.0" && vagus_signals.ready() && vagus_risk.ready()
+}
+
+test "engine ready" {
+    assert ready()
+}

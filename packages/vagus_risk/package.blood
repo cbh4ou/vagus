@@ -1,0 +1,8 @@
+Package {
+    name: "vagus_risk"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "vagus_core", source: .Path { path: "../vagus_core" }, caps: [] }
+    ]
+}

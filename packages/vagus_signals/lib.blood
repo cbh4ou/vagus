@@ -1,0 +1,9 @@
+namespace vagus_signals
+
+pub fn ready() -> bool {
+    vagus_core.schema_version() == "1.0"
+}
+
+test "signals ready" {
+    assert ready()
+}

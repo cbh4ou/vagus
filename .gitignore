@@ -1,0 +1,34 @@
+# Build outputs
+/target/
+/dist/
+/out/
+*.o
+*.a
+*.so
+*.dylib
+*.dll
+*.wasm
+*.exe
+
+# Blood caches & local stores
+/.blood/
+.blood-db/
+*.k2
+
+# OS / editor
+.DS_Store
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+
+# Local data / env (never commit secrets or local datasets)
+.env
+.env.*
+!.env.example
+*.local
+*.db
+*.db-wal
+*.db-shm
+/data/local/

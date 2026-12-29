@@ -1,0 +1,10 @@
+namespace vagus_mcp
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out("vagus_mcp 0.1.0 (schema ${vagus_core.schema_version()})\n")?
+        0u8
+    } catch {
+        std.sys.IoError { .. } => 1u8
+    }
+}
