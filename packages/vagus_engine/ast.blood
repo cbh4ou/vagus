@@ -220,14 +220,25 @@ fn compile_sleeve(sl: vagus_core.SleeveSpec, venues: [vagus_core.VenueRules]) ->
             net_bias_frac: 0.0,
             inverse_vol: inv_vol,
         }
-        let macro_ma = vagus_core.sleeve_param(sl, "macro_ma_len", 0.0).to_u64()
-        if (macro_ma >= 2) {
-            let anchor = sl.symbols[0].clone()
+        let gate_ma = param_alias(sl, "gate_sma_len", "macro_ma_len", 0.0).to_u64()
+        if (gate_ma >= 2) {
+            let gate_sym = sl.symbols[0].clone()
+            for kv in sl.params {
+                if (kv.key == "gate_use_btc" && kv.value > 0.5) {
+                    gate_sym = "BTC-USD"
+                }
+            }
+            // If gate_symbol exists as a venue symbol (e.g. BTC-USD), prefer it cleanly.
+            for vr in venues {
+                if (vr.symbol == "BTC-USD" && sl.id.contains("btc_gate")) {
+                    gate_sym = "BTC-USD"
+                }
+            }
             return .IfElse {
                 node_id: "${sl.id}_macro_gate",
-                lhs: .Close { symbol: anchor.clone() },
+                lhs: .Close { symbol: gate_sym.clone() },
                 op: .Gt,
-                rhs: .Sma { symbol: anchor, period: macro_ma },
+                rhs: .Sma { symbol: gate_sym, period: gate_ma },
                 hysteresis_pct: hyst,
                 true_label: "risk_on",
                 false_label: "defensive",

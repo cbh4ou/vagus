@@ -49,7 +49,7 @@
       <div id="disconnect-banner" class="notice-banner" hidden>
         <span>
           <strong>Data Inspector mode:</strong> no Blood engine connected. Displaying real
-          <code>examples/data/</code> market bars and <code>account_h5.json</code> snapshot — backtest &amp; MCPT require
+          <code>examples/data/</code> market bars and <code>account_sample.json</code> snapshot — backtest &amp; MCPT require
           <code>vagus serve</code> or <code>./vagus.wasm</code>.
         </span>
         <button id="btn-retry-connect" class="btn btn-sm" type="button">Retry connect</button>
@@ -261,7 +261,7 @@
             <section class="panel" aria-labelledby="alloc-heading">
               <div class="panel-head">
                 <h2 id="alloc-heading">Allocation &amp; exposure</h2>
-                <span id="alloc-tag" class="panel-tag">account_h5.json</span>
+                <span id="alloc-tag" class="panel-tag">account_sample.json</span>
               </div>
               <div id="alloc-bar" class="alloc-bar" aria-label="Allocation breakdown"></div>
               <table class="alloc-table">
@@ -278,20 +278,27 @@
 
             <section class="panel" aria-labelledby="perp-heading">
               <div class="panel-head">
-                <h2 id="perp-heading">Perp sleeve long / short</h2>
+                <h2 id="perp-heading">Active positions</h2>
                 <span id="perp-tag" class="panel-tag">Account snapshot</span>
               </div>
               <div class="svg-wrap">
-                <svg id="perp-svg" viewBox="0 0 420 198" role="img" aria-label="Diverging bar chart of long and short perpetual positions"></svg>
+                <svg id="perp-svg" viewBox="0 0 420 198" role="img" aria-label="Active spot or diverging perpetual positions"></svg>
               </div>
             </section>
           </div>
 
           <div class="row-2">
             <section class="panel" aria-labelledby="mcpt-heading">
-              <div class="panel-head">
-                <h2 id="mcpt-heading">MCPT null distribution</h2>
-                <span id="mcpt-tag" class="panel-tag">Anti-overfitting</span>
+              <div class="panel-head mcpt-head">
+                <div style="display:flex;align-items:baseline;gap:8px;flex-wrap:wrap">
+                  <h2 id="mcpt-heading">MCPT null distribution</h2>
+                  <span id="mcpt-time-badge" class="panel-tag live mono"></span>
+                </div>
+                <select id="mcpt-perms-select" class="perms-select mono" aria-label="MCPT permutations">
+                  <option value="50">50 perms</option>
+                  <option value="200" selected>200 perms</option>
+                  <option value="500">500 perms</option>
+                </select>
               </div>
 
               <div class="mcpt-box">

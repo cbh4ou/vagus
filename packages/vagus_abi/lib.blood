@@ -159,8 +159,16 @@ pub fn handle_plan_json(req_text: str) -> str {
         let venues: Vec<vagus_core.VenueRules> = spec.venues.clone()
         match c.opt_field("venues")? {
             .Some(vc) => {
-                let extra = vagus_report.parse_venue_rules_flex(std.text.from_utf8_slice(vc.raw()?) ?? "[]") catch {
-                    _ => []
+                let vbytes = vc.raw()?
+                let vraw = std.text.from_utf8_slice(vbytes) catch {
+                    std.Malformed { .. } => "[]"
+                }
+                let extra = vagus_report.parse_venue_rules_flex(vraw) catch {
+                    vagus_core.CoreError.BadJson { .. } => [],
+                    vagus_core.CoreError.InvalidSpec { .. } => [],
+                    vagus_core.CoreError.InvalidData { .. } => [],
+                    vagus_core.CoreError.InvalidRisk { .. } => [],
+                    vagus_core.CoreError.InvalidVenue { .. } => [],
                 }
                 if (!extra.is_empty()) {
                     venues = extra
@@ -300,7 +308,10 @@ pub fn handle_dashboard_svg_json(req_text: str) -> str {
     } catch {
         std.json.Bad { .. } => "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"600\" height=\"80\"><rect width=\"600\" height=\"80\" fill=\"#0b1018\"/><text x=\"20\" y=\"45\" fill=\"#f45866\" font-size=\"14\">Error: malformed dashboard request</text></svg>",
         vagus_core.CoreError.BadJson { msg } => "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"600\" height=\"80\"><rect width=\"600\" height=\"80\" fill=\"#0b1018\"/><text x=\"20\" y=\"45\" fill=\"#f45866\" font-size=\"14\">Error: ${vagus_report.xml_escape(msg)}</text></svg>",
-        _ => "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"600\" height=\"80\"><rect width=\"600\" height=\"80\" fill=\"#0b1018\"/><text x=\"20\" y=\"45\" fill=\"#f45866\" font-size=\"14\">Error rendering dashboard</text></svg>",
+        vagus_core.CoreError.InvalidSpec { msg } => "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"600\" height=\"80\"><rect width=\"600\" height=\"80\" fill=\"#0b1018\"/><text x=\"20\" y=\"45\" fill=\"#f45866\" font-size=\"14\">Error: ${vagus_report.xml_escape(msg)}</text></svg>",
+        vagus_core.CoreError.InvalidData { msg } => "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"600\" height=\"80\"><rect width=\"600\" height=\"80\" fill=\"#0b1018\"/><text x=\"20\" y=\"45\" fill=\"#f45866\" font-size=\"14\">Error: ${vagus_report.xml_escape(msg)}</text></svg>",
+        vagus_core.CoreError.InvalidRisk { msg } => "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"600\" height=\"80\"><rect width=\"600\" height=\"80\" fill=\"#0b1018\"/><text x=\"20\" y=\"45\" fill=\"#f45866\" font-size=\"14\">Error: ${vagus_report.xml_escape(msg)}</text></svg>",
+        vagus_core.CoreError.InvalidVenue { msg } => "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"600\" height=\"80\"><rect width=\"600\" height=\"80\" fill=\"#0b1018\"/><text x=\"20\" y=\"45\" fill=\"#f45866\" font-size=\"14\">Error: ${vagus_report.xml_escape(msg)}</text></svg>",
     }
 }
 
@@ -346,7 +357,10 @@ pub fn handle_tearsheet_md_json(req_text: str) -> str {
     } catch {
         std.json.Bad { .. } => "# Error\n\nMalformed tearsheet request JSON.\n",
         vagus_core.CoreError.BadJson { msg } => "# Error\n\n${msg}\n",
-        _ => "# Error\n\nFailed to render tearsheet.\n",
+        vagus_core.CoreError.InvalidSpec { msg } => "# Error\n\n${msg}\n",
+        vagus_core.CoreError.InvalidData { msg } => "# Error\n\n${msg}\n",
+        vagus_core.CoreError.InvalidRisk { msg } => "# Error\n\n${msg}\n",
+        vagus_core.CoreError.InvalidVenue { msg } => "# Error\n\n${msg}\n",
     }
 }
 
@@ -366,7 +380,10 @@ pub fn vagus_version(mut out: [u8]) -> u64 {
 pub fn vagus_validate_json(input: [u8], mut out: [u8]) -> u64 {
     let text = utf8_from_slice(input) catch {
         vagus_core.CoreError.BadJson { msg } => return write_str_to_out(json_err(msg), mut out),
-        _ => return write_str_to_out(json_err("invalid input"), mut out),
+        vagus_core.CoreError.InvalidSpec { msg } => return write_str_to_out(json_err(msg), mut out),
+        vagus_core.CoreError.InvalidData { msg } => return write_str_to_out(json_err(msg), mut out),
+        vagus_core.CoreError.InvalidRisk { msg } => return write_str_to_out(json_err(msg), mut out),
+        vagus_core.CoreError.InvalidVenue { msg } => return write_str_to_out(json_err(msg), mut out),
     }
     write_str_to_out(handle_validate_json(text), mut out)
 }
@@ -375,7 +392,10 @@ pub fn vagus_validate_json(input: [u8], mut out: [u8]) -> u64 {
 pub fn vagus_run_json(input: [u8], mut out: [u8]) -> u64 {
     let text = utf8_from_slice(input) catch {
         vagus_core.CoreError.BadJson { msg } => return write_str_to_out(json_err(msg), mut out),
-        _ => return write_str_to_out(json_err("invalid input"), mut out),
+        vagus_core.CoreError.InvalidSpec { msg } => return write_str_to_out(json_err(msg), mut out),
+        vagus_core.CoreError.InvalidData { msg } => return write_str_to_out(json_err(msg), mut out),
+        vagus_core.CoreError.InvalidRisk { msg } => return write_str_to_out(json_err(msg), mut out),
+        vagus_core.CoreError.InvalidVenue { msg } => return write_str_to_out(json_err(msg), mut out),
     }
     write_str_to_out(handle_run_json(text), mut out)
 }
@@ -384,7 +404,10 @@ pub fn vagus_run_json(input: [u8], mut out: [u8]) -> u64 {
 pub fn vagus_plan_json(input: [u8], mut out: [u8]) -> u64 {
     let text = utf8_from_slice(input) catch {
         vagus_core.CoreError.BadJson { msg } => return write_str_to_out(json_err(msg), mut out),
-        _ => return write_str_to_out(json_err("invalid input"), mut out),
+        vagus_core.CoreError.InvalidSpec { msg } => return write_str_to_out(json_err(msg), mut out),
+        vagus_core.CoreError.InvalidData { msg } => return write_str_to_out(json_err(msg), mut out),
+        vagus_core.CoreError.InvalidRisk { msg } => return write_str_to_out(json_err(msg), mut out),
+        vagus_core.CoreError.InvalidVenue { msg } => return write_str_to_out(json_err(msg), mut out),
     }
     write_str_to_out(handle_plan_json(text), mut out)
 }
@@ -392,7 +415,11 @@ pub fn vagus_plan_json(input: [u8], mut out: [u8]) -> u64 {
 @export("vagus_dashboard_svg_json")
 pub fn vagus_dashboard_svg_json(input: [u8], mut out: [u8]) -> u64 {
     let text = utf8_from_slice(input) catch {
-        _ => return write_str_to_out("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"600\" height=\"80\"><text x=\"20\" y=\"45\">Invalid UTF-8</text></svg>", mut out),
+        vagus_core.CoreError.BadJson { msg } => return write_str_to_out("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"600\" height=\"80\"><text x=\"20\" y=\"45\">${vagus_report.xml_escape(msg)}</text></svg>", mut out),
+        vagus_core.CoreError.InvalidSpec { msg } => return write_str_to_out("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"600\" height=\"80\"><text x=\"20\" y=\"45\">${vagus_report.xml_escape(msg)}</text></svg>", mut out),
+        vagus_core.CoreError.InvalidData { msg } => return write_str_to_out("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"600\" height=\"80\"><text x=\"20\" y=\"45\">${vagus_report.xml_escape(msg)}</text></svg>", mut out),
+        vagus_core.CoreError.InvalidRisk { msg } => return write_str_to_out("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"600\" height=\"80\"><text x=\"20\" y=\"45\">${vagus_report.xml_escape(msg)}</text></svg>", mut out),
+        vagus_core.CoreError.InvalidVenue { msg } => return write_str_to_out("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"600\" height=\"80\"><text x=\"20\" y=\"45\">${vagus_report.xml_escape(msg)}</text></svg>", mut out),
     }
     write_str_to_out(handle_dashboard_svg_json(text), mut out)
 }
@@ -400,7 +427,11 @@ pub fn vagus_dashboard_svg_json(input: [u8], mut out: [u8]) -> u64 {
 @export("vagus_tearsheet_md_json")
 pub fn vagus_tearsheet_md_json(input: [u8], mut out: [u8]) -> u64 {
     let text = utf8_from_slice(input) catch {
-        _ => return write_str_to_out("# Error\n\nInvalid UTF-8 input.\n", mut out),
+        vagus_core.CoreError.BadJson { msg } => return write_str_to_out("# Error\n\n${msg}\n", mut out),
+        vagus_core.CoreError.InvalidSpec { msg } => return write_str_to_out("# Error\n\n${msg}\n", mut out),
+        vagus_core.CoreError.InvalidData { msg } => return write_str_to_out("# Error\n\n${msg}\n", mut out),
+        vagus_core.CoreError.InvalidRisk { msg } => return write_str_to_out("# Error\n\n${msg}\n", mut out),
+        vagus_core.CoreError.InvalidVenue { msg } => return write_str_to_out("# Error\n\n${msg}\n", mut out),
     }
     write_str_to_out(handle_tearsheet_md_json(text), mut out)
 }

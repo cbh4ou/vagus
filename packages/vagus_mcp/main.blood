@@ -4,12 +4,13 @@ namespace vagus_mcp
 // stdout carries ONLY valid newline-delimited JSON-RPC 2.0 frames.
 // Diagnostic messages go strictly to stderr.
 
-fn write_jsonrpc_line(line: str) needs { std.sys.Stdio } {
+fn write_jsonrpc_line(line: str) -> bool needs { std.sys.Stdio } {
     let out = "${line}\n"
     try {
         std.sys.Stdio.write_out(out)?
+        true
     } catch {
-        std.sys.IoError { .. } => {},
+        std.sys.IoError { .. } => false,
     }
 }
 
@@ -32,6 +33,41 @@ fn data_dir() -> str needs { std.sys.Env } {
     std.sys.Env.var("VAGUS_DATA_DIR") ?? "examples/data"
 }
 
+fn sort_str_asc(items: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in items {
+        out.push(s.clone())
+    }
+    let n = out.len()
+    for i in 0u64..n {
+        let min_i = i
+        for j in (i + 1)..n {
+            if (out[j] < out[min_i]) {
+                min_i = j
+            }
+        }
+        if (min_i != i) {
+            let tmp = out[i].clone()
+            out[i] = out[min_i].clone()
+            out[min_i] = tmp
+        }
+    }
+    out
+}
+
+fn discover_preset_files(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let found: Vec<str> = []
+    let entries = std.sys.Fs.list(dir) catch {
+        std.sys.IoError { .. } => return [],
+    }
+    for e in entries {
+        if (e.name.ends_with(".json")) {
+            found.push(e.name.clone())
+        }
+    }
+    sort_str_asc(found.view_of())
+}
+
 fn jsonrpc_ok(id_raw: str, result_json: str) -> str {
     "{\"jsonrpc\":\"2.0\",\"id\":${id_raw},\"result\":${result_json}}"
 }
@@ -46,6 +82,16 @@ fn tool_result_text(text: str, is_error: bool) -> str {
         "{\"content\":[{\"type\":\"text\",\"text\":\"${escaped}\"}],\"isError\":true}"
     } else {
         "{\"content\":[{\"type\":\"text\",\"text\":\"${escaped}\"}]}"
+    }
+}
+
+fn core_err_msg(err: vagus_core.CoreError) -> str {
+    match err {
+        vagus_core.CoreError.BadJson { msg } => msg.clone(),
+        vagus_core.CoreError.InvalidSpec { msg } => msg.clone(),
+        vagus_core.CoreError.InvalidData { msg } => msg.clone(),
+        vagus_core.CoreError.InvalidRisk { msg } => msg.clone(),
+        vagus_core.CoreError.InvalidVenue { msg } => msg.clone(),
     }
 }
 
@@ -64,11 +110,25 @@ fn tools_list_json() -> str {
 
 fn default_dataset_for_strategy(spec_id: str) -> str needs { std.sys.Env } {
     let dir = data_dir()
-    if (spec_id.contains("tradfi_dual") || spec_id.contains("etf")) {
-        "${dir}/tradfi_etfs.jsonl"
+    if (spec_id.contains("tradfi") || spec_id.contains("etf")) {
+        "${dir}/tradfi_etfs_real.jsonl"
     } else {
-        "${dir}/crypto_tradfi_multi.jsonl"
+        "${dir}/crypto_spot_real.jsonl"
     }
+}
+
+fn default_preset_path() -> str needs { std.sys.Fs, std.sys.Env } {
+    let dir = presets_dir()
+    let primary = "${dir}/crypto_binary_trend_rotation.json"
+    let has_primary = std.sys.Fs.exists(primary) catch { std.sys.IoError { .. } => false }
+    if (has_primary) {
+        return primary
+    }
+    let files = discover_preset_files(dir)
+    if (!files.is_empty()) {
+        return "${dir}/${files[0]}"
+    }
+    "${dir}/tradfi_dual_momentum.json"
 }
 
 fn resolve_strategy_arg(args: std.json.Cursor) -> (vagus_core.StrategySpec, str) needs { std.sys.Fs, std.sys.Env } fails { vagus_core.CoreError } {
@@ -93,15 +153,17 @@ fn resolve_strategy_arg(args: std.json.Cursor) -> (vagus_core.StrategySpec, str)
             let text = read_text_file(path)?
             return (vagus_report.parse_strategy_spec_flex(text)?, text)
         }
-        let preset = args.str_or("preset", "h5_spot_perp_ls")?
-        let full = "${presets_dir()}/${preset}.json"
+        let preset = args.str_or("preset", "")?
+        let full = if (!preset.is_empty()) { "${presets_dir()}/${preset}.json" } else { default_preset_path() }
         let text = read_text_file(full)?
         (vagus_report.parse_strategy_spec_flex(text)?, text)
     } catch {
         std.json.Bad { .. } => fail .BadJson { msg: "invalid strategy argument" },
         vagus_core.CoreError.BadJson { msg } => fail .BadJson { msg: msg },
+        vagus_core.CoreError.InvalidSpec { msg } => fail .InvalidSpec { msg: msg },
         vagus_core.CoreError.InvalidData { msg } => fail .InvalidData { msg: msg },
-        _ => fail .BadJson { msg: "failed to load strategy" },
+        vagus_core.CoreError.InvalidRisk { msg } => fail .InvalidRisk { msg: msg },
+        vagus_core.CoreError.InvalidVenue { msg } => fail .InvalidVenue { msg: msg },
     }
 }
 
@@ -125,8 +187,10 @@ fn resolve_dataset_arg(args: std.json.Cursor, spec_id: str) -> Vec<vagus_core.Ba
     } catch {
         std.json.Bad { .. } => fail .BadJson { msg: "invalid dataset argument" },
         vagus_core.CoreError.BadJson { msg } => fail .BadJson { msg: msg },
+        vagus_core.CoreError.InvalidSpec { msg } => fail .InvalidSpec { msg: msg },
         vagus_core.CoreError.InvalidData { msg } => fail .InvalidData { msg: msg },
-        _ => fail .BadJson { msg: "failed to load dataset" },
+        vagus_core.CoreError.InvalidRisk { msg } => fail .InvalidRisk { msg: msg },
+        vagus_core.CoreError.InvalidVenue { msg } => fail .InvalidVenue { msg: msg },
     }
 }
 
@@ -147,7 +211,7 @@ fn resolve_account_arg(args: std.json.Cursor, fallback_equity: f64) -> (vagus_co
             let text = read_text_file(path)?
             return vagus_report.parse_account_state_flex(text)?
         }
-        let def_acct = "${data_dir()}/account_h5.json"
+        let def_acct = "${data_dir()}/account_sample.json"
         if (std.sys.Fs.exists(def_acct) ?? false) {
             let text = read_text_file(def_acct)?
             return vagus_report.parse_account_state_flex(text)?
@@ -156,28 +220,45 @@ fn resolve_account_arg(args: std.json.Cursor, fallback_equity: f64) -> (vagus_co
     } catch {
         std.json.Bad { .. } => fail .BadJson { msg: "invalid account argument" },
         vagus_core.CoreError.BadJson { msg } => fail .BadJson { msg: msg },
+        vagus_core.CoreError.InvalidSpec { msg } => fail .InvalidSpec { msg: msg },
         vagus_core.CoreError.InvalidData { msg } => fail .InvalidData { msg: msg },
-        _ => fail .BadJson { msg: "failed to load account" },
+        vagus_core.CoreError.InvalidRisk { msg } => fail .InvalidRisk { msg: msg },
+        vagus_core.CoreError.InvalidVenue { msg } => fail .InvalidVenue { msg: msg },
     }
+}
+
+fn read_preset_summary(path: str) -> Option<str> needs { std.sys.Fs } {
+    let text = read_text_file(path) catch {
+        vagus_core.CoreError.InvalidData { .. } => return .None,
+        vagus_core.CoreError.BadJson { .. } => return .None,
+        vagus_core.CoreError.InvalidSpec { .. } => return .None,
+        vagus_core.CoreError.InvalidRisk { .. } => return .None,
+        vagus_core.CoreError.InvalidVenue { .. } => return .None,
+    }
+    let spec_res = vagus_report.parse_strategy_spec_flex(text) catch {
+        vagus_core.CoreError.BadJson { .. } => return .None,
+        vagus_core.CoreError.InvalidData { .. } => return .None,
+        vagus_core.CoreError.InvalidSpec { .. } => return .None,
+        vagus_core.CoreError.InvalidRisk { .. } => return .None,
+        vagus_core.CoreError.InvalidVenue { .. } => return .None,
+    }
+    .Some("{\"id\":\"${vagus_report.json_escape(spec_res.id)}\",\"name\":\"${vagus_report.json_escape(spec_res.name)}\",\"timeframe\":\"${vagus_report.json_escape(spec_res.timeframe)}\",\"path\":\"${vagus_report.json_escape(path)}\",\"sleeves\":${spec_res.sleeves.len()}}")
 }
 
 fn call_list_presets() -> str needs { std.sys.Fs, std.sys.Env } {
     let dir = presets_dir()
-    let files = [
-        "h5_spot_perp_ls.json",
-        "tradfi_dual_momentum.json",
-        "macro_3state_rotation.json",
-    ]
+    let files = discover_preset_files(dir)
     let out = "["
     let first = true
     for f in files {
-        let p = "${dir}/${f}"
-        let ok_text = read_text_file(p) catch { _ => "" }
-        if (ok_text.is_empty()) { continue }
-        let spec_res = vagus_report.parse_strategy_spec_flex(ok_text) catch { _ => continue }
-        if (!first) { out.push(",") }
-        first = false
-        out.push("{\"id\":\"${vagus_report.json_escape(spec_res.id)}\",\"name\":\"${vagus_report.json_escape(spec_res.name)}\",\"timeframe\":\"${vagus_report.json_escape(spec_res.timeframe)}\",\"path\":\"${vagus_report.json_escape(p)}\",\"sleeves\":${spec_res.sleeves.len()}}")
+        match read_preset_summary("${dir}/${f}") {
+            .Some(item) => {
+                if (!first) { out.push(",") }
+                first = false
+                out.push(item)
+            },
+            .None => {},
+        }
     }
     out.push("]")
     tool_result_text(out, false)
@@ -193,11 +274,7 @@ fn call_tool(name: str, args: std.json.Cursor) -> str needs { std.sys.Fs, std.sy
             vagus_core.validate_strategy_spec(spec)?
             return tool_result_text("{\"ok\":true,\"id\":\"${vagus_report.json_escape(spec.id)}\",\"schema_version\":\"${vagus_core.SCHEMA_VERSION}\",\"sleeves\":${spec.sleeves.len()},\"venues\":${spec.venues.len()}}", false)
         } catch {
-            vagus_core.CoreError.BadJson { msg } => return tool_result_text("{\"ok\":false,\"error\":\"${vagus_report.json_escape(msg)}\"}", true),
-            vagus_core.CoreError.InvalidSpec { msg } => return tool_result_text("{\"ok\":false,\"error\":\"${vagus_report.json_escape(msg)}\"}", true),
-            vagus_core.CoreError.InvalidRisk { msg } => return tool_result_text("{\"ok\":false,\"error\":\"${vagus_report.json_escape(msg)}\"}", true),
-            vagus_core.CoreError.InvalidVenue { msg } => return tool_result_text("{\"ok\":false,\"error\":\"${vagus_report.json_escape(msg)}\"}", true),
-            vagus_core.CoreError.InvalidData { msg } => return tool_result_text("{\"ok\":false,\"error\":\"${vagus_report.json_escape(msg)}\"}", true),
+            e => return tool_result_text("{\"ok\":false,\"error\":\"${vagus_report.json_escape(core_err_msg(e))}\"}", true),
         }
     }
     if (name == "run_backtest") {
@@ -205,7 +282,7 @@ fn call_tool(name: str, args: std.json.Cursor) -> str needs { std.sys.Fs, std.sy
             let (spec, raw_spec) = resolve_strategy_arg(args)?
             let ds = resolve_dataset_arg(args, spec.id)?
             let bt = vagus_engine.run_backtest(spec, ds.view_of())
-            let perms = args.u64_or("permutations", 0) catch { _ => 0 }
+            let perms = args.u64_or("permutations", 0) catch { std.json.Bad { .. } => 0 }
             let mcpt_json = "null"
             if (perms > 0) {
                 let cfg = vagus_report.parse_mcpt_config_flex(raw_spec)
@@ -215,9 +292,7 @@ fn call_tool(name: str, args: std.json.Cursor) -> str needs { std.sys.Fs, std.sy
             let payload = "{\"backtest\":${vagus_core.encode_backtest_result(bt)},\"mcpt\":${mcpt_json}}"
             return tool_result_text(payload, false)
         } catch {
-            vagus_core.CoreError.BadJson { msg } => return tool_result_text(msg, true),
-            vagus_core.CoreError.InvalidData { msg } => return tool_result_text(msg, true),
-            _ => return tool_result_text("run_backtest failed", true),
+            e => return tool_result_text(core_err_msg(e), true),
         }
     }
     if (name == "run_mcpt") {
@@ -225,28 +300,32 @@ fn call_tool(name: str, args: std.json.Cursor) -> str needs { std.sys.Fs, std.sy
             let (spec, raw_spec) = resolve_strategy_arg(args)?
             let ds = resolve_dataset_arg(args, spec.id)?
             let cfg = vagus_report.parse_mcpt_config_flex(raw_spec)
-            let perms = args.u64_or("permutations", cfg.permutations) catch { _ => 100 }
-            let seed = args.u64_or("seed", cfg.seed) catch { _ => cfg.seed }
-            let block_size = args.u64_or("block_size", cfg.block_size) catch { _ => cfg.block_size }
-            let metric = args.str_or("metric", cfg.metric) catch { _ => cfg.metric }
-            let alpha = args.f64_or("alpha", cfg.alpha) catch { _ => cfg.alpha }
+            let perms = args.u64_or("permutations", cfg.permutations) catch { std.json.Bad { .. } => 100 }
+            let seed = args.u64_or("seed", cfg.seed) catch { std.json.Bad { .. } => cfg.seed }
+            let block_size = args.u64_or("block_size", cfg.block_size) catch { std.json.Bad { .. } => cfg.block_size }
+            let metric = args.str_or("metric", cfg.metric) catch { std.json.Bad { .. } => cfg.metric }
+            let alpha = args.f64_or("alpha", cfg.alpha) catch { std.json.Bad { .. } => cfg.alpha }
             let mr = vagus_stats.run_is_mcpt(spec, ds.view_of(), perms, seed, block_size, metric, alpha)
             return tool_result_text(vagus_core.encode_mcpt_result(mr), false)
         } catch {
-            vagus_core.CoreError.BadJson { msg } => return tool_result_text(msg, true),
-            vagus_core.CoreError.InvalidData { msg } => return tool_result_text(msg, true),
-            _ => return tool_result_text("run_mcpt failed", true),
+            e => return tool_result_text(core_err_msg(e), true),
         }
     }
     if (name == "plan_rebalance") {
         try {
             let (spec, _raw) = resolve_strategy_arg(args)?
             let (acct, acct_ks) = resolve_account_arg(args, spec.initial_equity)?
-            let ks = args.bool_or("kill_switch", false) catch { _ => false }
+            let ks = args.bool_or("kill_switch", false) catch { std.json.Bad { .. } => false }
             if (ks || acct_ks) {
                 spec.risk.kill_switch = true
             }
-            let ds = resolve_dataset_arg(args, spec.id) catch { _ => [] }
+            let ds = resolve_dataset_arg(args, spec.id) catch {
+                vagus_core.CoreError.BadJson { .. } => [],
+                vagus_core.CoreError.InvalidData { .. } => [],
+                vagus_core.CoreError.InvalidSpec { .. } => [],
+                vagus_core.CoreError.InvalidRisk { .. } => [],
+                vagus_core.CoreError.InvalidVenue { .. } => [],
+            }
             let (ds_syms, ds_prices, ds_ts) = vagus_report.latest_prices_from_dataset(ds.view_of())
             let (tgt_syms, tgt_weights) = vagus_report.compute_default_target_weights(spec)
             let ref_prices: Vec<f64> = []
@@ -267,16 +346,14 @@ fn call_tool(name: str, args: std.json.Cursor) -> str needs { std.sys.Fs, std.sy
             let plan = vagus_risk.plan_rebalance(spec.id, as_of, acct, tgt_syms.view_of(), tgt_weights.view_of(), ref_prices.view_of(), spec.venues.view_of(), spec.risk)
             return tool_result_text(vagus_core.encode_execution_plan(plan), false)
         } catch {
-            vagus_core.CoreError.BadJson { msg } => return tool_result_text(msg, true),
-            vagus_core.CoreError.InvalidData { msg } => return tool_result_text(msg, true),
-            _ => return tool_result_text("plan_rebalance failed", true),
+            e => return tool_result_text(core_err_msg(e), true),
         }
     }
     if (name == "render_dashboard_svg") {
         try {
             let (spec, _raw) = resolve_strategy_arg(args)?
             let ds = resolve_dataset_arg(args, spec.id)?
-            let ks = args.bool_or("kill_switch", false) catch { _ => false }
+            let ks = args.bool_or("kill_switch", false) catch { std.json.Bad { .. } => false }
             if (ks) {
                 spec.risk.kill_switch = true
             }
@@ -288,16 +365,18 @@ fn call_tool(name: str, args: std.json.Cursor) -> str needs { std.sys.Fs, std.sy
                 ref_prices.push(vagus_report.find_f64_by_sym(latest_syms.view_of(), latest_prices.view_of(), sym, 1.0))
             }
             let (acct, _aks) = resolve_account_arg(args, bt.final_account.equity) catch {
-                _ => (bt.final_account.clone(), false)
+                vagus_core.CoreError.BadJson { .. } => (bt.final_account.clone(), false),
+                vagus_core.CoreError.InvalidData { .. } => (bt.final_account.clone(), false),
+                vagus_core.CoreError.InvalidSpec { .. } => (bt.final_account.clone(), false),
+                vagus_core.CoreError.InvalidRisk { .. } => (bt.final_account.clone(), false),
+                vagus_core.CoreError.InvalidVenue { .. } => (bt.final_account.clone(), false),
             }
             let as_of = if (acct.as_of_ts_ns > 0) { acct.as_of_ts_ns } else { latest_ts }
             let plan = vagus_risk.plan_rebalance(spec.id, as_of, acct, tgt_syms.view_of(), tgt_weights.view_of(), ref_prices.view_of(), spec.venues.view_of(), spec.risk)
             let svg = vagus_report.render_dashboard_svg(spec, bt, .None, .Some(plan))
             return tool_result_text(svg, false)
         } catch {
-            vagus_core.CoreError.BadJson { msg } => return tool_result_text(msg, true),
-            vagus_core.CoreError.InvalidData { msg } => return tool_result_text(msg, true),
-            _ => return tool_result_text("render_dashboard_svg failed", true),
+            e => return tool_result_text(core_err_msg(e), true),
         }
     }
     tool_result_text("unknown tool: ${name}", true)
@@ -313,7 +392,10 @@ fn handle_request_line(line: str) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio
         let c = std.json.Cursor.new(raw.view_of())
         let method = c.str_or("method", "")?
         let id_raw = match c.opt_field("id")? {
-            .Some(idc) => std.text.from_utf8_slice(idc.raw()?) catch { _ => "null" },
+            .Some(idc) => {
+                let ib = idc.raw()?
+                std.text.from_utf8_slice(ib) catch { std.Malformed { .. } => "null" }
+            },
             .None => "",
         }
         // Notifications have no id; do not reply.
@@ -322,15 +404,15 @@ fn handle_request_line(line: str) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio
         }
         if (method == "initialize") {
             let resp = "{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"vagus-mcp\",\"version\":\"0.1.0\"}}"
-            write_jsonrpc_line(jsonrpc_ok(id_raw, resp))
+            let _wrote = write_jsonrpc_line(jsonrpc_ok(id_raw, resp))
             return
         }
         if (method == "ping") {
-            write_jsonrpc_line(jsonrpc_ok(id_raw, "{}"))
+            let _wrote = write_jsonrpc_line(jsonrpc_ok(id_raw, "{}"))
             return
         }
         if (method == "tools/list") {
-            write_jsonrpc_line(jsonrpc_ok(id_raw, tools_list_json()))
+            let _wrote = write_jsonrpc_line(jsonrpc_ok(id_raw, tools_list_json()))
             return
         }
         if (method == "tools/call") {
@@ -343,19 +425,19 @@ fn handle_request_line(line: str) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio
                         .None => std.json.Cursor.new(empty_raw.view_of()),
                     }
                     let res = call_tool(tname, args_c)
-                    write_jsonrpc_line(jsonrpc_ok(id_raw, res))
+                    let _wrote = write_jsonrpc_line(jsonrpc_ok(id_raw, res))
                 },
                 .None => {
-                    write_jsonrpc_line(jsonrpc_err(id_raw, -32602, "missing params"))
+                    let _wrote = write_jsonrpc_line(jsonrpc_err(id_raw, -32602, "missing params"))
                 },
             }
             return
         }
-        write_jsonrpc_line(jsonrpc_err(id_raw, -32601, "method not found: ${method}"))
+        let _wrote = write_jsonrpc_line(jsonrpc_err(id_raw, -32601, "method not found: ${method}"))
     } catch {
         std.json.Bad { .. } => {
             log_err("parse error on input line")
-            write_jsonrpc_line(jsonrpc_err("null", -32700, "parse error"))
+            let _wrote = write_jsonrpc_line(jsonrpc_err("null", -32700, "parse error"))
         },
     }
 }
@@ -377,18 +459,17 @@ pub fn run_mcp_stdio() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
         }
         let text = std.text.from_utf8_lossy(chunk.view_of())
         pending.push(text)
-        // Dispatch all complete newline-delimited frames.
         loop {
-            let nl: Option<u64> = .None
-            let plen = pending.len()
-            for i in 0u64..plen {
+            let nl: Option<u64> = for i in 0u64..pending.len() {
                 if (pending.byte(i) == 10u8) {
-                    nl = .Some(i)
-                    break
+                    break .Some(i)
                 }
+            } else {
+                .None
             }
             match nl {
                 .Some(pos) => {
+                    let plen = pending.len()
                     let line = pending[0u64..pos].clone()
                     let rest = if (pos + 1 < plen) { pending[pos + 1..plen].clone() } else { "" }
                     pending = rest
