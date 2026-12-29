@@ -34,6 +34,8 @@
 *.db-shm
 /data/local/
 
-# Python cache
+# Python cache & parity venv
 __pycache__/
 *.pyc
+parity/.venv/
+parity/.pytest_cache/

@@ -1,0 +1,10 @@
+[project]
+name = "vagus-parity"
+version = "0.1.0"
+description = "Cross-OSS parity and causality test suite for Vagus"
+requires-python = ">=3.11"
+dependencies = [
+    "TA-Lib>=0.6.3",
+    "numpy>=1.26",
+    "pytest>=8.0",
+]

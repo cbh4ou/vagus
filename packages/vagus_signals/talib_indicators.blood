@@ -1,0 +1,778 @@
+namespace vagus_signals
+
+// Batch causal TA-Lib-parity indicator kernels with explicit valid masks
+// so nested Expr compositions preserve exact warmup/begIdx semantics.
+
+pub struct SignalSeries {
+    pub values: Vec<f64>,
+    pub valid: Vec<bool>,
+}
+
+pub fn signal_series_empty(n: u64) -> SignalSeries {
+    SignalSeries { values: Vec.filled(n, 0.0), valid: Vec.filled(n, false) }
+}
+
+pub fn signal_series_const(n: u64, value: f64) -> SignalSeries {
+    let ok = vagus_core.is_finite(value)
+    SignalSeries { values: Vec.filled(n, if (ok) { value } else { 0.0 }), valid: Vec.filled(n, ok) }
+}
+
+fn first_valid_idx(valid: [bool]) -> Option<u64> {
+    for i in 0u64..valid.len() {
+        if (valid[i]) { return .Some(i) }
+    }
+    .None
+}
+
+fn exact_window_mean(vals: [f64], start: u64, end_excl: u64) -> f64 {
+    let sum = 0.0
+    let c = 0.0
+    for i in start..end_excl {
+        // Neumaier compensated summation for full precision across large prices.
+        let x = vals[i]
+        let t = sum + x
+        if (vagus_core.abs_f64(sum) >= vagus_core.abs_f64(x)) {
+            c += (sum - t) + x
+        } else {
+            c += (x - t) + sum
+        }
+        sum = t
+    }
+    (sum + c) / (end_excl - start).to_f64()
+}
+
+pub fn series_sma(s: SignalSeries, period: u64) -> SignalSeries {
+    let n = s.values.len()
+    let out = signal_series_empty(n)
+    let p = if (period < 1) { 1 } else { period }
+    let .Some(start) = first_valid_idx(s.valid.view_of()) else { return out }
+    if (start + p > n) { return out }
+    for t in (start + p - 1)..n {
+        let all_ok = for k in (t + 1 - p)..=t {
+            if (!s.valid[k]) { break false }
+        } else {
+            true
+        }
+        if (all_ok) {
+            let m = exact_window_mean(s.values.view_of(), t + 1 - p, t + 1)
+            out.values[t] = m
+            out.valid[t] = vagus_core.is_finite(m)
+        }
+    }
+    out
+}
+
+pub fn series_sum(s: SignalSeries, period: u64) -> SignalSeries {
+    let n = s.values.len()
+    let out = signal_series_empty(n)
+    let p = if (period < 1) { 1 } else { period }
+    let .Some(start) = first_valid_idx(s.valid.view_of()) else { return out }
+    if (start + p > n) { return out }
+    for t in (start + p - 1)..n {
+        let all_ok = true
+        let sum = 0.0
+        let c = 0.0
+        for k in (t + 1 - p)..=t {
+            if (!s.valid[k]) {
+                all_ok = false
+                break
+            }
+            let x = s.values[k]
+            let tmp = sum + x
+            if (vagus_core.abs_f64(sum) >= vagus_core.abs_f64(x)) {
+                c += (sum - tmp) + x
+            } else {
+                c += (x - tmp) + sum
+            }
+            sum = tmp
+        }
+        if (all_ok) {
+            let v = sum + c
+            out.values[t] = v
+            out.valid[t] = vagus_core.is_finite(v)
+        }
+    }
+    out
+}
+
+pub fn series_ema(s: SignalSeries, period: u64, talib_compat: bool) -> SignalSeries {
+    let n = s.values.len()
+    let out = signal_series_empty(n)
+    let p = if (period < 1) { 1 } else { period }
+    let .Some(start) = first_valid_idx(s.valid.view_of()) else { return out }
+    let alpha = 2.0 / (p.to_f64() + 1.0)
+    if (talib_compat) {
+        if (start + p > n) { return out }
+        let seed = exact_window_mean(s.values.view_of(), start, start + p)
+        let prev = seed
+        let beg = start + p - 1
+        out.values[beg] = prev
+        out.valid[beg] = true
+        for t in (beg + 1)..n {
+            if (s.valid[t]) {
+                prev = (s.values[t] - prev) * alpha + prev
+                out.values[t] = prev
+                out.valid[t] = true
+            }
+        }
+    } else {
+        let prev = s.values[start]
+        out.values[start] = prev
+        out.valid[start] = true
+        for t in (start + 1)..n {
+            if (s.valid[t]) {
+                prev = (s.values[t] - prev) * alpha + prev
+                out.values[t] = prev
+                out.valid[t] = true
+            }
+        }
+    }
+    out
+}
+
+pub fn series_wma(s: SignalSeries, period: u64) -> SignalSeries {
+    let n = s.values.len()
+    let out = signal_series_empty(n)
+    let p = if (period < 1) { 1 } else { period }
+    let .Some(start) = first_valid_idx(s.valid.view_of()) else { return out }
+    if (start + p > n) { return out }
+    let denom = (p * (p + 1) / 2).to_f64()
+    for t in (start + p - 1)..n {
+        let all_ok = true
+        let num = 0.0
+        let base = t + 1 - p
+        for i in 0u64..p {
+            if (!s.valid[base + i]) {
+                all_ok = false
+                break
+            }
+            num += s.values[base + i] * (i + 1).to_f64()
+        }
+        if (all_ok) {
+            out.values[t] = num / denom
+            out.valid[t] = true
+        }
+    }
+    out
+}
+
+pub fn series_hma(s: SignalSeries, period: u64) -> SignalSeries {
+    let n = s.values.len()
+    let p = if (period < 2) { 2 } else { period }
+    let half = p / 2
+    if (half < 1) { half = 1 }
+    let sq = std.f64.round(std.f64.sqrt(p.to_f64())).to_u64()
+    if (sq < 1) { sq = 1 }
+    let wh = series_wma(s, half)
+    let wf = series_wma(s, p)
+    let diff = signal_series_empty(n)
+    for t in 0u64..n {
+        if (wh.valid[t] && wf.valid[t]) {
+            diff.values[t] = 2.0 * wh.values[t] - wf.values[t]
+            diff.valid[t] = true
+        }
+    }
+    series_wma(diff, sq)
+}
+
+pub fn series_rsi(s: SignalSeries, period: u64) -> SignalSeries {
+    let n = s.values.len()
+    let out = signal_series_empty(n)
+    let p = if (period < 1) { 1 } else { period }
+    let .Some(start) = first_valid_idx(s.valid.view_of()) else { return out }
+    if (start + p >= n) { return out }
+    let pf = p.to_f64()
+    let prev_gain = 0.0
+    let prev_loss = 0.0
+    let prev_px = s.values[start]
+    for t in (start + 1)..=(start + p) {
+        let cur = s.values[t]
+        let diff = cur - prev_px
+        prev_px = cur
+        if (diff > 0.0) { prev_gain += diff } else if (diff < 0.0) { prev_loss -= diff }
+    }
+    prev_gain = prev_gain / pf
+    prev_loss = prev_loss / pf
+    let beg = start + p
+    let denom0 = prev_gain + prev_loss
+    out.values[beg] = if (denom0 > 0.0) { 100.0 * (prev_gain / denom0) } else { 0.0 }
+    out.valid[beg] = true
+    for t in (beg + 1)..n {
+        if (!s.valid[t]) { continue }
+        let cur = s.values[t]
+        let diff = cur - prev_px
+        prev_px = cur
+        prev_gain = (prev_gain * (pf - 1.0)) / pf
+        prev_loss = (prev_loss * (pf - 1.0)) / pf
+        if (diff > 0.0) {
+            prev_gain += diff / pf
+        } else if (diff < 0.0) {
+            prev_loss -= diff / pf
+        }
+        let denom = prev_gain + prev_loss
+        out.values[t] = if (denom > 0.0) { 100.0 * (prev_gain / denom) } else { 0.0 }
+        out.valid[t] = true
+    }
+    out
+}
+
+pub fn series_var(s: SignalSeries, period: u64, ddof0: bool) -> SignalSeries {
+    let n = s.values.len()
+    let out = signal_series_empty(n)
+    let p = if (period < 1) { 1 } else { period }
+    if (!ddof0 && p < 2) { return out }
+    let .Some(start) = first_valid_idx(s.valid.view_of()) else { return out }
+    if (start + p > n) { return out }
+    let denom = if (ddof0) { p.to_f64() } else { (p - 1).to_f64() }
+    for t in (start + p - 1)..n {
+        let base = t + 1 - p
+        let all_ok = for k in base..=t {
+            if (!s.valid[k]) { break false }
+        } else {
+            true
+        }
+        if (all_ok) {
+            let m = exact_window_mean(s.values.view_of(), base, t + 1)
+            let acc = 0.0
+            let c = 0.0
+            for k in base..=t {
+                let d = s.values[k] - m
+                let sq = d * d
+                let tmp = acc + sq
+                if (vagus_core.abs_f64(acc) >= vagus_core.abs_f64(sq)) {
+                    c += (acc - tmp) + sq
+                } else {
+                    c += (sq - tmp) + acc
+                }
+                acc = tmp
+            }
+            let v = (acc + c) / denom
+            out.values[t] = if (v < 0.0) { 0.0 } else { v }
+            out.valid[t] = true
+        }
+    }
+    out
+}
+
+pub fn series_stddev(s: SignalSeries, period: u64, ddof0: bool) -> SignalSeries {
+    let v = series_var(s, period, ddof0)
+    let n = v.values.len()
+    for t in 0u64..n {
+        if (v.valid[t]) {
+            v.values[t] = if (v.values[t] <= 0.0) { 0.0 } else { std.f64.sqrt(v.values[t]) }
+        }
+    }
+    v
+}
+
+pub fn series_zscore(s: SignalSeries, period: u64) -> SignalSeries {
+    let n = s.values.len()
+    let out = signal_series_empty(n)
+    let p = if (period < 2) { 2 } else { period }
+    let sm = series_sma(s, p)
+    let sd = series_stddev(s, p, false)
+    for t in 0u64..n {
+        if (sm.valid[t] && sd.valid[t]) {
+            out.values[t] = if (sd.values[t] <= 1e-15) { 0.0 } else { (s.values[t] - sm.values[t]) / sd.values[t] }
+            out.valid[t] = true
+        }
+    }
+    out
+}
+
+pub fn series_pct_rank(s: SignalSeries, period: u64) -> SignalSeries {
+    let n = s.values.len()
+    let out = signal_series_empty(n)
+    let p = if (period < 2) { 2 } else { period }
+    let .Some(start) = first_valid_idx(s.valid.view_of()) else { return out }
+    if (start + p > n) { return out }
+    for t in (start + p - 1)..n {
+        let base = t + 1 - p
+        let all_ok = true
+        let cur = s.values[t]
+        let le: u64 = 0
+        for k in base..=t {
+            if (!s.valid[k]) {
+                all_ok = false
+                break
+            }
+            if (s.values[k] <= cur) { le += 1 }
+        }
+        if (all_ok) {
+            out.values[t] = le.to_f64() / p.to_f64()
+            out.valid[t] = true
+        }
+    }
+    out
+}
+
+pub fn series_min(s: SignalSeries, period: u64) -> SignalSeries {
+    let n = s.values.len()
+    let out = signal_series_empty(n)
+    let p = if (period < 1) { 1 } else { period }
+    let .Some(start) = first_valid_idx(s.valid.view_of()) else { return out }
+    if (start + p > n) { return out }
+    for t in (start + p - 1)..n {
+        let base = t + 1 - p
+        let all_ok = true
+        let mn = s.values[base]
+        for k in base..=t {
+            if (!s.valid[k]) {
+                all_ok = false
+                break
+            }
+            if (s.values[k] < mn) { mn = s.values[k] }
+        }
+        if (all_ok) {
+            out.values[t] = mn
+            out.valid[t] = true
+        }
+    }
+    out
+}
+
+pub fn series_max(s: SignalSeries, period: u64) -> SignalSeries {
+    let n = s.values.len()
+    let out = signal_series_empty(n)
+    let p = if (period < 1) { 1 } else { period }
+    let .Some(start) = first_valid_idx(s.valid.view_of()) else { return out }
+    if (start + p > n) { return out }
+    for t in (start + p - 1)..n {
+        let base = t + 1 - p
+        let all_ok = true
+        let mx = s.values[base]
+        for k in base..=t {
+            if (!s.valid[k]) {
+                all_ok = false
+                break
+            }
+            if (s.values[k] > mx) { mx = s.values[k] }
+        }
+        if (all_ok) {
+            out.values[t] = mx
+            out.valid[t] = true
+        }
+    }
+    out
+}
+
+pub fn series_roc(s: SignalSeries, period: u64) -> SignalSeries {
+    let n = s.values.len()
+    let out = signal_series_empty(n)
+    let p = if (period < 1) { 1 } else { period }
+    let .Some(start) = first_valid_idx(s.valid.view_of()) else { return out }
+    if (start + p >= n) { return out }
+    for t in (start + p)..n {
+        if (s.valid[t] && s.valid[t - p]) {
+            let prev = s.values[t - p]
+            if (prev != 0.0) {
+                out.values[t] = ((s.values[t] / prev) - 1.0) * 100.0
+                out.valid[t] = true
+            }
+        }
+    }
+    out
+}
+
+pub fn series_rocp(s: SignalSeries, period: u64) -> SignalSeries {
+    let n = s.values.len()
+    let out = signal_series_empty(n)
+    let p = if (period < 1) { 1 } else { period }
+    let .Some(start) = first_valid_idx(s.valid.view_of()) else { return out }
+    if (start + p >= n) { return out }
+    for t in (start + p)..n {
+        if (s.valid[t] && s.valid[t - p]) {
+            let prev = s.values[t - p]
+            if (prev != 0.0) {
+                out.values[t] = (s.values[t] - prev) / prev
+                out.valid[t] = true
+            }
+        }
+    }
+    out
+}
+
+// Exact TA-Lib TA_MACD alignment: both fast and slow EMAs seed at start + slow - 1.
+pub fn series_macd(s: SignalSeries, fast_in: u64, slow_in: u64, signal_in: u64) -> (SignalSeries, SignalSeries, SignalSeries) {
+    let n = s.values.len()
+    let macd_out = signal_series_empty(n)
+    let sig_out = signal_series_empty(n)
+    let hist_out = signal_series_empty(n)
+    let fast = if (fast_in < 1) { 1 } else { fast_in }
+    let slow = if (slow_in < 1) { 1 } else { slow_in }
+    let sig_p = if (signal_in < 1) { 1 } else { signal_in }
+    if (slow < fast) {
+        let tmp = fast
+        fast = slow
+        slow = tmp
+    }
+    let .Some(start) = first_valid_idx(s.valid.view_of()) else { return (macd_out, sig_out, hist_out) }
+    let lookback_ema = slow - 1
+    let lookback_sig = sig_p - 1
+    let total_lb = lookback_ema + lookback_sig
+    if (start + total_lb >= n) { return (macd_out, sig_out, hist_out) }
+
+    let beg_ema = start + lookback_ema
+    let alpha_slow = 2.0 / (slow.to_f64() + 1.0)
+    let alpha_fast = 2.0 / (fast.to_f64() + 1.0)
+
+    let slow_ema = exact_window_mean(s.values.view_of(), start, start + slow)
+    let fast_ema = exact_window_mean(s.values.view_of(), start + slow - fast, start + slow)
+
+    let raw_macd = signal_series_empty(n)
+    raw_macd.values[beg_ema] = fast_ema - slow_ema
+    raw_macd.valid[beg_ema] = true
+    for t in (beg_ema + 1)..n {
+        if (s.valid[t]) {
+            slow_ema = (s.values[t] - slow_ema) * alpha_slow + slow_ema
+            fast_ema = (s.values[t] - fast_ema) * alpha_fast + fast_ema
+            raw_macd.values[t] = fast_ema - slow_ema
+            raw_macd.valid[t] = true
+        }
+    }
+
+    let sig_raw = series_ema(raw_macd, sig_p, true)
+    let beg_all = start + total_lb
+    for t in beg_all..n {
+        if (raw_macd.valid[t] && sig_raw.valid[t]) {
+            let mv = raw_macd.values[t]
+            let sv = sig_raw.values[t]
+            macd_out.values[t] = mv
+            macd_out.valid[t] = true
+            sig_out.values[t] = sv
+            sig_out.valid[t] = true
+            hist_out.values[t] = mv - sv
+            hist_out.valid[t] = true
+        }
+    }
+    (macd_out, sig_out, hist_out)
+}
+
+pub fn series_bbands(s: SignalSeries, period: u64, nbdevup: f64, nbdevdn: f64) -> (SignalSeries, SignalSeries, SignalSeries) {
+    let n = s.values.len()
+    let up = signal_series_empty(n)
+    let mid = series_sma(s, period)
+    let lo = signal_series_empty(n)
+    let sd = series_stddev(s, period, true)
+    for t in 0u64..n {
+        if (mid.valid[t] && sd.valid[t]) {
+            up.values[t] = mid.values[t] + nbdevup * sd.values[t]
+            up.valid[t] = true
+            lo.values[t] = mid.values[t] - nbdevdn * sd.values[t]
+            lo.valid[t] = true
+        }
+    }
+    (up, mid, lo)
+}
+
+pub fn ohlcv_trange(highs: [f64], lows: [f64], closes: [f64], valid: [bool]) -> SignalSeries {
+    let n = closes.len()
+    let out = signal_series_empty(n)
+    let .Some(start) = first_valid_idx(valid) else { return out }
+    if (start + 1 >= n) { return out }
+    for t in (start + 1)..n {
+        if (valid[t] && valid[t - 1]) {
+            let hl = highs[t] - lows[t]
+            let hc = vagus_core.abs_f64(highs[t] - closes[t - 1])
+            let lc = vagus_core.abs_f64(lows[t] - closes[t - 1])
+            out.values[t] = vagus_core.max_f64(hl, vagus_core.max_f64(hc, lc))
+            out.valid[t] = true
+        }
+    }
+    out
+}
+
+pub fn ohlcv_atr(highs: [f64], lows: [f64], closes: [f64], valid: [bool], period: u64, talib_compat: bool) -> SignalSeries {
+    let n = closes.len()
+    let out = signal_series_empty(n)
+    let p = if (period < 1) { 1 } else { period }
+    let .Some(start) = first_valid_idx(valid) else { return out }
+    let pf = p.to_f64()
+    if (talib_compat) {
+        let tr = ohlcv_trange(highs, lows, closes, valid)
+        if (start + p >= n) { return out }
+        let beg = start + p
+        let prev = exact_window_mean(tr.values.view_of(), start + 1, start + 1 + p)
+        out.values[beg] = prev
+        out.valid[beg] = true
+        for t in (beg + 1)..n {
+            if (tr.valid[t]) {
+                prev = (prev * (pf - 1.0) + tr.values[t]) / pf
+                out.values[t] = prev
+                out.valid[t] = true
+            }
+        }
+    } else {
+        if (start + p > n) { return out }
+        let atr = atr_new(p)
+        for t in start..n {
+            if (valid[t]) {
+                if (atr.update(highs[t], lows[t], closes[t]) is .Some(v)) {
+                    out.values[t] = v
+                    out.valid[t] = true
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn ohlcv_stoch(
+    highs: [f64],
+    lows: [f64],
+    closes: [f64],
+    valid: [bool],
+    fastk_p: u64,
+    slowk_p: u64,
+    slowd_p: u64,
+) -> (SignalSeries, SignalSeries) {
+    let n = closes.len()
+    let sk_out = signal_series_empty(n)
+    let sd_out = signal_series_empty(n)
+    let fk = if (fastk_p < 1) { 1 } else { fastk_p }
+    let sk = if (slowk_p < 1) { 1 } else { slowk_p }
+    let sd = if (slowd_p < 1) { 1 } else { slowd_p }
+    let .Some(start) = first_valid_idx(valid) else { return (sk_out, sd_out) }
+    let total_lb = (fk - 1) + (sk - 1) + (sd - 1)
+    if (start + total_lb >= n) { return (sk_out, sd_out) }
+
+    let fastk = signal_series_empty(n)
+    for t in (start + fk - 1)..n {
+        let base = t + 1 - fk
+        let hh = highs[base]
+        let ll = lows[base]
+        for k in base..=t {
+            if (highs[k] > hh) { hh = highs[k] }
+            if (lows[k] < ll) { ll = lows[k] }
+        }
+        let span = hh - ll
+        fastk.values[t] = if (span <= 0.0) { 0.0 } else { 100.0 * (closes[t] - ll) / span }
+        fastk.valid[t] = valid[t]
+    }
+    let slowk_raw = series_sma(fastk, sk)
+    let slowd_raw = series_sma(slowk_raw, sd)
+    let beg = start + total_lb
+    for t in beg..n {
+        if (slowk_raw.valid[t] && slowd_raw.valid[t]) {
+            sk_out.values[t] = slowk_raw.values[t]
+            sk_out.valid[t] = true
+            sd_out.values[t] = slowd_raw.values[t]
+            sd_out.valid[t] = true
+        }
+    }
+    (sk_out, sd_out)
+}
+
+// Exact TA-Lib Wilder ADX / PLUS_DI / MINUS_DI.
+pub fn ohlcv_adx(
+    highs: [f64],
+    lows: [f64],
+    closes: [f64],
+    valid: [bool],
+    period: u64,
+) -> (SignalSeries, SignalSeries, SignalSeries) {
+    let n = closes.len()
+    let adx_out = signal_series_empty(n)
+    let pdi_out = signal_series_empty(n)
+    let mdi_out = signal_series_empty(n)
+    let p = if (period < 1) { 1 } else { period }
+    let .Some(start) = first_valid_idx(valid) else { return (adx_out, pdi_out, mdi_out) }
+    if (start + p >= n) { return (adx_out, pdi_out, mdi_out) }
+    let pf = p.to_f64()
+
+    let prev_tr = 0.0
+    let prev_pdm = 0.0
+    let prev_mdm = 0.0
+    let beg_di = start + p
+
+    // TA-Lib initializes sums over p - 1 bars (start+1 .. start+p-1), then
+    // applies the first Wilder smoothing step at beg_di = start + p.
+    for t in (start + 1)..beg_di {
+        let up_move = highs[t] - highs[t - 1]
+        let dn_move = lows[t - 1] - lows[t]
+        if (up_move > dn_move && up_move > 0.0) { prev_pdm += up_move }
+        if (dn_move > up_move && dn_move > 0.0) { prev_mdm += dn_move }
+        let hl = highs[t] - lows[t]
+        let hc = vagus_core.abs_f64(highs[t] - closes[t - 1])
+        let lc = vagus_core.abs_f64(lows[t] - closes[t - 1])
+        prev_tr += vagus_core.max_f64(hl, vagus_core.max_f64(hc, lc))
+    }
+
+    let dx_sum = 0.0
+    let dx_count: u64 = 0
+    let prev_adx = 0.0
+    let adx_seeded = false
+
+    for t in beg_di..n {
+        if (!valid[t] || !valid[t - 1]) { continue }
+        let up_move = highs[t] - highs[t - 1]
+        let dn_move = lows[t - 1] - lows[t]
+        let pdm = if (up_move > dn_move && up_move > 0.0) { up_move } else { 0.0 }
+        let mdm = if (dn_move > up_move && dn_move > 0.0) { dn_move } else { 0.0 }
+        let hl = highs[t] - lows[t]
+        let hc = vagus_core.abs_f64(highs[t] - closes[t - 1])
+        let lc = vagus_core.abs_f64(lows[t] - closes[t - 1])
+        let tr = vagus_core.max_f64(hl, vagus_core.max_f64(hc, lc))
+
+        prev_pdm = prev_pdm - (prev_pdm / pf) + pdm
+        prev_mdm = prev_mdm - (prev_mdm / pf) + mdm
+        prev_tr = prev_tr - (prev_tr / pf) + tr
+
+        let pdi = if (prev_tr > 0.0) { 100.0 * (prev_pdm / prev_tr) } else { 0.0 }
+        let mdi = if (prev_tr > 0.0) { 100.0 * (prev_mdm / prev_tr) } else { 0.0 }
+        pdi_out.values[t] = pdi
+        pdi_out.valid[t] = true
+        mdi_out.values[t] = mdi
+        mdi_out.valid[t] = true
+
+        let sum_di = pdi + mdi
+        let dx = if (sum_di > 0.0) { 100.0 * (vagus_core.abs_f64(pdi - mdi) / sum_di) } else { 0.0 }
+        if (!adx_seeded) {
+            dx_sum += dx
+            dx_count += 1
+            if (dx_count == p) {
+                prev_adx = dx_sum / pf
+                adx_out.values[t] = prev_adx
+                adx_out.valid[t] = true
+                adx_seeded = true
+            }
+        } else {
+            prev_adx = (prev_adx * (pf - 1.0) + dx) / pf
+            adx_out.values[t] = prev_adx
+            adx_out.valid[t] = true
+        }
+    }
+    (adx_out, pdi_out, mdi_out)
+}
+
+pub fn ohlcv_obv(closes: [f64], volumes: [f64], valid: [bool]) -> SignalSeries {
+    let n = closes.len()
+    let out = signal_series_empty(n)
+    let .Some(start) = first_valid_idx(valid) else { return out }
+    let prev_obv = volumes[start]
+    let prev_c = closes[start]
+    out.values[start] = prev_obv
+    out.valid[start] = true
+    for t in (start + 1)..n {
+        if (!valid[t]) { continue }
+        let cur_c = closes[t]
+        if (cur_c > prev_c) {
+            prev_obv += volumes[t]
+        } else if (cur_c < prev_c) {
+            prev_obv -= volumes[t]
+        }
+        prev_c = cur_c
+        out.values[t] = prev_obv
+        out.valid[t] = true
+    }
+    out
+}
+
+pub fn ohlcv_vwap(highs: [f64], lows: [f64], closes: [f64], volumes: [f64], valid: [bool], period: u64) -> SignalSeries {
+    let n = closes.len()
+    let out = signal_series_empty(n)
+    let .Some(start) = first_valid_idx(valid) else { return out }
+    if (period == 0) {
+        let cum_pv = 0.0
+        let cum_v = 0.0
+        for t in start..n {
+            if (!valid[t]) { continue }
+            let tp = (highs[t] + lows[t] + closes[t]) / 3.0
+            cum_pv += tp * volumes[t]
+            cum_v += volumes[t]
+            if (cum_v > 0.0) {
+                out.values[t] = cum_pv / cum_v
+                out.valid[t] = true
+            }
+        }
+    } else {
+        if (start + period > n) { return out }
+        for t in (start + period - 1)..n {
+            let base = t + 1 - period
+            let all_ok = true
+            let pv = 0.0
+            let vv = 0.0
+            for k in base..=t {
+                if (!valid[k]) {
+                    all_ok = false
+                    break
+                }
+                let tp = (highs[k] + lows[k] + closes[k]) / 3.0
+                pv += tp * volumes[k]
+                vv += volumes[k]
+            }
+            if (all_ok && vv > 0.0) {
+                out.values[t] = pv / vv
+                out.valid[t] = true
+            }
+        }
+    }
+    out
+}
+
+pub fn ohlcv_donchian(highs: [f64], lows: [f64], closes: [f64], valid: [bool], period: u64) -> SignalSeries {
+    let n = closes.len()
+    let out = signal_series_empty(n)
+    let p = if (period < 1) { 1 } else { period }
+    let .Some(start) = first_valid_idx(valid) else { return out }
+    if (start + p > n) { return out }
+    for t in (start + p - 1)..n {
+        let base = t + 1 - p
+        let hh = highs[base]
+        let ll = lows[base]
+        for k in base..=t {
+            if (highs[k] > hh) { hh = highs[k] }
+            if (lows[k] < ll) { ll = lows[k] }
+        }
+        let span = hh - ll
+        out.values[t] = if (span <= 1e-15) { 0.5 } else { vagus_core.clamp_f64((closes[t] - ll) / span, 0.0, 1.0) }
+        out.valid[t] = valid[t]
+    }
+    out
+}
+
+pub fn ohlcv_supertrend(
+    highs: [f64],
+    lows: [f64],
+    closes: [f64],
+    valid: [bool],
+    period: u64,
+    mult: f64,
+) -> (SignalSeries, SignalSeries) {
+    let n = closes.len()
+    let line_out = signal_series_empty(n)
+    let dir_out = signal_series_empty(n)
+    let atr = ohlcv_atr(highs, lows, closes, valid, period, true)
+    let .Some(beg) = first_valid_idx(atr.valid.view_of()) else { return (line_out, dir_out) }
+
+    let hl2_0 = 0.5 * (highs[beg] + lows[beg])
+    let final_up = hl2_0 + mult * atr.values[beg]
+    let final_dn = hl2_0 - mult * atr.values[beg]
+    let dir = 1.0
+    line_out.values[beg] = final_dn
+    line_out.valid[beg] = true
+    dir_out.values[beg] = dir
+    dir_out.valid[beg] = true
+
+    for t in (beg + 1)..n {
+        if (!atr.valid[t] || !valid[t]) { continue }
+        let hl2 = 0.5 * (highs[t] + lows[t])
+        let basic_up = hl2 + mult * atr.values[t]
+        let basic_dn = hl2 - mult * atr.values[t]
+        let prev_close = closes[t - 1]
+        let prev_up = final_up
+        let prev_dn = final_dn
+        final_up = if (basic_up < prev_up || prev_close > prev_up) { basic_up } else { prev_up }
+        final_dn = if (basic_dn > prev_dn || prev_close < prev_dn) { basic_dn } else { prev_dn }
+        if (dir < 0.0 && closes[t] > final_up) {
+            dir = 1.0
+        } else if (dir > 0.0 && closes[t] < final_dn) {
+            dir = -1.0
+        }
+        line_out.values[t] = if (dir > 0.0) { final_dn } else { final_up }
+        line_out.valid[t] = true
+        dir_out.values[t] = dir
+        dir_out.valid[t] = true
+    }
+    (line_out, dir_out)
+}

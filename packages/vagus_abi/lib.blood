@@ -641,6 +641,84 @@ pub fn vagus_tearsheet_md_json(input: [u8], mut out: [u8]) -> u64 {
     write_str_to_out(handle_tearsheet_md_json(text), mut out)
 }
 
+pub fn handle_eval_expr_json(req_text: str) -> str {
+    let raw = std.bytes.of_str(req_text)
+    try {
+        let c = std.json.Cursor.new(raw.view_of())
+        let series_list: Vec<vagus_core.BarSeries> = match c.opt_field("dataset")? {
+            .Some(dc) => {
+                let mut_dc = dc
+                vagus_report.parse_dataset_cursor(mut mut_dc)?
+            },
+            .None => fail vagus_core.CoreError.BadJson { msg: "missing dataset field" },
+        }
+        let m = vagus_engine.build_market_view(series_list.view_of())
+
+        let names: Vec<str> = []
+        let exprs: Vec<vagus_signals.Expr> = []
+        match c.opt_field("expressions")? {
+            .Some(ec) => {
+                let arr = ec
+                loop {
+                    match arr.next_elem()? {
+                        .Some(item) => {
+                            let nm = item.str_or("name", "expr_${names.len()}")?
+                            let ex = match item.opt_field("expr")? {
+                                .Some(xc) => vagus_signals.decode_expr_cursor(xc)?,
+                                .None => fail vagus_core.CoreError.BadJson { msg: "expression item missing expr field" },
+                            }
+                            names.push(nm)
+                            exprs.push(ex)
+                        },
+                        .None => break,
+                    }
+                }
+            },
+            .None => fail vagus_core.CoreError.BadJson { msg: "missing expressions array" },
+        }
+
+        let out = "{\"ok\":true,\"n_bars\":${m.n_bars},\"timestamps\":["
+        for t in 0u64..m.n_bars {
+            if (t > 0) { out.push(",") }
+            out.push("${m.timestamps[t]}")
+        }
+        out.push("],\"results\":[")
+        for i in 0u64..exprs.len() {
+            if (i > 0) { out.push(",") }
+            let ss = vagus_engine.eval_expr(m, exprs[i])
+            out.push("{\"name\":\"${vagus_report.json_escape(names[i])}\",\"values\":[")
+            for t in 0u64..m.n_bars {
+                if (t > 0) { out.push(",") }
+                if (t < ss.valid.len() && ss.valid[t] && vagus_core.is_finite(ss.values[t])) {
+                    out.push("${ss.values[t]}")
+                } else {
+                    out.push("null")
+                }
+            }
+            out.push("]}")
+        }
+        out.push("]}")
+        out
+    } catch {
+        std.json.Bad { .. } => json_err("invalid eval_expr JSON request"),
+        vagus_signals.SignalsError.InvalidInput { msg } => json_err(msg),
+        vagus_signals.SignalsError.NoConvergence { msg } => json_err(msg),
+        vagus_core.CoreError.BadJson { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidSpec { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidData { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidRisk { msg } => json_err(msg),
+        vagus_core.CoreError.InvalidVenue { msg } => json_err(msg),
+    }
+}
+
+@export("vagus_eval_expr_json")
+pub fn vagus_eval_expr_json(input: [u8], mut out: [u8]) -> u64 {
+    let text = utf8_from_slice(input) catch {
+        e => return write_str_to_out(json_err(core_err_msg(e)), mut out),
+    }
+    write_str_to_out(handle_eval_expr_json(text), mut out)
+}
+
 test "abi ready" {
     assert abi_version() == 2u32 && vagus_engine.ready()
 }

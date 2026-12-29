@@ -166,3 +166,30 @@ test "portfolio stats and deflated sharpe" {
     let z = inv_normal_cdf(p)
     assert vagus_core.approx_eq(normal_cdf(z), p, 1e-6)
 }
+
+test "recursive Expr JSON roundtrip and nested key" {
+    let raw = "{\"op\":\"sma\",\"period\":10,\"x\":{\"op\":\"rsi\",\"period\":14,\"x\":{\"op\":\"field\",\"symbol\":\"BTC-USD\",\"field\":\"close\"}}}"
+    let e = decode_expr(raw)?
+    let enc = encode_expr(e)
+    let e2 = decode_expr(enc)?
+    assert expr_key(e) == expr_key(e2)
+    assert expr_key(e).contains("r:sma:10:talib(r:rsi:14:talib(f:BTC-USD:close))")
+}
+
+test "SignalSeries preserves nested warmup and large-price precision" {
+    let vals: Vec<f64> = []
+    let valid: Vec<bool> = []
+    for i in 0u64..40 {
+        vals.push(100000.0 + (i % 5).to_f64())
+        valid.push(true)
+    }
+    let s = SignalSeries { values: vals, valid: valid }
+    let r = series_rsi(s, 14)
+    let sm = series_sma(r, 10)
+    // RSI(14) starts at idx 14; SMA(10) of RSI starts at idx 14 + 9 = 23
+    assert !r.valid[13] && r.valid[14]
+    assert !sm.valid[22] && sm.valid[23]
+    let sd = series_stddev(s, 5, true)
+    assert !sd.valid[3] && sd.valid[4]
+    assert sd.values[4] > 1.4 && sd.values[4] < 1.42
+}
