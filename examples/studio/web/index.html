@@ -437,6 +437,67 @@
               </div>
             </section>
           </div>
+
+          <section class="panel" id="research-lab" aria-labelledby="lab-heading">
+            <div class="panel-head">
+              <div>
+                <h2 id="lab-heading">Research Lab <span class="panel-tag" style="margin-left:6px">@vagus/ui · zero-dep Web Components</span></h2>
+              </div>
+              <span id="lab-status" class="panel-tag mono">Ready</span>
+            </div>
+
+            <div class="lab-block">
+              <div class="lab-subhead">
+                <h3>N-Strategy &amp; Custom Benchmark Compare + MCPT Fan / Paths</h3>
+                <div class="lab-actions">
+                  <label class="lab-inline">
+                    <span>Perms</span>
+                    <input id="lab-mcpt-perms" type="number" min="10" max="500" step="10" value="40" class="mono" />
+                  </label>
+                  <label class="lab-inline">
+                    <span>Paths</span>
+                    <input id="lab-mcpt-paths" type="number" min="5" max="100" step="5" value="25" class="mono" />
+                  </label>
+                  <button id="btn-lab-mcpt-fan" class="btn btn-primary btn-sm" type="button">Run MCPT Fan &amp; Paths</button>
+                </div>
+              </div>
+              <div class="lab-picker-row">
+                <div class="lab-picker-group">
+                  <span class="lab-picker-label">Strategies</span>
+                  <div id="lab-strat-checks" class="lab-chip-list"></div>
+                </div>
+                <div class="lab-picker-group">
+                  <span class="lab-picker-label">Benchmarks</span>
+                  <div id="lab-bench-checks" class="lab-chip-list"></div>
+                </div>
+              </div>
+              <vagus-compare-chart id="lab-compare-chart"></vagus-compare-chart>
+            </div>
+
+            <div class="lab-block">
+              <div class="lab-subhead">
+                <h3>IS/OOS &amp; Cross-Validation Window Explorer</h3>
+                <span class="panel-tag">vagus_split_eval_json</span>
+              </div>
+              <vagus-split-explorer id="lab-split-explorer"></vagus-split-explorer>
+            </div>
+
+            <div class="lab-block">
+              <div class="lab-subhead">
+                <h3>Return Analytics &amp; Calendar Monthly Heatmap</h3>
+                <span class="panel-tag">vagus_analytics_json</span>
+              </div>
+              <vagus-monthly-heatmap id="lab-monthly-heatmap"></vagus-monthly-heatmap>
+            </div>
+
+            <div class="lab-block">
+              <div class="lab-subhead">
+                <h3>L2 Order-Book Microstructure Replay</h3>
+                <button id="btn-lab-lob" class="btn btn-primary btn-sm" type="button">Run Sample L2 Replay</button>
+              </div>
+              <vagus-lob-ladder id="lab-lob-ladder"></vagus-lob-ladder>
+            </div>
+          </section>
         </section>
       </main>
 

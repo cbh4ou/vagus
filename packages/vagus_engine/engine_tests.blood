@@ -238,8 +238,8 @@ test "compile_strategy_spec long short perp sleeve holds BOTH long and short per
     ]
     let spec = vagus_core.StrategySpec {
         schema_version: vagus_core.SCHEMA_VERSION,
-        id: "h5_ls_check",
-        name: "H5 LS Check",
+        id: "perp_ls_check",
+        name: "Perp LS Check",
         timeframe: "1d",
         annualization_bars: 365.0,
         initial_equity: 100000.0,

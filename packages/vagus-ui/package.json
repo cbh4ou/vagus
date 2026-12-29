@@ -1,0 +1,17 @@
+{
+  "name": "@vagus/ui",
+  "version": "0.3.0",
+  "description": "Zero-dependency Web Components for Vagus quantitative analytics, multi-strategy comparison, MCPT fan charts, CV splits, monthly heatmaps, and L2 order-book ladders.",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./tokens": "./tokens.js",
+    "./compare-chart": "./vagus-compare-chart.js",
+    "./split-explorer": "./vagus-split-explorer.js",
+    "./monthly-heatmap": "./vagus-monthly-heatmap.js",
+    "./lob-ladder": "./vagus-lob-ladder.js"
+  },
+  "license": "MIT",
+  "dependencies": {}
+}

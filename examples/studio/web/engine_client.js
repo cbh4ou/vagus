@@ -93,10 +93,15 @@ export function stringifyBigIntFields(obj) {
     if (typeof value === "bigint") return value.toString();
     return value;
   });
-  return raw.replace(
-    /"(ts_ns|open_ts_ns|close_ts_ns|as_of_ts_ns|start_ts_ns|end_ts_ns)"\s*:\s*"(-?\d+)"/g,
-    '"$1":$2'
-  );
+  return raw
+    .replace(
+      /"(ts_ns|open_ts_ns|close_ts_ns|as_of_ts_ns|start_ts_ns|end_ts_ns)"\s*:\s*"(-?\d+)"/g,
+      '"$1":$2'
+    )
+    .replace(
+      /"timestamps"\s*:\s*\[([^\]]*)\]/g,
+      (_m, inner) => `"timestamps":[${inner.replace(/"(-?\d{10,})"/g, "$1")}]`
+    );
 }
 
 async function fetchWithTimeout(url, options = {}, timeoutMs = 2500) {
@@ -631,6 +636,96 @@ export class VagusEngineClient {
       source: "unavailable",
       plan: null,
       error: "Disconnected from Blood engine.",
+    };
+  }
+
+  async runMcptCurves(payload) {
+    if (this.mode === "http_ws") {
+      try {
+        const res = await fetchWithTimeout(
+          `${this.apiBase}/api/mcpt_curves`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: stringifyBigIntFields(payload),
+          },
+          60_000
+        );
+        const text = await res.text();
+        if (!res.ok) return { source: "http_ws", data: null, error: `HTTP ${res.status}: ${text}` };
+        return { source: "http_ws", data: parseJsonLossless(text) };
+      } catch (err) {
+        return { source: "http_ws", data: null, error: String(err) };
+      }
+    }
+    if (this.mode === "wasm") {
+      const out = this._invokeWasmJson("vagus_mcpt_curves_json", payload);
+      return { source: out.source, data: out.result, error: out.error };
+    }
+    return { source: "unavailable", data: null, error: "Disconnected from Blood engine." };
+  }
+
+  async runSplitEval(payload) {
+    if (this.mode === "http_ws") {
+      try {
+        const res = await fetchWithTimeout(
+          `${this.apiBase}/api/split_eval`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: stringifyBigIntFields(payload),
+          },
+          30_000
+        );
+        const text = await res.text();
+        if (!res.ok) return { source: "http_ws", data: null, error: `HTTP ${res.status}: ${text}` };
+        return { source: "http_ws", data: parseJsonLossless(text) };
+      } catch (err) {
+        return { source: "http_ws", data: null, error: String(err) };
+      }
+    }
+    if (this.mode === "wasm") {
+      const out = this._invokeWasmJson("vagus_split_eval_json", payload);
+      return { source: out.source, data: out.result, error: out.error };
+    }
+    return { source: "unavailable", data: null, error: "Disconnected from Blood engine." };
+  }
+
+  async runAnalytics(payload) {
+    if (this.mode === "http_ws") {
+      try {
+        const res = await fetchWithTimeout(
+          `${this.apiBase}/api/analytics`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: stringifyBigIntFields(payload),
+          },
+          15_000
+        );
+        const text = await res.text();
+        if (!res.ok) return { source: "http_ws", data: null, error: `HTTP ${res.status}: ${text}` };
+        return { source: "http_ws", data: parseJsonLossless(text) };
+      } catch (err) {
+        return { source: "http_ws", data: null, error: String(err) };
+      }
+    }
+    if (this.mode === "wasm") {
+      const out = this._invokeWasmJson("vagus_analytics_json", payload);
+      return { source: out.source, data: out.result, error: out.error };
+    }
+    return { source: "unavailable", data: null, error: "Disconnected from Blood engine." };
+  }
+
+  async runLobReplay(payload) {
+    if (this.mode === "wasm") {
+      const out = this._invokeWasmJson("vagus_lob_replay_json", payload);
+      return { source: out.source, data: out.result, error: out.error };
+    }
+    return {
+      source: this.mode,
+      data: null,
+      error: "L2 replay runs in client-side Wasm mode (`vagus_lob_replay_json`).",
     };
   }
 

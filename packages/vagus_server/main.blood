@@ -509,6 +509,127 @@ fn handle_api_plan(body: str, dirs: ServerDirs) -> (u16, str, str) needs { std.s
     }
 }
 
+fn handle_api_mcpt_curves(body: str) -> (u16, str, str) {
+    let raw = std.bytes.of_str(body)
+    try {
+        let c = std.json.Cursor.new(raw.view_of())
+        let spec = match c.opt_field("strategy")? {
+            .Some(sc) => vagus_report.parse_strategy_cursor(sc)?,
+            .None => fail vagus_core.CoreError.BadJson { msg: "missing strategy field" },
+        }
+        let series_list: Vec<vagus_core.BarSeries> = match c.opt_field("dataset")? {
+            .Some(dc) => {
+                let mut_dc = dc
+                vagus_report.parse_dataset_cursor(mut mut_dc)?
+            },
+            .None => fail vagus_core.CoreError.BadJson { msg: "missing dataset field" },
+        }
+        let method = c.str_or("method", "is_mcpt")?
+        let perms = c.u64_or("permutations", 100)?
+        if (perms > 500) { perms = 500 }
+        let seed = c.u64_or("seed", 20260101)?
+        let block_size = c.u64_or("block_size", 5)?
+        let metric = c.str_or("metric", "sharpe")?
+        let alpha = c.f64_or("alpha", 0.05)?
+        if (method == "wf_mcpt") {
+            let tr_b = c.u64_or("train_bars", 500)?
+            let te_b = c.u64_or("test_bars", 180)?
+            let st_b = c.u64_or("step_bars", 180)?
+            let mr = vagus_stats.run_wf_mcpt(spec, series_list.view_of(), perms, seed, tr_b, te_b, st_b, metric, alpha)
+            return (200u16, "OK", "{\"ok\":true,\"mcpt\":${vagus_core.encode_mcpt_result(mr)},\"bands\":null}")
+        }
+        let max_sc = c.u64_or("max_sample_curves", 50)?
+        let (mr, bands) = vagus_stats.run_is_mcpt_with_curves(spec, series_list.view_of(), perms, seed, block_size, metric, alpha, max_sc)
+        (200u16, "OK", "{\"ok\":true,\"mcpt\":${vagus_core.encode_mcpt_result(mr)},\"bands\":${std.json.encode(bands)}}")
+    } catch {
+        std.json.Bad { .. } => (400u16, "Bad Request", "{\"ok\":false,\"error\":\"invalid mcpt_curves JSON\"}"),
+        e => (400u16, "Bad Request", "{\"ok\":false,\"error\":\"${vagus_report.json_escape(core_err_msg(e))}\"}"),
+    }
+}
+
+fn handle_api_split_eval(body: str) -> (u16, str, str) {
+    let raw = std.bytes.of_str(body)
+    try {
+        let c = std.json.Cursor.new(raw.view_of())
+        let spec = match c.opt_field("strategy")? {
+            .Some(sc) => vagus_report.parse_strategy_cursor(sc)?,
+            .None => fail vagus_core.CoreError.BadJson { msg: "missing strategy field" },
+        }
+        let series_list: Vec<vagus_core.BarSeries> = match c.opt_field("dataset")? {
+            .Some(dc) => {
+                let mut_dc = dc
+                vagus_report.parse_dataset_cursor(mut mut_dc)?
+            },
+            .None => fail vagus_core.CoreError.BadJson { msg: "missing dataset field" },
+        }
+        let splitter = c.str_or("splitter", "is_oos")?
+        let p1 = c.u64_or("param1", 0)?
+        let p2 = c.u64_or("param2", 0)?
+        let p3 = c.u64_or("param3", 0)?
+        let m = vagus_engine.build_market_view(series_list.view_of())
+        let res = vagus_stats.run_split_eval(spec, m, splitter, p1, p2, p3)
+        (200u16, "OK", "{\"ok\":true,\"result\":${std.json.encode(res)}}")
+    } catch {
+        std.json.Bad { .. } => (400u16, "Bad Request", "{\"ok\":false,\"error\":\"invalid split_eval JSON\"}"),
+        e => (400u16, "Bad Request", "{\"ok\":false,\"error\":\"${vagus_report.json_escape(core_err_msg(e))}\"}"),
+    }
+}
+
+fn handle_api_analytics(body: str) -> (u16, str, str) {
+    let raw = std.bytes.of_str(body)
+    try {
+        let c = std.json.Cursor.new(raw.view_of())
+        let timestamps: Vec<i64> = []
+        match c.opt_field("timestamps")? {
+            .Some(tc) => {
+                let arr = tc
+                loop {
+                    match arr.next_elem()? {
+                        .Some(item) => timestamps.push(item.as_i64()?),
+                        .None => break,
+                    }
+                }
+            },
+            .None => {},
+        }
+        let returns: Vec<f64> = []
+        match c.opt_field("returns")? {
+            .Some(rc) => {
+                let arr = rc
+                loop {
+                    match arr.next_elem()? {
+                        .Some(item) => returns.push(item.as_f64()?),
+                        .None => break,
+                    }
+                }
+            },
+            .None => fail vagus_core.CoreError.BadJson { msg: "missing returns array" },
+        }
+        let benchmark: Vec<f64> = []
+        match c.opt_field("benchmark")? {
+            .Some(bc) => {
+                let arr = bc
+                loop {
+                    match arr.next_elem()? {
+                        .Some(item) => benchmark.push(item.as_f64()?),
+                        .None => break,
+                    }
+                }
+            },
+            .None => {},
+        }
+        let periods = c.f64_or("annualization_bars", 252.0)?
+        let rw = c.u64_or("rolling_window", 126)?
+        let rep = vagus_stats.compute_analytics_report(
+            timestamps.view_of(), returns.view_of(), benchmark.view_of(), periods, rw,
+        )
+        (200u16, "OK", "{\"ok\":true,\"report\":${std.json.encode(rep)}}")
+    } catch {
+        std.json.Bad { .. } => (400u16, "Bad Request", "{\"ok\":false,\"error\":\"invalid analytics JSON\"}"),
+        e => (400u16, "Bad Request", "{\"ok\":false,\"error\":\"${vagus_report.json_escape(core_err_msg(e))}\"}"),
+    }
+}
+
 fn handle_dashboard_svg(query: str, dirs: ServerDirs) -> (u16, str, str) needs { std.sys.Fs } {
     let preset = query_param(query, "preset") ?? default_preset_id(dirs.presets)
     let ks_str = query_param(query, "kill_switch") ?? "0"
@@ -717,6 +838,15 @@ fn serve_static(fd: std.os.Fd, path: str, dirs: ServerDirs) needs { std.sys.Net,
             return
         }
         full_path = "${dirs.data}/${rel}"
+    } else if (path.starts_with("/vagus-ui/")) {
+        let rel = path[10u64..path.len()]
+        if (!is_safe_rel_path(rel)) {
+            let _ok = send_json(fd, 403u16, "Forbidden", "{\"error\":\"path traversal blocked\"}")
+            return
+        }
+        let repo_ui = "packages/vagus-ui/${rel}"
+        let exists_repo = std.sys.Fs.exists(repo_ui) catch { std.sys.IoError { .. } => false }
+        full_path = if (exists_repo) { repo_ui } else { "${dirs.studio}/vagus-ui/${rel}" }
     } else if (path.starts_with("/examples/presets/")) {
         let rel = path[18u64..path.len()]
         if (!is_safe_rel_path(rel)) {
@@ -771,6 +901,21 @@ fn handle_connection(fd: std.os.Fd, dirs: ServerDirs) needs { std.sys.Net, std.s
     }
     if (req.method == "POST" && req.path == "/api/plan") {
         let (st, reason, body) = handle_api_plan(req.body, dirs)
+        let _ok = send_json(fd, st, reason, body)
+        return
+    }
+    if (req.method == "POST" && req.path == "/api/mcpt_curves") {
+        let (st, reason, body) = handle_api_mcpt_curves(req.body)
+        let _ok = send_json(fd, st, reason, body)
+        return
+    }
+    if (req.method == "POST" && req.path == "/api/split_eval") {
+        let (st, reason, body) = handle_api_split_eval(req.body)
+        let _ok = send_json(fd, st, reason, body)
+        return
+    }
+    if (req.method == "POST" && req.path == "/api/analytics") {
+        let (st, reason, body) = handle_api_analytics(req.body)
         let _ok = send_json(fd, st, reason, body)
         return
     }
