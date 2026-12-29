@@ -234,3 +234,165 @@ test "drawdown halt triggers flatten" {
         assert false
     }
 }
+
+test "venue execution defaults flow into Phase 3 intents and kill switch overrides to market IOC" {
+    let vr = mk_spot_venue("AAPL")
+    vr.default_order_type = "limit"
+    vr.default_time_in_force = "IOC"
+    vr.default_post_only = true
+    vr.default_max_slippage_bps = 15.0
+    vr.default_exec_algo = "TWAP"
+    let venues: Vec<vagus_core.VenueRules> = [vr]
+    let risk = risk_preset_spot_long_only()
+    let acct = vagus_core.empty_account_state(4000, 100000.0)
+    let syms: Vec<str> = ["AAPL"]
+    let targets: Vec<f64> = [0.25]
+    let prices: Vec<f64> = [200.0]
+
+    let plan = plan_rebalance("defaults_test", 4000, acct, syms.view_of(), targets.view_of(), prices.view_of(), venues.view_of(), risk)
+    assert !plan.halted
+    assert plan.intents.len() == 1
+    let it = plan.intents[0]
+    assert it.phase == 3
+    assert it.order_type == "limit"
+    assert vagus_core.approx_eq(it.limit_price, 200.0, 1e-9)
+    assert it.time_in_force == "IOC"
+    assert it.post_only
+    assert vagus_core.approx_eq(it.max_slippage_bps, 15.0, 1e-9)
+    assert it.exec_algo == "TWAP"
+    assert it.position_side == "BOTH"
+
+    // Kill switch overrides execution defaults to urgent market IOC reduce_only flatten.
+    risk.kill_switch = true
+    let open_acct = vagus_core.AccountState {
+        as_of_ts_ns: 4001,
+        cash: 75000.0,
+        equity: 100000.0,
+        peak_equity: 100000.0,
+        drawdown_frac: 0.0,
+        realized_pnl: 0.0,
+        unrealized_pnl: 0.0,
+        fees_paid: 0.0,
+        funding_paid: 0.0,
+        halted: false,
+        positions: [
+            vagus_core.PositionState { symbol: "AAPL", sleeve_id: "s1", qty: 125.0, avg_entry_price: 200.0, mark_price: 200.0, notional: 25000.0, unrealized_pnl: 0.0 },
+        ],
+    }
+    let ks_plan = plan_rebalance("defaults_ks", 4001, open_acct, syms.view_of(), targets.view_of(), prices.view_of(), venues.view_of(), risk)
+    assert ks_plan.halted && ks_plan.intents.len() == 1
+    let kit = ks_plan.intents[0]
+    assert kit.phase == 1 && kit.reduce_only
+    assert kit.order_type == "market"
+    assert vagus_core.approx_eq(kit.limit_price, 0.0, 1e-9)
+    assert kit.time_in_force == "IOC"
+    assert !kit.post_only
+    assert kit.exec_algo == ""
+}
+
+test "max_order_notional_usd clamps Phase 3 opens without clipping Phase 1 flattens" {
+    let venues: Vec<vagus_core.VenueRules> = [mk_spot_venue("SPY")]
+    let risk = risk_preset_spot_long_only()
+    risk.max_symbol_weight_frac = 1.0
+    risk.max_order_notional_usd = 5000.0
+    let acct = vagus_core.empty_account_state(5000, 100000.0)
+    let syms: Vec<str> = ["SPY"]
+    let targets: Vec<f64> = [0.5]
+    let prices: Vec<f64> = [500.0]
+
+    let plan = plan_rebalance("cap_test", 5000, acct, syms.view_of(), targets.view_of(), prices.view_of(), venues.view_of(), risk)
+    assert plan.intents.len() == 1
+    assert vagus_core.approx_eq(plan.intents[0].estimated_notional, 5000.0, 1e-6)
+    let saw_note = for n in plan.governor_notes {
+        if (n.contains("max_order_notional_clamped")) { break true }
+    } else {
+        false
+    }
+    assert saw_note
+
+    // Kill switch flatten of a $25,000 position must NOT be clipped by max_order_notional_usd.
+    risk.kill_switch = true
+    let open_acct = vagus_core.AccountState {
+        as_of_ts_ns: 5001,
+        cash: 75000.0,
+        equity: 100000.0,
+        peak_equity: 100000.0,
+        drawdown_frac: 0.0,
+        realized_pnl: 0.0,
+        unrealized_pnl: 0.0,
+        fees_paid: 0.0,
+        funding_paid: 0.0,
+        halted: false,
+        positions: [
+            vagus_core.PositionState { symbol: "SPY", sleeve_id: "s1", qty: 50.0, avg_entry_price: 500.0, mark_price: 500.0, notional: 25000.0, unrealized_pnl: 0.0 },
+        ],
+    }
+    let ks_plan = plan_rebalance("cap_ks", 5001, open_acct, syms.view_of(), targets.view_of(), prices.view_of(), venues.view_of(), risk)
+    assert ks_plan.intents.len() == 1
+    assert ks_plan.intents[0].reduce_only
+    assert vagus_core.approx_eq(ks_plan.intents[0].qty, 50.0, 1e-9)
+}
+
+test "daily_loss_limit_frac triggers halt and emits reduce_only flatten intents" {
+    let venues: Vec<vagus_core.VenueRules> = [mk_spot_venue("QQQ")]
+    let risk = risk_preset_spot_long_only()
+    risk.daily_loss_limit_frac = 0.03
+    let acct = vagus_core.AccountState {
+        as_of_ts_ns: 6000,
+        cash: 60000.0,
+        equity: 100000.0,
+        peak_equity: 100000.0,
+        drawdown_frac: 0.0,
+        realized_pnl: -2000.0,
+        unrealized_pnl: -1500.0,
+        fees_paid: 0.0,
+        funding_paid: 0.0,
+        halted: false,
+        positions: [
+            vagus_core.PositionState { symbol: "QQQ", sleeve_id: "s1", qty: 100.0, avg_entry_price: 415.0, mark_price: 400.0, notional: 40000.0, unrealized_pnl: -1500.0 },
+        ],
+    }
+    let syms: Vec<str> = ["QQQ"]
+    let targets: Vec<f64> = [0.5]
+    let prices: Vec<f64> = [400.0]
+
+    let plan = plan_rebalance("daily_loss_test", 6000, acct, syms.view_of(), targets.view_of(), prices.view_of(), venues.view_of(), risk)
+    assert plan.halted
+    assert !plan.kill_switch
+    assert plan.intents.len() == 1
+    assert plan.intents[0].phase == 1 && plan.intents[0].reduce_only
+    assert plan.intents[0].reason == "daily_loss_limit_halt"
+    if (plan.risk_gauges is .Some(g)) {
+        assert g.health_status == .Halted
+    } else {
+        assert false
+    }
+}
+
+test "general risk presets pass validate_risk_config" {
+    let spot = risk_preset_spot_long_only()
+    let perp = risk_preset_perp_margin()
+    let ok_spot = try {
+        vagus_core.validate_risk_config(spot)?
+        true
+    } catch {
+        vagus_core.CoreError.BadJson { .. } => false,
+        vagus_core.CoreError.InvalidSpec { .. } => false,
+        vagus_core.CoreError.InvalidData { .. } => false,
+        vagus_core.CoreError.InvalidRisk { .. } => false,
+        vagus_core.CoreError.InvalidVenue { .. } => false,
+    }
+    let ok_perp = try {
+        vagus_core.validate_risk_config(perp)?
+        true
+    } catch {
+        vagus_core.CoreError.BadJson { .. } => false,
+        vagus_core.CoreError.InvalidSpec { .. } => false,
+        vagus_core.CoreError.InvalidData { .. } => false,
+        vagus_core.CoreError.InvalidRisk { .. } => false,
+        vagus_core.CoreError.InvalidVenue { .. } => false,
+    }
+    assert ok_spot && ok_perp
+    assert vagus_core.approx_eq(spot.margin_ratio_floor, 0.0, 1e-12)
+    assert perp.margin_ratio_floor > 0.0 && perp.min_liq_buffer_pct > 0.0
+}

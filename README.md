@@ -32,6 +32,7 @@ Its name reflects its design: strategies propose target allocations (**Brain**),
 | `vagus_engine` | `[]` | Declarative multi-sleeve strategy evaluator & causal bar-by-bar simulator (fees, slippage, funding). |
 | `vagus_stats` | `[]` | Seeded multi-asset `IS-MCPT` / `WF-MCPT`, Deflated Sharpe Ratio, bootstrap CIs, attribution. |
 | `vagus_report` | `[]` | Deterministic SVG chart emission & Markdown tearsheets. |
+| `vagus_lob` | `[]` | Optional integer-tick L2 order book, dual-clock queue/fill simulator, and replay ABI. |
 | `vagus_abi` | `[]` | Non-generic `@export` C11 `cdylib` (`vagus.h`) & freestanding `wasm32-unknown` (`vagus.wasm`). |
 | `vagus_cli` | `[.Fs, .Env, .Stdio, .Clock]` | Command-line runner (`backtest`, `mcpt`, `plan`, `schema`). |
 | `vagus_server` | `[.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]` | Local-only (`127.0.0.1`) HTTP/WS API and web studio host. |
@@ -47,25 +48,29 @@ Core invariants are verified with deterministic property tests and `pkg/verify`:
 - **Deterministic statistics:** Re-running MCPT with the same `seed: u64` reproduces identical p-values and null distributions.
 - **No unaudited crypto/TLS:** Vagus deliberately keeps exchange I/O and credentials outside the pure core; external routers exchange the documented JSON contracts in [docs/schemas.md](docs/schemas.md).
 
-## What's New in `v0.2.0`
+## What's New in `v0.3.0`
 
+- **Composable Quant Core (`caps: []`, zero `unsafe`):**
+  - Recursive expression AST (`vagus_signals/expr.blood`) and 25+ warmup-preserving TA batch kernels (`ta_series.blood`).
+  - Discrete signal & stateful order simulation (`run_signals`, `run_orders`, `SimSession`: `market`, `limit`, `stop`, `stop_trail`, `bracket`, `oco_group`).
+  - Return analytics (`compute_analytics_report`), UTC OHLCV resampling (`1m..1w` + causal HTF alignment), and CV splitters (`split_rolling`, `split_expanding`, `split_ranges`, `split_purged_embargo`).
+  - Optional L2 microstructure engine (`packages/vagus_lob`: integer-tick `L2Book`, dual-clock exchange, queue models, `Gtc`/`Gtx`/`Ioc`/`Fok`).
+- **Composable Validation Primitives (`vagus_stats` + `vagus_permute_bars_json`):** Synchronized multi-asset bar permutation, fixed block permutation, and Politis–Romano stationary bootstrap (`stationary_bootstrap_series`, `compute_block_bootstrap_ci`) exposed alongside one-call MCPT (`run_is_mcpt_with_curves`), WFO (`vagus_wfo_json`), and split-eval (`vagus_split_eval_json`).
+- **Vendor-Neutral Execution Contracts ([docs/routers.md](docs/routers.md)):** Canonical FIX/OMS-style `TradeIntent` fields (`time_in_force`, `post_only`, `stop_price`, `contingency`, `max_slippage_bps`, `exec_algo`, `position_side`), opt-in `RiskConfig` controls (`max_order_notional_usd`, `daily_loss_limit_frac`), and general presets (`risk_preset_spot_long_only`, `risk_preset_perp_margin`). Pair with any user-owned Execution Router ([`examples/python/router_template.py`](examples/python/router_template.py)) — live exchange adapters and keys stay outside the pure core.
 - **Binary Columnar ABI (`VGBN v1`, [docs/binary_abi.md](docs/binary_abi.md)):** Little-endian, 8-byte-aligned zero-copy container eliminating multi-MB JSON bar parsing across Wasm (`vagus_run_bin`), C11 (`libvagus.so`), Python (`pack_vgbn`), and JS (`encodeMarketVgbn`).
-- **Native `pkg/csv` Loader & In-Browser Drag-and-Drop:** `parse_ohlcv_csv` works identically in CLI (`--data file.csv`), Python (`parse_csv`), and client-side Wasm (`vagus_parse_csv_json`) with zero server upload.
-- **Multicore Deterministic Parallel MCPT (`std.tasks.PoolTasks`):** `--workers N` shards permutations across worker threads with bit-exact equality against `--workers 1`.
-- **Quant Research Suite:** `vagus sweep` (parameter-grid sweep), `vagus wfo` (rolling walk-forward optimization), `pkg/bsqlite` run history (`--save-db` / `vagus history`), `vagus tui --snapshot`, `ExternalSeries` (strictly 1-bar lagged macro features), exposure- & vol-matched benchmarks, 30% approx after-tax sensitivity, and Top-5 Drawdown Episodes.
-- **Vagus Studio v0.2 ([https://cbh4ou.github.io/vagus/](https://cbh4ou.github.io/vagus/)):** Visual Strategy Tree Builder synced two-way with JSON, Strategy A vs Strategy B overlay & delta strip, CSV/JSONL drag-and-drop upload, `VGBN` fast-path timing badge, and Institutional Benchmarks & Drawdown Anatomy panel.
-- **Zero-Dep Python Package (`examples/python/pyproject.toml`):** `pip install ./examples/python` with pure-stdlib `pack_vgbn` and optional `[numpy]`.
+- **Native `pkg/csv` Loader & Multicore Parallel MCPT:** `parse_ohlcv_csv` across CLI/Python/Wasm, deterministic `std.tasks.PoolTasks` MCPT (`--workers N`), `vagus sweep`, `vagus wfo`, `pkg/bsqlite` run history (`--save-db` / `vagus history`), and zero-dep Python package (`examples/python/pyproject.toml`).
+- **Vagus Studio ([https://cbh4ou.github.io/vagus/](https://cbh4ou.github.io/vagus/)):** Visual Strategy Tree Builder synced two-way with JSON, Strategy A vs B overlay, CSV/JSONL drag-and-drop upload, and `VGBN` fast-path timing badge (`vagus.wasm` ~`1.48 MB` uncompressed, `1,475,237 B`).
 
-### Ecosystem Positioning
+### Where Vagus Fits
 
-| Tool | Language / Runtime | Pure Sandbox / Wasm | Built-in MCPT / WFO | Risk Governor / Kill Switch | Visual Builder + Compare |
-| --- | --- | :---: | :---: | :---: | :---: |
-| **Vagus `v0.2.0`** | **Blood `v0.0.26`** (native + C11 + Wasm) | **Yes (`caps: []`, `<1 MB` Wasm)** | **Yes (parallel + Wasm)** | **Yes (Vagal Brake)** | **Yes (zero-server)** |
-| VectorBT | Python + Numba | No | Manual | No | No |
-| Numba `@njit` | Python + LLVM JIT | No | Manual | No | No |
-| NautilusTrader | Rust + Python | No | External | Execution engine | No |
-| Composer | Cloud SaaS | No (proprietary) | Limited | Basic | Yes (cloud) |
-| QuantStats | Python | No | No | No | Tearsheets only |
+Different quant tools solve different layers intentionally — Vagus is a **pure, embeddable research + risk-planning engine**, not a replacement for every category:
+
+| Category / Tool | Primary Strength | Runtime / Sandbox | Composable Stats & Risk | Live Execution & Custody |
+| --- | --- | :---: | :---: | :---: |
+| **Vagus (`v0.3.0`)** | Zero-dep declarative engine, C11/Wasm embedding, AI/MCP guardrails | Blood `v0.0.26` (`caps: []`, ~`1.48 MB` Wasm) | Built-in primitives + presets (`permute_bars`, MCPT, WFO, Vagal Brake) | Intentionally external (user-owned router via `ExecutionPlan`) |
+| **Python + Numba notebook stack** | Exploratory data science, massive ecosystem, custom research scripts | Python + LLVM JIT (no browser Wasm) | Bring your own / compose libraries | External (e.g. REST/WS wrappers) |
+| **Dedicated live OMS/EMS engines** | Production exchange adapters, order reconciliation, live connectivity | Native / Python | Typically external research layer | **Yes** (built-in live venue adapters & OMS) |
+| **Hosted SaaS builders** | Turnkey cloud brokerage and automated retail execution | Proprietary cloud | Limited to platform defaults | **Yes** (managed brokerage) |
 
 ## Performance & Parity Benchmarks
 
@@ -130,7 +135,6 @@ blood build vagus_cli.main -o vagus
 ./vagus bench   examples/presets/crypto_binary_trend_rotation.json --data examples/data/crypto_spot_real.jsonl --permutations 500 --runs 5 --workers 8
 ./vagus sweep   examples/presets/crypto_binary_trend_rotation.json --data examples/data/crypto_spot_real.jsonl --param gate_sma_len=50,100,150,200
 ./vagus wfo     examples/presets/crypto_binary_trend_rotation.json --data examples/data/crypto_spot_real.jsonl --param gate_sma_len=50,100,150 --train 500 --test 180 --step 180
-./vagus tui     examples/presets/crypto_binary_trend_rotation.json --data examples/data/crypto_spot_real.jsonl --snapshot
 ./vagus plan    examples/presets/crypto_binary_trend_rotation.json --data examples/data/crypto_spot_real.jsonl --account examples/data/account_sample.json
 ```
 
@@ -181,6 +185,7 @@ Vagus targets [`anomalyco/blood`](https://github.com/anomalyco/blood) **`v0.0.26
 
 - [Architecture & Capability Boundaries](docs/ARCHITECTURE.md)
 - [Canonical v1.0 JSON Contract Schemas](docs/schemas.md)
+- [Execution Routers & `TradeIntent` Contract](docs/routers.md)
 - [MCP Prototype Builder Guide](examples/mcp/README.md)
 
 ## License

@@ -37,6 +37,11 @@ pub struct VenueRules {
     pub maint_margin_rate: f64 = 0.05,
     pub lot_step: f64 = 0.0,
     pub min_notional_usd: f64 = 0.0,
+    pub default_order_type: str = "market",
+    pub default_time_in_force: str = "GTC",
+    pub default_post_only: bool = false,
+    pub default_max_slippage_bps: f64 = 0.0,
+    pub default_exec_algo: str = "",
 }
 
 @derive(std.Json)
@@ -58,6 +63,8 @@ pub struct RiskConfig {
     pub kill_switch: bool = false,
     pub drift_deadband_pct: f64 = 0.0,
     pub min_notional_usd: f64 = 0.0,
+    pub max_order_notional_usd: f64 = 0.0,
+    pub daily_loss_limit_frac: f64 = 0.0,
 }
 
 @derive(std.Json)
@@ -176,6 +183,14 @@ pub struct TradeIntent {
     pub reason: str,
     pub phase: u64 = 3,
     pub client_order_id: str = "",
+    pub time_in_force: str = "GTC",
+    pub post_only: bool = false,
+    pub stop_price: f64 = 0.0,
+    pub contingency: str = "",
+    pub contingency_group: str = "",
+    pub max_slippage_bps: f64 = 0.0,
+    pub exec_algo: str = "",
+    pub position_side: str = "BOTH",
 }
 
 @derive(std.Json)
@@ -467,6 +482,11 @@ pub fn default_venue_rule(symbol: str) -> VenueRules {
         maint_margin_rate: if (is_perp) { 0.05 } else { 0.0 },
         lot_step: 0.0,
         min_notional_usd: 0.0,
+        default_order_type: "market",
+        default_time_in_force: "GTC",
+        default_post_only: false,
+        default_max_slippage_bps: 0.0,
+        default_exec_algo: "",
     }
 }
 
@@ -518,6 +538,8 @@ pub fn default_risk_config() -> RiskConfig {
         kill_switch: false,
         drift_deadband_pct: 0.0,
         min_notional_usd: 0.0,
+        max_order_notional_usd: 0.0,
+        daily_loss_limit_frac: 0.0,
     }
 }
 
