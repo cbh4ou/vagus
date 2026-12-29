@@ -884,6 +884,17 @@ pub fn run_backtest_score_only(
     m: MarketView,
     metric: str,
 ) -> f64 {
+    let empty_curve: Vec<f64> = []
+    run_backtest_score_and_curve(spec, root_node, m, metric, mut empty_curve)
+}
+
+pub fn run_backtest_score_and_curve(
+    spec: vagus_core.StrategySpec,
+    root_node: StrategyNode,
+    m: MarketView,
+    metric: str,
+    mut curve_out: Vec<f64>,
+) -> f64 {
     let n_bars = m.n_bars
     let n_syms = m.n_syms
     if (n_bars == 0 || n_syms == 0) { return 0.0 }
@@ -1226,6 +1237,11 @@ pub fn run_backtest_score_only(
         prev_equity = eq_now
     }
 
+    if (curve_out.len() == n_bars) {
+        for t in 0u64..n_bars {
+            curve_out[t] = eq_vals[t]
+        }
+    }
     let final_eq = eq_vals[n_bars - 1]
     match metric {
         "sharpe" => vagus_signals.sharpe(bar_rets.view_of(), spec.annualization_bars, 0.0),

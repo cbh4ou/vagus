@@ -423,6 +423,149 @@ pub fn run_is_mcpt(
     }
 }
 
+@derive(std.Json)
+pub struct McptCurveBands {
+    pub n_bars: u64,
+    pub timestamps: Vec<i64>,
+    pub observed_curve: Vec<f64>,
+    pub p05: Vec<f64>,
+    pub p25: Vec<f64>,
+    pub p50: Vec<f64>,
+    pub p75: Vec<f64>,
+    pub p95: Vec<f64>,
+    pub sample_curves: Vec<Vec<f64>>,
+}
+
+// Runs the exact same deterministic permutations as run_is_mcpt while capturing
+// per-bar percentile fan bands (p05/p25/p50/p75/p95) and up to max_sample_curves paths.
+pub fn run_is_mcpt_with_curves(
+    spec: vagus_core.StrategySpec,
+    series_list: [vagus_core.BarSeries],
+    permutations: u64,
+    seed: u64,
+    block_size: u64,
+    metric: str,
+    alpha: f64,
+    max_sample_curves: u64,
+) -> (vagus_core.McptResult, McptCurveBands) {
+    let n_perms = if (permutations < 1) { 1 } else { permutations }
+    let bs = if (block_size < 1) { 1 } else { block_size }
+    let a = if (alpha > 0.0 && alpha < 1.0) { alpha } else { 0.05 }
+
+    let root = vagus_engine.compile_strategy_spec(spec)
+    let src_m = vagus_engine.build_market_view(series_list)
+    let n_bars = src_m.n_bars
+    let dst_m = vagus_engine.market_view_clone_shape(src_m)
+    let obs_res = vagus_engine.run_backtest_ast_mv(spec, root, src_m)
+    let observed = extract_metric(obs_res, metric)
+    let obs_rets = bar_returns_from_result(obs_res)
+    let obs_curve: Vec<f64> = Vec.with_capacity(n_bars)
+    for pt in obs_res.equity_curve {
+        obs_curve.push(pt.equity)
+    }
+
+    let obs_sr_per_bar = if (spec.annualization_bars > 0.0) {
+        obs_res.metrics.sharpe / std.f64.sqrt(spec.annualization_bars)
+    } else {
+        0.0
+    }
+    let sk = vagus_signals.skewness(obs_rets.view_of())
+    let ek = vagus_signals.excess_kurtosis(obs_rets.view_of())
+    let dsr = vagus_signals.deflated_sharpe(obs_sr_per_bar, n_perms + 1, obs_rets.len(), sk, ek)
+    let (ci_lo, ci_hi) = compute_bootstrap_ci(obs_rets.view_of(), spec.annualization_bars, 200, seed ^ 0x5bd1e995, metric)
+
+    let null_scores: Vec<f64> = Vec.with_capacity(n_perms)
+    let exceed: u64 = 0
+    // Flat matrix [perm_idx * n_bars + t] for cache-friendly fan-band extraction.
+    let all_curves: Vec<f64> = Vec.filled(n_perms * n_bars, 0.0)
+    let tmp_curve: Vec<f64> = Vec.filled(n_bars, 0.0)
+    for i in 0u64..n_perms {
+        let trial_seed = mix_trial_seed(seed, i)
+        vagus_engine.permute_market_view_into(src_m, mut dst_m, trial_seed, bs)
+        let sc = vagus_engine.run_backtest_score_and_curve(spec, root, dst_m, metric, mut tmp_curve)
+        null_scores.push(sc)
+        if (sc >= observed) { exceed += 1 }
+        let base = i * n_bars
+        for t in 0u64..n_bars {
+            all_curves[base + t] = tmp_curve[t]
+        }
+    }
+
+    let p05: Vec<f64> = Vec.with_capacity(n_bars)
+    let p25: Vec<f64> = Vec.with_capacity(n_bars)
+    let p50: Vec<f64> = Vec.with_capacity(n_bars)
+    let p75: Vec<f64> = Vec.with_capacity(n_bars)
+    let p95: Vec<f64> = Vec.with_capacity(n_bars)
+    let col: Vec<f64> = Vec.filled(n_perms, 0.0)
+    for t in 0u64..n_bars {
+        for i in 0u64..n_perms {
+            col[i] = all_curves[i * n_bars + t]
+        }
+        let s_col = sort_f64_asc(col.view_of())
+        p05.push(percentile_sorted(s_col.view_of(), 0.05))
+        p25.push(percentile_sorted(s_col.view_of(), 0.25))
+        p50.push(percentile_sorted(s_col.view_of(), 0.50))
+        p75.push(percentile_sorted(s_col.view_of(), 0.75))
+        p95.push(percentile_sorted(s_col.view_of(), 0.95))
+    }
+
+    let sample_curves: Vec<Vec<f64>> = []
+    let want_n = if (max_sample_curves > n_perms) { n_perms } else { max_sample_curves }
+    if (want_n > 0 && n_bars > 0) {
+        for k in 0u64..want_n {
+            let p_idx = if (want_n == 1) { 0u64 } else { (k * (n_perms - 1)) / (want_n - 1) }
+            let base = p_idx * n_bars
+            let c_vec: Vec<f64> = Vec.with_capacity(n_bars)
+            for t in 0u64..n_bars {
+                c_vec.push(all_curves[base + t])
+            }
+            sample_curves.push(c_vec)
+        }
+    }
+
+    let sorted = sort_f64_asc(null_scores.view_of())
+    let p_val = (exceed + 1).to_f64() / (n_perms + 1).to_f64()
+    let hist = build_histogram(null_scores.view_of(), 12)
+
+    let mcpt_res = vagus_core.McptResult {
+        schema_version: vagus_core.SCHEMA_VERSION,
+        strategy_id: spec.id.clone(),
+        method: if (bs > 1) { "block_bootstrap" } else { "bar_return_perm" },
+        metric: metric.clone(),
+        seed: seed,
+        permutations: n_perms,
+        block_size: bs,
+        observed_score: observed,
+        null_mean: vagus_signals.mean(null_scores.view_of()),
+        null_std: vagus_signals.stddev(null_scores.view_of(), true),
+        null_p50: percentile_sorted(sorted.view_of(), 0.50),
+        null_p95: percentile_sorted(sorted.view_of(), 0.95),
+        null_p99: percentile_sorted(sorted.view_of(), 0.99),
+        exceed_count: exceed,
+        p_value: p_val,
+        deflated_sharpe: dsr,
+        ci_lower_95: ci_lo,
+        ci_upper_95: ci_hi,
+        passed: p_val < a,
+        alpha: a,
+        null_scores_sample: null_scores,
+        histogram: hist,
+        wf_summary: .None,
+    }
+    let bands = McptCurveBands {
+        n_bars: n_bars,
+        timestamps: src_m.timestamps.clone(),
+        observed_curve: obs_curve,
+        p05: p05,
+        p25: p25,
+        p50: p50,
+        p75: p75,
+        p95: p95,
+        sample_curves: sample_curves,
+    }
+    (mcpt_res, bands)
+}
+
 pub fn run_wf_mcpt(
     spec: vagus_core.StrategySpec,
     series_list: [vagus_core.BarSeries],

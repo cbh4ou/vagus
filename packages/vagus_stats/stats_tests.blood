@@ -266,3 +266,47 @@ test "CV splitters enforce non-overlap, purge, and embargo invariants" {
         }
     }
 }
+
+test "run_is_mcpt_with_curves matches run_is_mcpt and preserves fan-band ordering" {
+    let spec = mk_spec()
+    let list: Vec<vagus_core.BarSeries> = [
+        mk_series("BTC-PERP", "crypto_perp", 40, 21, 0.003, 0.025),
+        mk_series("ETH-PERP", "crypto_perp", 40, 22, 0.001, 0.028),
+    ]
+    let plain = run_is_mcpt(spec, list.view_of(), 12, 4242, 1, "sharpe", 0.05)
+    let (mc, bands) = run_is_mcpt_with_curves(spec, list.view_of(), 12, 4242, 1, "sharpe", 0.05, 5)
+    assert vagus_core.approx_eq(mc.observed_score, plain.observed_score, 1e-12)
+    assert vagus_core.approx_eq(mc.p_value, plain.p_value, 1e-12)
+    assert bands.n_bars == 40
+    assert bands.observed_curve.len() == 40
+    assert bands.sample_curves.len() == 5
+    for t in 0u64..40 {
+        assert bands.p05[t] <= bands.p25[t] + 1e-12
+        assert bands.p25[t] <= bands.p50[t] + 1e-12
+        assert bands.p50[t] <= bands.p75[t] + 1e-12
+        assert bands.p75[t] <= bands.p95[t] + 1e-12
+    }
+}
+
+test "run_split_eval supports is_oos, rolling, expanding, and purged_embargo" {
+    let spec = mk_spec()
+    let list: Vec<vagus_core.BarSeries> = [
+        mk_series("BTC-PERP", "crypto_perp", 80, 31, 0.002, 0.02),
+        mk_series("ETH-PERP", "crypto_perp", 80, 32, 0.001, 0.022),
+    ]
+    let m = vagus_engine.build_market_view(list.view_of())
+
+    let s_io = run_split_eval(spec, m, "is_oos", 50, 0, 0)
+    assert s_io.fold_count == 1 && s_io.folds[0].test_start == 50 && s_io.folds[0].test_end == 80
+    assert s_io.stitched_oos_equity.len() == 30
+
+    let s_rl = run_split_eval(spec, m, "rolling", 30, 20, 15)
+    assert s_rl.fold_count >= 2 && !s_rl.stitched_oos_equity.is_empty()
+    assert vagus_core.is_finite(s_rl.stitched_oos_sharpe)
+
+    let s_ex = run_split_eval(spec, m, "expanding", 30, 20, 15)
+    assert s_ex.fold_count >= 2 && s_ex.folds[1].train_spans[0].end == 45
+
+    let s_pe = run_split_eval(spec, m, "purged_embargo", 4, 2, 2)
+    assert s_pe.fold_count == 4 && s_pe.stitched_oos_equity.len() == 80
+}
