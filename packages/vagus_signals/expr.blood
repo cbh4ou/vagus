@@ -1,0 +1,220 @@
+namespace vagus_signals
+
+// Recursive composable signal expression AST (caps: [], zero I/O).
+// Tagged JSON format uses concise {"op": "..."} objects for AI-agent ergonomics,
+// e.g. {"op":"sma","period":10,"x":{"op":"rsi","period":14,"x":{"op":"field","symbol":"BTC-USD","field":"close"}}}.
+
+@derive(std.Json)
+pub enum Expr {
+    Const { value: f64 },
+    Field { symbol: str, field: str },
+    External { series: str },
+    Unary { op: str, x: Expr },
+    Binary { op: str, lhs: Expr, rhs: Expr },
+    Compare { op: str, lhs: Expr, rhs: Expr },
+    BoolOp { op: str, lhs: Expr, rhs: Expr },
+    Shift { x: Expr, lag: u64 },
+    Rolling { func: str, x: Expr, period: u64, compat: str },
+    Macd { x: Expr, fast: u64, slow: u64, signal: u64, output: str },
+    Bbands { x: Expr, period: u64, nbdevup: f64, nbdevdn: f64, output: str },
+    Ohlcv { func: str, symbol: str, period: u64, param2: u64, param3: u64, mult: f64, output: str, compat: str },
+}
+
+fn expr_json_escape(s: str) -> str {
+    let out = ""
+    let n = s.len()
+    let start: u64 = 0
+    for i in 0u64..n {
+        let b = s.byte(i)
+        if (b == 34u8 || b == 92u8 || b == 10u8 || b == 13u8 || b == 9u8 || b < 32u8) {
+            if (i > start) {
+                out.push(s[start..i])
+            }
+            if (b == 34u8) {
+                out.push("\\\"")
+            } else if (b == 92u8) {
+                out.push("\\\\")
+            } else if (b == 10u8) {
+                out.push("\\n")
+            } else if (b == 13u8) {
+                out.push("\\r")
+            } else if (b == 9u8) {
+                out.push("\\t")
+            } else {
+                out.push(" ")
+            }
+            start = i + 1
+        }
+    }
+    if (start < n) {
+        out.push(s[start..n])
+    }
+    out
+}
+
+pub fn norm_compat(compat: str) -> str {
+    if (compat == "tradingview" || compat == "tv") { "tradingview" } else { "talib" }
+}
+
+pub fn expr_key(e: Expr) -> str {
+    match e {
+        .Const { value } => "k:${value}",
+        .Field { symbol, field } => "f:${symbol}:${field}",
+        .External { series } => "ext:${series}",
+        .Unary { op, x } => "u:${op}(${expr_key(x)})",
+        .Binary { op, lhs, rhs } => "b:${op}(${expr_key(lhs)},${expr_key(rhs)})",
+        .Compare { op, lhs, rhs } => "c:${op}(${expr_key(lhs)},${expr_key(rhs)})",
+        .BoolOp { op, lhs, rhs } => "bl:${op}(${expr_key(lhs)},${expr_key(rhs)})",
+        .Shift { x, lag } => "sh:${lag}(${expr_key(x)})",
+        .Rolling { func, x, period, compat } => "r:${func}:${period}:${norm_compat(compat)}(${expr_key(x)})",
+        .Macd { x, fast, slow, signal, output } => "macd:${fast}:${slow}:${signal}:${output}(${expr_key(x)})",
+        .Bbands { x, period, nbdevup, nbdevdn, output } => "bb:${period}:${nbdevup}:${nbdevdn}:${output}(${expr_key(x)})",
+        .Ohlcv { func, symbol, period, param2, param3, mult, output, compat } =>
+            "o:${func}:${symbol}:${period}:${param2}:${param3}:${mult}:${output}:${norm_compat(compat)}",
+    }
+}
+
+pub fn encode_expr(e: Expr) -> str {
+    match e {
+        .Const { value } => "{\"op\":\"const\",\"value\":${value}}",
+        .Field { symbol, field } =>
+            "{\"op\":\"field\",\"symbol\":\"${expr_json_escape(symbol)}\",\"field\":\"${expr_json_escape(field)}\"}",
+        .External { series } =>
+            "{\"op\":\"external\",\"series\":\"${expr_json_escape(series)}\"}",
+        .Unary { op, x } =>
+            "{\"op\":\"${expr_json_escape(op)}\",\"x\":${encode_expr(x)}}",
+        .Binary { op, lhs, rhs } =>
+            "{\"op\":\"${expr_json_escape(op)}\",\"lhs\":${encode_expr(lhs)},\"rhs\":${encode_expr(rhs)}}",
+        .Compare { op, lhs, rhs } =>
+            "{\"op\":\"${expr_json_escape(op)}\",\"lhs\":${encode_expr(lhs)},\"rhs\":${encode_expr(rhs)}}",
+        .BoolOp { op, lhs, rhs } =>
+            "{\"op\":\"${expr_json_escape(op)}\",\"lhs\":${encode_expr(lhs)},\"rhs\":${encode_expr(rhs)}}",
+        .Shift { x, lag } =>
+            "{\"op\":\"shift\",\"x\":${encode_expr(x)},\"lag\":${lag}}",
+        .Rolling { func, x, period, compat } =>
+            "{\"op\":\"${expr_json_escape(func)}\",\"x\":${encode_expr(x)},\"period\":${period},\"compat\":\"${norm_compat(compat)}\"}",
+        .Macd { x, fast, slow, signal, output } =>
+            "{\"op\":\"macd\",\"x\":${encode_expr(x)},\"fast\":${fast},\"slow\":${slow},\"signal\":${signal},\"output\":\"${expr_json_escape(output)}\"}",
+        .Bbands { x, period, nbdevup, nbdevdn, output } =>
+            "{\"op\":\"bbands\",\"x\":${encode_expr(x)},\"period\":${period},\"nbdevup\":${nbdevup},\"nbdevdn\":${nbdevdn},\"output\":\"${expr_json_escape(output)}\"}",
+        .Ohlcv { func, symbol, period, param2, param3, mult, output, compat } =>
+            "{\"op\":\"${expr_json_escape(func)}\",\"symbol\":\"${expr_json_escape(symbol)}\",\"period\":${period},\"param2\":${param2},\"param3\":${param3},\"mult\":${mult},\"output\":\"${expr_json_escape(output)}\",\"compat\":\"${norm_compat(compat)}\"}",
+    }
+}
+
+fn require_child(c: std.json.Cursor, key: str) -> Expr fails { SignalsError } {
+    try {
+        match c.opt_field(key)? {
+            .Some(ch) => decode_expr_cursor(ch)?,
+            .None => fail .InvalidInput { msg: "missing Expr field: ${key}" },
+        }
+    } catch {
+        std.json.Bad { .. } => fail .InvalidInput { msg: "invalid JSON in Expr field: ${key}" },
+        SignalsError.InvalidInput { msg } => fail .InvalidInput { msg: msg },
+        SignalsError.NoConvergence { msg } => fail .NoConvergence { msg: msg },
+    }
+}
+
+pub fn decode_expr_cursor(c: std.json.Cursor) -> Expr fails { SignalsError } {
+    try {
+        let kind = c.kind()?
+        if (kind == .Number) {
+            return .Const { value: c.as_f64()? }
+        }
+        if (kind != .Object) {
+            fail .InvalidInput { msg: "Expr must be a JSON object or number" }
+        }
+        let op = c.str_or("op", "")?
+        if (op == "const") {
+            let v = c.f64_or("value", 0.0)?
+            return .Const { value: v }
+        }
+        if (op == "field" || op == "close" || op == "open" || op == "high" || op == "low" || op == "volume" || op == "funding") {
+            let sym = c.str_or("symbol", "")?
+            if (sym.is_empty()) { fail .InvalidInput { msg: "Field Expr requires non-empty symbol" } }
+            let fld = if (op == "field") { c.str_or("field", "close")? } else { op }
+            return .Field { symbol: sym, field: fld }
+        }
+        if (op == "external" || op == "ext") {
+            let ser = c.str_or("series", "")?
+            if (ser.is_empty()) { fail .InvalidInput { msg: "External Expr requires non-empty series" } }
+            return .External { series: ser }
+        }
+        if (op == "neg" || op == "abs" || op == "log" || op == "sqrt" || op == "sign") {
+            let x = require_child(c, "x")?
+            return .Unary { op: op, x: x }
+        }
+        if (op == "add" || op == "sub" || op == "mul" || op == "div" || op == "min" || op == "max" || op == "pow") {
+            let lhs = require_child(c, "lhs")?
+            let rhs = require_child(c, "rhs")?
+            return .Binary { op: op, lhs: lhs, rhs: rhs }
+        }
+        if (op == "gt" || op == "gte" || op == "lt" || op == "lte" || op == "cross_above" || op == "cross_below") {
+            let lhs = require_child(c, "lhs")?
+            let rhs = require_child(c, "rhs")?
+            return .Compare { op: op, lhs: lhs, rhs: rhs }
+        }
+        if (op == "not") {
+            let lhs = require_child(c, "x")?
+            return .BoolOp { op: "not", lhs: lhs, rhs: .Const { value: 0.0 } }
+        }
+        if (op == "and" || op == "or") {
+            let lhs = require_child(c, "lhs")?
+            let rhs = require_child(c, "rhs")?
+            return .BoolOp { op: op, lhs: lhs, rhs: rhs }
+        }
+        if (op == "shift" || op == "lag") {
+            let x = require_child(c, "x")?
+            let lag = c.u64_or("lag", 1)?
+            return .Shift { x: x, lag: lag }
+        }
+        if (op == "sma" || op == "ema" || op == "wma" || op == "hma" || op == "rsi" ||
+            op == "stddev" || op == "var" || op == "zscore" || op == "pct_rank" ||
+            op == "rolling_min" || op == "rolling_max" || op == "roc" || op == "rocp" || op == "sum") {
+            let x = require_child(c, "x")?
+            let period = c.u64_or("period", 14)?
+            let compat = norm_compat(c.str_or("compat", "talib")?)
+            return .Rolling { func: op, x: x, period: period, compat: compat }
+        }
+        if (op == "macd") {
+            let x = require_child(c, "x")?
+            let fast = c.u64_or("fast", 12)?
+            let slow = c.u64_or("slow", 26)?
+            let signal = c.u64_or("signal", 9)?
+            let output = c.str_or("output", "macd")?
+            return .Macd { x: x, fast: fast, slow: slow, signal: signal, output: output }
+        }
+        if (op == "bbands") {
+            let x = require_child(c, "x")?
+            let period = c.u64_or("period", 20)?
+            let nbdevup = c.f64_or("nbdevup", 2.0)?
+            let nbdevdn = c.f64_or("nbdevdn", 2.0)?
+            let output = c.str_or("output", "middle")?
+            return .Bbands { x: x, period: period, nbdevup: nbdevup, nbdevdn: nbdevdn, output: output }
+        }
+        if (op == "atr" || op == "trange" || op == "adx" || op == "plus_di" || op == "minus_di" ||
+            op == "stoch" || op == "obv" || op == "vwap" || op == "supertrend" || op == "donchian") {
+            let sym = c.str_or("symbol", "")?
+            if (sym.is_empty()) { fail .InvalidInput { msg: "OHLCV Expr ${op} requires non-empty symbol" } }
+            let period = c.u64_or("period", if (op == "stoch") { 5 } else if (op == "supertrend") { 10 } else if (op == "vwap") { 0 } else { 14 })?
+            let param2 = c.u64_or("param2", c.u64_or("slowk_period", 3)?)?
+            let param3 = c.u64_or("param3", c.u64_or("slowd_period", 3)?)?
+            let mult = c.f64_or("mult", 3.0)?
+            let default_out = if (op == "stoch") { "slowk" } else if (op == "supertrend") { "line" } else { "value" }
+            let output = c.str_or("output", default_out)?
+            let compat = norm_compat(c.str_or("compat", "talib")?)
+            return .Ohlcv { func: op, symbol: sym, period: period, param2: param2, param3: param3, mult: mult, output: output, compat: compat }
+        }
+        fail .InvalidInput { msg: "unknown Expr op: ${op}" }
+    } catch {
+        std.json.Bad { .. } => fail .InvalidInput { msg: "invalid Expr JSON" },
+        SignalsError.InvalidInput { msg } => fail .InvalidInput { msg: msg },
+        SignalsError.NoConvergence { msg } => fail .NoConvergence { msg: msg },
+    }
+}
+
+pub fn decode_expr(text: str) -> Expr fails { SignalsError } {
+    let raw = std.bytes.of_str(text)
+    let c = std.json.Cursor.new(raw.view_of())
+    decode_expr_cursor(c)?
+}

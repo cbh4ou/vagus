@@ -8,6 +8,7 @@ namespace vagus_cli
 //   vagus bench <strategy.json> --data <file.{jsonl,json,csv}> [--permutations 500] [--runs 5] [--workers <W>] [--seed <S>]
 //   vagus sweep <strategy.json> --data <file.{jsonl,json,csv}> --param <key=v1,v2,...> [--metric sharpe]
 //   vagus wfo <strategy.json> --data <file.{jsonl,json,csv}> --param <key=v1,v2,...> [--train 500 --test 180 --step 180] [--metric sharpe]
+//   vagus eval-expr <request.json>
 //   vagus history <db>
 //   vagus tui <strategy.json> --data <file.{jsonl,json,csv}> [--snapshot] [--permutations <N>]
 //   vagus serve [--host 127.0.0.1] [--port 8787] [--studio examples/studio/web] [--presets examples/presets] [--data examples/data]
@@ -839,6 +840,38 @@ fn cmd_serve(args: [str]) -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Fs, st
     vagus_server.run_server_on(host, port, studio, presets, data)
 }
 
+fn cmd_eval_expr(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if (args.len() < 2) {
+        errln("usage: vagus eval-expr <request.json>")
+        return 2u8
+    }
+    let req = read_text(args[1]) catch {
+        vagus_core.CoreError.InvalidData { msg } => {
+            errln("error: ${msg}")
+            return 1u8
+        },
+        vagus_core.CoreError.BadJson { msg } => {
+            errln("error: ${msg}")
+            return 1u8
+        },
+        vagus_core.CoreError.InvalidSpec { msg } => {
+            errln("error: ${msg}")
+            return 1u8
+        },
+        vagus_core.CoreError.InvalidRisk { msg } => {
+            errln("error: ${msg}")
+            return 1u8
+        },
+        vagus_core.CoreError.InvalidVenue { msg } => {
+            errln("error: ${msg}")
+            return 1u8
+        },
+    }
+    let resp = vagus_abi.handle_eval_expr_json(req)
+    let _ok = outln(resp)
+    if (resp.contains("\"ok\":true")) { 0u8 } else { 1u8 }
+}
+
 pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
     if (args.is_empty()) {
@@ -860,6 +893,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Fs,
     if (cmd == "bench") { return provide { std.tasks.PoolTasks } { cmd_bench(args.view_of()) } }
     if (cmd == "sweep") { return cmd_sweep(args.view_of()) }
     if (cmd == "wfo") { return cmd_wfo(args.view_of()) }
+    if (cmd == "eval-expr") { return cmd_eval_expr(args.view_of()) }
     if (cmd == "history") { return cmd_history(args.view_of()) }
     if (cmd == "tui") { return provide { std.tasks.PoolTasks } { cmd_tui(args.view_of()) } }
     if (cmd == "serve") { return cmd_serve(args.view_of()) }
