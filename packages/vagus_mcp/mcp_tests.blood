@@ -91,3 +91,46 @@ test "MCP run_backtest and run_audit preserve StrategySpec.root and load Externa
         assert !r_aud.contains("\"isError\":true") && r_aud.contains("\\\"all_passed\\\":true")
     }
 }
+
+test "MCP supports compact, envelope v2, named split params, and rejects empty audit checks" {
+    provide { std.sys.Fs.Empty, std.sys.Env.Test } {
+        let spec = "{\"schema_version\":\"1.0\",\"id\":\"dx1\",\"name\":\"DX1\",\"timeframe\":\"1d\",\"annualization_bars\":252.0,\"initial_equity\":100000.0,\"quote_currency\":\"USD\",\"rebalance_every_bars\":1,\"fill_timing\":\"next_open\",\"slippage_bps\":2.0,\"sleeves\":[{\"id\":\"s1\",\"name\":\"S1\",\"kind\":\"buy_and_hold\",\"asset_class\":\"etf\",\"symbols\":[\"SPY\"],\"weight_frac\":1.0,\"enabled\":true,\"params\":[]}],\"risk\":{\"max_gross_leverage\":1.0,\"max_net_leverage\":1.0,\"max_symbol_weight_frac\":1.0,\"max_sleeve_weight_frac\":1.0,\"target_annual_vol_frac\":0.0,\"vol_lookback_bars\":20,\"max_drawdown_halt_frac\":0.25,\"drawdown_throttle_start_frac\":0.1,\"drawdown_throttle_min_scale\":0.25,\"max_turnover_frac_per_bar\":1.0,\"min_trade_notional\":10.0},\"venues\":[]}"
+        let bars = ""
+        for i in 0u64..12 {
+            if (i > 0) { bars.push(",") }
+            let o_ts = i * 10 + 1
+            let c_ts = i * 10 + 10
+            let px = 100.0 + i.to_f64()
+            bars.push("{\"open_ts_ns\":${o_ts},\"close_ts_ns\":${c_ts},\"open\":${px},\"high\":${px + 1.0},\"low\":${px - 1.0},\"close\":${px + 0.5},\"volume\":1000.0,\"funding_rate_bps\":0.0}")
+        }
+        let ds = "[{\"symbol\":\"SPY\",\"asset_class\":\"etf\",\"timeframe\":\"1d\",\"bars\":[${bars}]}]"
+
+        let bt_req = "{\"strategy\":${spec},\"dataset\":${ds},\"compact\":true,\"envelope\":\"v2\"}"
+        let b1 = std.bytes.of_str(bt_req)
+        let r_bt = call_tool("run_backtest", std.json.Cursor.new(b1.view_of()))
+        assert !r_bt.contains("\"isError\":true") && r_bt.contains("\\\"tool\\\":\\\"run_backtest\\\"") && r_bt.contains("\\\"compact\\\":true") && !r_bt.contains("\\\"equity_curve\\\":")
+
+        let mc_req = "{\"strategy\":${spec},\"dataset\":${ds},\"permutations\":4,\"max_sample_curves\":3,\"seed\":7,\"compact\":true}"
+        let b2 = std.bytes.of_str(mc_req)
+        let r_mc = call_tool("run_mcpt_curves", std.json.Cursor.new(b2.view_of()))
+        assert !r_mc.contains("\"isError\":true") && r_mc.contains("\\\"sample_curves_omitted\\\":") && !r_mc.contains("\\\"null_scores_sample\\\":")
+
+        let sp_named = "{\"strategy\":${spec},\"dataset\":${ds},\"splitter\":\"rolling\",\"train_bars\":4,\"test_bars\":4,\"step_bars\":4}"
+        let sp_legacy = "{\"strategy\":${spec},\"dataset\":${ds},\"splitter\":\"rolling\",\"param1\":4,\"param2\":4,\"param3\":4}"
+        let b3 = std.bytes.of_str(sp_named)
+        let b4 = std.bytes.of_str(sp_legacy)
+        let r_named = call_tool("run_split_eval", std.json.Cursor.new(b3.view_of()))
+        let r_legacy = call_tool("run_split_eval", std.json.Cursor.new(b4.view_of()))
+        assert !r_named.contains("\"isError\":true") && r_named == r_legacy
+
+        let aud_empty = "{\"strategy\":${spec},\"dataset\":${ds},\"envelope\":\"v2\"}"
+        let b5 = std.bytes.of_str(aud_empty)
+        let r_err = call_tool("run_audit", std.json.Cursor.new(b5.view_of()))
+        assert r_err.contains("\"isError\":true") && r_err.contains("allow_empty")
+
+        let aud_ok = "{\"strategy\":${spec},\"dataset\":${ds},\"allow_empty\":true}"
+        let b6 = std.bytes.of_str(aud_ok)
+        let r_ok = call_tool("run_audit", std.json.Cursor.new(b6.view_of()))
+        assert !r_ok.contains("\"isError\":true")
+    }
+}

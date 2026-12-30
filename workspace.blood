@@ -7,6 +7,7 @@ Workspace {
         "packages/vagus_engine",
         "packages/vagus_stats",
         "packages/vagus_report",
+        "packages/vagus_rpc",
         "packages/vagus_lob",
         "packages/vagus_audit",
         "packages/vagus_abi",
