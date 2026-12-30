@@ -9,6 +9,7 @@
     { "file": "tradfi_dual_momentum.json", "id": "tradfi_dual_momentum", "dataset": "tradfi_etfs_real", "group": "tradfi", "short_label": "Dual Mom", "archetype": "Momentum" },
     { "file": "tradfi_all_weather_risk_parity.json", "id": "tradfi_all_weather_risk_parity", "dataset": "tradfi_etfs_real", "group": "tradfi", "short_label": "Risk Parity", "archetype": "Risk Parity" },
     { "file": "tradfi_macro_regime_barbell.json", "id": "tradfi_macro_regime_barbell", "dataset": "tradfi_etfs_real", "group": "tradfi", "short_label": "Macro Barbell", "archetype": "AST Barbell" },
+    { "file": "tradfi_hrp_htf_optimizer.json", "id": "tradfi_hrp_htf_optimizer", "dataset": "tradfi_etfs_real", "group": "tradfi", "short_label": "HRP + HTF", "archetype": "HRP + HTF" },
     { "file": "crypto_unfiltered_chase_fail.json", "id": "crypto_unfiltered_chase_fail", "dataset": "crypto_spot_real", "group": "fail", "short_label": "Fail: Chase", "archetype": "Fail Case" },
     { "file": "crypto_naive_rsi_fail.json", "id": "crypto_naive_rsi_fail", "dataset": "crypto_spot_real", "group": "fail", "short_label": "Fail: RSI", "archetype": "Fail Case" }
   ]

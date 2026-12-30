@@ -639,6 +639,15 @@ pub fn run_backtest_ast_mv(
             } else {
                 spot_not += abs_n
             }
+            if (q < 0.0 && vr.short_borrow_apr_frac > 0.0 && spec.annualization_bars > 0.0) {
+                let b_cost = abs_n * (vr.short_borrow_apr_frac / spec.annualization_bars)
+                cash -= b_cost
+                total_funding += b_cost
+                asset_funding[s] = asset_funding[s] + b_cost
+                if (rt_open[s]) {
+                    rt_funding[s] = rt_funding[s] + b_cost
+                }
+            }
 
             if (rt_open[s] && entry > 0.0) {
                 let hi_raw = market_high(m, s, t)
@@ -653,6 +662,121 @@ pub fn run_backtest_ast_mv(
         }
 
         let eq_now = cash + unreal
+        // Intraday liquidation cascade check (worst-case low for longs, high for shorts).
+        if (spec.risk.check_intraday_liq && maint_margin_bar > 0.0) {
+            let unreal_worst = 0.0
+            for s in 0u64..n_syms {
+                let q = qtys[s]
+                if (vagus_core.abs_f64(q) <= 1e-12) { continue }
+                let px = marks[s]
+                let entry = if (avg_entries[s] > 0.0) { avg_entries[s] } else { px }
+                let adv_px = if (q > 0.0) {
+                    let lo_r = market_low(m, s, t)
+                    if (lo_r > 0.0) { lo_r } else { px }
+                } else {
+                    let hi_r = market_high(m, s, t)
+                    if (hi_r > 0.0) { hi_r } else { px }
+                }
+                unreal_worst += (adv_px - entry) * q
+            }
+            if (cash + unreal_worst <= maint_margin_bar) {
+                for s in 0u64..n_syms {
+                    let q = qtys[s]
+                    if (vagus_core.abs_f64(q) <= 1e-12) { continue }
+                    let px = marks[s]
+                    let entry = if (avg_entries[s] > 0.0) { avg_entries[s] } else { px }
+                    let raw_exit_px = if (q > 0.0) {
+                        let lo_r = market_low(m, s, t)
+                        if (lo_r > 0.0) { lo_r } else { px }
+                    } else {
+                        let hi_r = market_high(m, s, t)
+                        if (hi_r > 0.0) { hi_r } else { px }
+                    }
+                    let vr = vagus_risk.resolve_venue(spec.venues.view_of(), m.symbols[s])
+                    let exec_qty = vagus_core.abs_f64(q)
+                    let exit_sign: f64 = if (q > 0.0) { -1.0 } else { 1.0 }
+                    let old_sign: f64 = if (q > 0.0) { 1.0 } else { -1.0 }
+                    let bar_dvol = market_volume(m, s, t) * raw_exit_px
+                    let slip_bps = tiered_slippage_bps(spec.slippage_bps, exec_qty * raw_exit_px, bar_dvol)
+                    let fill_px = vagus_core.max_f64(raw_exit_px * (1.0 + exit_sign * (slip_bps / 10000.0)), 1e-9)
+                    let slip_cost = vagus_core.abs_f64(fill_px - raw_exit_px) * exec_qty
+                    let notional = exec_qty * fill_px
+                    let fee = notional * (vr.taker_fee_bps / 10000.0)
+                    let rpnl = (fill_px - entry) * old_sign * exec_qty
+                    realized_pnl += rpnl
+                    cash += rpnl - fee
+                    total_fees += fee
+                    total_slippage += slip_cost
+                    let turn_f = if (prev_equity > 0.0) { notional / prev_equity } else { 0.0 }
+                    total_turnover += turn_f
+                    asset_realized[s] = asset_realized[s] + rpnl
+                    asset_fees[s] = asset_fees[s] + fee
+                    asset_slip[s] = asset_slip[s] + slip_cost
+                    asset_turn[s] = asset_turn[s] + turn_f
+                    asset_trades[s] = asset_trades[s] + 1
+                    let closed_notional = exec_qty * entry
+                    if (closed_notional > 1e-6) {
+                        trade_pnls.push(rpnl - fee)
+                        trade_ret_bps.push(((rpnl - fee) / closed_notional) * 10000.0)
+                        let tot_rt_fees = rt_entry_fee[s] + fee
+                        let net_rt = rpnl - tot_rt_fees - rt_funding[s]
+                        rt_trades.push(vagus_core.TradeRecord {
+                            symbol: m.symbols[s].clone(),
+                            side: if (old_sign > 0.0) { "long" } else { "short" },
+                            entry_ts_ns: rt_entry_ts[s],
+                            exit_ts_ns: ts,
+                            entry_bar: rt_entry_bar[s],
+                            exit_bar: t,
+                            qty: exec_qty,
+                            entry_price: entry,
+                            exit_price: fill_px,
+                            gross_pnl: rpnl,
+                            fees: tot_rt_fees,
+                            funding: rt_funding[s],
+                            net_pnl: net_rt,
+                            return_frac: net_rt / closed_notional,
+                            hold_bars: if (t >= rt_entry_bar[s]) { t - rt_entry_bar[s] } else { 0 },
+                            mae_frac: rt_mae[s],
+                            mfe_frac: rt_mfe[s],
+                            exit_reason: "liquidation",
+                            is_open: false,
+                        })
+                    }
+                    trades.push(vagus_core.TradeFill {
+                        ts_ns: ts,
+                        symbol: m.symbols[s].clone(),
+                        sleeve_id: "aggregate",
+                        side: if (exit_sign > 0.0) { "buy" } else { "sell" },
+                        qty: exec_qty,
+                        fill_price: fill_px,
+                        notional: notional,
+                        fee: fee,
+                        slippage_cost: slip_cost,
+                        realized_pnl: rpnl,
+                    })
+                    qtys[s] = 0.0
+                    avg_entries[s] = 0.0
+                    pos_entry_bar[s] = 0
+                    pos_best_px[s] = 0.0
+                    rt_open[s] = false
+                    rt_entry_fee[s] = 0.0
+                    rt_funding[s] = 0.0
+                    rt_mae[s] = 0.0
+                    rt_mfe[s] = 0.0
+                }
+                pending_intents = []
+                halted = true
+                gross_not = 0.0
+                net_not = 0.0
+                spot_not = 0.0
+                long_perp_not = 0.0
+                short_perp_not = 0.0
+                used_margin_bar = 0.0
+                maint_margin_bar = 0.0
+                unreal = 0.0
+                eq_now = cash
+            }
+        }
         if (eq_now > peak_equity) { peak_equity = eq_now }
         let dd_now = if (peak_equity > 0.0) {
             vagus_core.clamp_f64((peak_equity - eq_now) / peak_equity, 0.0, 1.0)
@@ -1284,6 +1408,7 @@ pub fn run_backtest_score_and_curve(
     let min_qty_arr: Vec<f64> = Vec.with_capacity(n_syms)
     let min_not_arr: Vec<f64> = Vec.with_capacity(n_syms)
     let taker_bps: Vec<f64> = Vec.with_capacity(n_syms)
+    let borrow_apr: Vec<f64> = Vec.with_capacity(n_syms)
 
     for s in 0u64..n_syms {
         let vr = vagus_risk.resolve_venue(spec.venues.view_of(), m.symbols[s])
@@ -1296,6 +1421,7 @@ pub fn run_backtest_score_and_curve(
         min_qty_arr.push(vr.min_qty)
         min_not_arr.push(vagus_core.effective_min_notional(vr, risk))
         taker_bps.push(vr.taker_fee_bps)
+        borrow_apr.push(vr.short_borrow_apr_frac)
     }
 
     let cash = init_eq
@@ -1416,6 +1542,7 @@ pub fn run_backtest_score_and_curve(
 
         // 2. Mark to bar t close & accrue perp funding.
         let unreal = 0.0
+        let maint_margin_bar = 0.0
         for s in 0u64..n_syms {
             let c = market_close(m, s, t)
             if (c > 0.0) { marks[s] = c }
@@ -1461,15 +1588,74 @@ pub fn run_backtest_score_and_curve(
                 }
             }
             let notional = q * px
+            let abs_n = vagus_core.abs_f64(notional)
             unreal += (px - entry) * q
             if (is_perp[s]) {
+                maint_margin_bar += abs_n * maint_mr[s]
                 let fb = market_funding_bps(m, s, t)
                 if (fb != 0.0) {
                     cash -= notional * (fb / 10000.0)
                 }
             }
+            if (q < 0.0 && borrow_apr[s] > 0.0 && spec.annualization_bars > 0.0) {
+                cash -= abs_n * (borrow_apr[s] / spec.annualization_bars)
+            }
         }
         let eq_now = cash + unreal
+        if (risk.check_intraday_liq && maint_margin_bar > 0.0) {
+            let unreal_worst = 0.0
+            for s in 0u64..n_syms {
+                let q = qtys[s]
+                if (vagus_core.abs_f64(q) <= 1e-12) { continue }
+                let px = marks[s]
+                let entry = if (avg_entries[s] > 0.0) { avg_entries[s] } else { px }
+                let adv_px = if (q > 0.0) {
+                    let lo_r = market_low(m, s, t)
+                    if (lo_r > 0.0) { lo_r } else { px }
+                } else {
+                    let hi_r = market_high(m, s, t)
+                    if (hi_r > 0.0) { hi_r } else { px }
+                }
+                unreal_worst += (adv_px - entry) * q
+            }
+            if (cash + unreal_worst <= maint_margin_bar) {
+                for s in 0u64..n_syms {
+                    let q = qtys[s]
+                    if (vagus_core.abs_f64(q) <= 1e-12) { continue }
+                    let px = marks[s]
+                    let entry = if (avg_entries[s] > 0.0) { avg_entries[s] } else { px }
+                    let raw_exit_px = if (q > 0.0) {
+                        let lo_r = market_low(m, s, t)
+                        if (lo_r > 0.0) { lo_r } else { px }
+                    } else {
+                        let hi_r = market_high(m, s, t)
+                        if (hi_r > 0.0) { hi_r } else { px }
+                    }
+                    let exec_qty = vagus_core.abs_f64(q)
+                    let exit_sign: f64 = if (q > 0.0) { -1.0 } else { 1.0 }
+                    let old_sign: f64 = if (q > 0.0) { 1.0 } else { -1.0 }
+                    let bar_dvol = market_volume(m, s, t) * raw_exit_px
+                    let slip_bps = tiered_slippage_bps(spec.slippage_bps, exec_qty * raw_exit_px, bar_dvol)
+                    let fill_px = vagus_core.max_f64(raw_exit_px * (1.0 + exit_sign * (slip_bps / 10000.0)), 1e-9)
+                    let notional = exec_qty * fill_px
+                    let fee = notional * (taker_bps[s] / 10000.0)
+                    let rpnl = (fill_px - entry) * old_sign * exec_qty
+                    cash += rpnl - fee
+                    if (exec_qty * entry > 1e-6) {
+                        trade_pnls.push(rpnl - fee)
+                    }
+                    qtys[s] = 0.0
+                    avg_entries[s] = 0.0
+                    pos_entry_bar[s] = 0
+                    pos_best_px[s] = 0.0
+                }
+                p_sym.clear()
+                p_side.clear()
+                p_qty.clear()
+                halted = true
+                eq_now = cash
+            }
+        }
         if (eq_now > peak_equity) { peak_equity = eq_now }
         let bar_ret = if (prev_equity > 0.0) { (eq_now - prev_equity) / prev_equity } else { 0.0 }
         eq_vals.push(eq_now)

@@ -393,7 +393,7 @@ export class VagusEngineClient {
           this.mode = "wasm";
           this.wasmVersion = this._readWasmVersion();
           const exportNames = Object.keys(instance.exports).filter((k) => k !== "memory");
-          this.modeDetail = `Wasm32 · ${this.wasmVersion || "v0.4.0"} (${exportNames.length} exports)`;
+          this.modeDetail = `Wasm32 · ${this.wasmVersion || "v0.6.0"} (${exportNames.length} exports)`;
           return {
             mode: this.mode,
             detail: this.modeDetail,
@@ -482,6 +482,7 @@ export class VagusEngineClient {
       "tradfi_dual_momentum.json",
       "tradfi_all_weather_risk_parity.json",
       "tradfi_macro_regime_barbell.json",
+      "tradfi_hrp_htf_optimizer.json",
       "crypto_unfiltered_chase_fail.json",
       "crypto_naive_rsi_fail.json",
     ];
@@ -681,6 +682,14 @@ export class VagusEngineClient {
 
   priceOption(payload) {
     return this._callEndpoint("/api/options", "vagus_options_json", payload, 10_000);
+  }
+
+  optimizeWeights(payload) {
+    return this._callEndpoint("/api/optimize", "vagus_optimize_weights_json", payload, 15_000);
+  }
+
+  runPortfolioSignals(payload) {
+    return this._callEndpoint("/api/run_portfolio_signals", "vagus_run_portfolio_signals_json", payload, 30_000);
   }
 
   async runTearsheetMd(payload) {

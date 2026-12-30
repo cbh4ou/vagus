@@ -26,7 +26,7 @@ Cursor (`.cursor/mcp.json`) / OpenCode (`opencode.json`): run `"command": "vagus
 - **`compact: true` (opt-in):** Trims per-bar curves/trades/sample paths into token-light summary JSON.
 - **`envelope: "v2"` (opt-in):** Wraps replies in `{"ok":true,"tool":"<name>","data":<payload>}` or `{"ok":false,"error":"..."}` on errors.
 
-## Tools (13)
+## Tools (15)
 
 Schemas follow [`docs/schemas.md`](../../docs/schemas.md).
 
@@ -45,6 +45,8 @@ Schemas follow [`docs/schemas.md`](../../docs/schemas.md).
 | `plan_rebalance` | Vagal-Brake-guarded `ExecutionPlan` (`kill_switch` supported). |
 | `render_dashboard_svg` | 4-panel dark-mode `1200×720` Portfolio Dashboard SVG. |
 | `price_option` | Black-Scholes pricing, implied volatility, and Greeks (`spot`, `strike`, `t_years`, `rate`, `kind`, `vol` \| `market_price`). |
+| `optimize_weights` | Ledoit–Wolf shrunk covariance optimizers (`min_variance`, `mean_variance`, `hrp`) from `returns_matrix` or `dataset`. |
+| `run_portfolio_signals` | Multi-asset discrete signal portfolio simulator with formula/JSON entries, exits, and OHLC stops. |
 
 ## Example Prompts
 

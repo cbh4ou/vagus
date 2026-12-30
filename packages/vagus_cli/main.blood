@@ -336,7 +336,8 @@ fn print_usage() needs { std.sys.Stdio } {
     let _o6 = outln("  vagus bench <strategy.json> --data <file.{jsonl,json,csv}> [--external <file>] [--permutations 500] [--runs 5] [--workers <W>] [--seed <S>]")
     let _o7 = outln("  vagus sweep <strategy.json> --data <file.{jsonl,json,csv}> --param <key=v1,v2,...> [--external <file>] [--metric sharpe]")
     let _o8 = outln("  vagus wfo <strategy.json> --data <file.{jsonl,json,csv}> --param <key=v1,v2,...> [--external <file>] [--train 500 --test 180 --step 180] [--metric sharpe]")
-    let _o8b = outln("  vagus eval-expr (<request.json> | - | --expr <json> | --formula \"<expr>\" --data <file> [--external <file>] [--name <label>])")
+    let _o8b = outln("  vagus eval-expr (<request.json> | - | --expr <json> | --formula \"<expr>\" --data <file> [--external <file>] [--name <label>])  # supports TA-Lib, correl/beta/cov, htf(\"1w\", ...)")
+    let _o8c = outln("  vagus optimize --data <file.{jsonl,json,csv}> [--method hrp|min_variance|mean_variance] [--lookback 60] [--max-weight 1.0] [--risk-aversion 2.0]")
     let _o9 = outln("  vagus history <db>")
     let _oa = outln("  vagus tui <strategy.json> --data <file.{jsonl,json,csv}> [--external <file>] [--snapshot] [--permutations <N>] [--workers <W>]")
     let _ob = outln("  vagus serve [--host 127.0.0.1] [--port 8787] [--studio examples/studio/web] [--presets examples/presets] [--data examples/data]")
@@ -957,6 +958,38 @@ fn cmd_eval_expr(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     if (resp.contains("\"ok\":true")) { 0u8 } else { 1u8 }
 }
 
+fn cmd_optimize(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let data_path = ""
+    let method = "hrp"
+    let lookback: u64 = 60
+    let max_weight = 1.0
+    let risk_aversion = 2.0
+    let i: u64 = 1
+    loop {
+        if (i >= args.len()) { break }
+        let a = args[i]
+        if (a == "--data" && i + 1 < args.len()) { data_path = args[i + 1].clone(); i += 2; continue }
+        if (a == "--method" && i + 1 < args.len()) { method = args[i + 1].clone(); i += 2; continue }
+        if (a == "--lookback" && i + 1 < args.len()) { lookback = parse_u64_or(args[i + 1], 60); i += 2; continue }
+        if (a == "--max-weight" && i + 1 < args.len()) { max_weight = parse_f64_or(args[i + 1], 1.0); i += 2; continue }
+        if (a == "--risk-aversion" && i + 1 < args.len()) { risk_aversion = parse_f64_or(args[i + 1], 2.0); i += 2; continue }
+        i += 1
+    }
+    if (data_path.is_empty()) {
+        errln("usage: vagus optimize --data <file.{jsonl,json,csv}> [--method hrp|min_variance|mean_variance] [--lookback 60] [--max-weight 1.0] [--risk-aversion 2.0]")
+        return 2u8
+    }
+    let req = try {
+        let (ds, _exts) = load_dataset_with_externals_auto(data_path, "1d")?
+        "{\"method\":\"${vagus_report.json_escape(method)}\",\"lookback\":${lookback},\"max_weight\":${max_weight},\"risk_aversion\":${risk_aversion},\"dataset\":${vagus_core.encode_bar_series_list(ds)}}"
+    } catch {
+        e => return report_core_err(e),
+    }
+    let resp = vagus_rpc.handle_optimize_weights_json(req)
+    let _ok = outln(resp)
+    if (resp.contains("\"ok\":true")) { 0u8 } else { 1u8 }
+}
+
 pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
     if (args.is_empty()) {
@@ -980,6 +1013,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Fs,
     if (cmd == "sweep") { return cmd_sweep(args.view_of()) }
     if (cmd == "wfo") { return cmd_wfo(args.view_of()) }
     if (cmd == "eval-expr") { return cmd_eval_expr(args.view_of()) }
+    if (cmd == "optimize") { return cmd_optimize(args.view_of()) }
     if (cmd == "history") { return cmd_history(args.view_of()) }
     if (cmd == "tui") { return provide { std.tasks.PoolTasks } { cmd_tui(args.view_of()) } }
     if (cmd == "serve") { return cmd_serve(args.view_of()) }

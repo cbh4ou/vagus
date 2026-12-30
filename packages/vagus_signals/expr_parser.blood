@@ -291,9 +291,11 @@ fn fp_parse_call(mut p: FormulaParser, name: str) -> Expr fails { SignalsError }
     // Rolling 1-series indicators: sma(x[, period[, compat]])
     if (name == "sma" || name == "ema" || name == "wma" || name == "hma" || name == "rsi" ||
         name == "roc" || name == "rocp" || name == "zscore" || name == "pct_rank" ||
-        name == "stddev" || name == "var" || name == "sum" || name == "rolling_min" || name == "rolling_max") {
+        name == "stddev" || name == "var" || name == "sum" || name == "rolling_min" || name == "rolling_max" ||
+        name == "dema" || name == "tema" || name == "kama" || name == "midpoint" || name == "cmo" ||
+        name == "mom" || name == "trix" || name == "linearreg" || name == "linearreg_slope" || name == "linearreg_r2") {
         let x = fp_parse_or(mut p)?
-        let period: u64 = 14
+        let period: u64 = if (name == "mom" || name == "kama") { 10 } else if (name == "trix") { 15 } else if (name == "dema" || name == "tema") { 20 } else { 14 }
         let compat = "standard"
         if (fp_consume_comma(mut p)) {
             period = fp_read_u64_arg(mut p, name)?
@@ -303,6 +305,63 @@ fn fp_parse_call(mut p: FormulaParser, name: str) -> Expr fails { SignalsError }
         }
         fp_expect(mut p, .RParen, "')'")?
         return .Rolling { func: name.clone(), x: x, period: period, compat: compat }
+    }
+
+    if (name == "correl" || name == "beta" || name == "cov") {
+        let lhs = fp_parse_or(mut p)?
+        fp_expect(mut p, .Comma, "','")?
+        let rhs = fp_parse_or(mut p)?
+        let period: u64 = 20
+        if (fp_consume_comma(mut p)) {
+            period = fp_read_u64_arg(mut p, name)?
+        }
+        fp_expect(mut p, .RParen, "')'")?
+        return .BinaryRolling { func: name.clone(), lhs: lhs, rhs: rhs, period: period }
+    }
+
+    if (name == "htf") {
+        let tf = fp_read_str_arg(mut p, name)?
+        fp_expect(mut p, .Comma, "','")?
+        let inner = fp_parse_or(mut p)?
+        fp_expect(mut p, .RParen, "')'")?
+        return .Htf { timeframe: tf, expr: inner }
+    }
+
+    if (name == "ppo") {
+        let x = fp_parse_or(mut p)?
+        let fast: u64 = 12
+        let slow: u64 = 26
+        if (fp_consume_comma(mut p)) {
+            fast = fp_read_u64_arg(mut p, name)?
+            if (fp_consume_comma(mut p)) {
+                slow = fp_read_u64_arg(mut p, name)?
+            }
+        }
+        fp_expect(mut p, .RParen, "')'")?
+        return .Macd { x: x, fast: fast, slow: slow, signal: 1, output: "ppo" }
+    }
+
+    if (name == "stochrsi") {
+        let x = fp_parse_or(mut p)?
+        let period: u64 = 14
+        let fk: u64 = 5
+        let fd: u64 = 3
+        let out_name = "fastk"
+        if (fp_consume_comma(mut p)) {
+            period = fp_read_u64_arg(mut p, name)?
+            if (fp_consume_comma(mut p)) {
+                fk = fp_read_u64_arg(mut p, name)?
+                if (fp_consume_comma(mut p)) {
+                    fd = fp_read_u64_arg(mut p, name)?
+                    if (fp_consume_comma(mut p)) {
+                        out_name = fp_read_str_arg(mut p, name)?
+                    }
+                }
+            }
+        }
+        fp_expect(mut p, .RParen, "')'")?
+        let out_tag = if (out_name == "fastd" || out_name == "d") { "stochrsi_d" } else { "stochrsi_k" }
+        return .Macd { x: x, fast: period, slow: fk, signal: fd, output: out_tag }
     }
 
     if (name == "shift" || name == "lag") {
@@ -381,10 +440,88 @@ fn fp_parse_call(mut p: FormulaParser, name: str) -> Expr fails { SignalsError }
         return .Bbands { x: x, period: period, nbdevup: nbup, nbdevdn: nbdn, output: output }
     }
 
-    if (name == "trange" || name == "obv") {
+    if (name == "trange" || name == "obv" || name == "bop" || name == "ad") {
         let sym = fp_read_str_arg(mut p, name)?
         fp_expect(mut p, .RParen, "')'")?
         return .Ohlcv { func: name.clone(), symbol: sym, period: 0, param2: 3, param3: 3, mult: 3.0, output: "value", compat: "standard" }
+    }
+
+    if (name == "sar") {
+        let sym = fp_read_str_arg(mut p, name)?
+        let accel = 0.02
+        let max_af = 0.20
+        if (fp_consume_comma(mut p)) {
+            accel = fp_read_f64_arg(mut p, name)?
+            if (fp_consume_comma(mut p)) {
+                max_af = fp_read_f64_arg(mut p, name)?
+            }
+        }
+        fp_expect(mut p, .RParen, "')'")?
+        return .Ohlcv { func: name.clone(), symbol: sym, period: (max_af * 1000.0).to_u64(), param2: 0, param3: 0, mult: accel, output: "value", compat: "standard" }
+    }
+
+    if (name == "ultosc") {
+        let sym = fp_read_str_arg(mut p, name)?
+        let p1: u64 = 7
+        let p2: u64 = 14
+        let p3: u64 = 28
+        if (fp_consume_comma(mut p)) {
+            p1 = fp_read_u64_arg(mut p, name)?
+            if (fp_consume_comma(mut p)) {
+                p2 = fp_read_u64_arg(mut p, name)?
+                if (fp_consume_comma(mut p)) {
+                    p3 = fp_read_u64_arg(mut p, name)?
+                }
+            }
+        }
+        fp_expect(mut p, .RParen, "')'")?
+        return .Ohlcv { func: name.clone(), symbol: sym, period: p1, param2: p2, param3: p3, mult: 3.0, output: "value", compat: "standard" }
+    }
+
+    if (name == "adosc") {
+        let sym = fp_read_str_arg(mut p, name)?
+        let p1: u64 = 3
+        let p2: u64 = 10
+        if (fp_consume_comma(mut p)) {
+            p1 = fp_read_u64_arg(mut p, name)?
+            if (fp_consume_comma(mut p)) {
+                p2 = fp_read_u64_arg(mut p, name)?
+            }
+        }
+        fp_expect(mut p, .RParen, "')'")?
+        return .Ohlcv { func: name.clone(), symbol: sym, period: p1, param2: p2, param3: 0, mult: 3.0, output: "value", compat: "standard" }
+    }
+
+    if (name == "aroon") {
+        let sym = fp_read_str_arg(mut p, name)?
+        let period: u64 = 14
+        let output = "osc"
+        if (fp_consume_comma(mut p)) {
+            period = fp_read_u64_arg(mut p, name)?
+            if (fp_consume_comma(mut p)) {
+                output = fp_read_str_arg(mut p, name)?
+            }
+        }
+        fp_expect(mut p, .RParen, "')'")?
+        return .Ohlcv { func: name.clone(), symbol: sym, period: period, param2: 0, param3: 0, mult: 3.0, output: output, compat: "standard" }
+    }
+
+    if (name == "keltner") {
+        let sym = fp_read_str_arg(mut p, name)?
+        let period: u64 = 20
+        let mult = 2.0
+        let output = "middle"
+        if (fp_consume_comma(mut p)) {
+            period = fp_read_u64_arg(mut p, name)?
+            if (fp_consume_comma(mut p)) {
+                mult = fp_read_f64_arg(mut p, name)?
+                if (fp_consume_comma(mut p)) {
+                    output = fp_read_str_arg(mut p, name)?
+                }
+            }
+        }
+        fp_expect(mut p, .RParen, "')'")?
+        return .Ohlcv { func: name.clone(), symbol: sym, period: period, param2: 0, param3: 0, mult: mult, output: output, compat: "standard" }
     }
 
     if (name == "vwap") {
@@ -411,9 +548,10 @@ fn fp_parse_call(mut p: FormulaParser, name: str) -> Expr fails { SignalsError }
         return .Ohlcv { func: name.clone(), symbol: sym, period: period, param2: 3, param3: 3, mult: 3.0, output: "value", compat: compat }
     }
 
-    if (name == "adx" || name == "plus_di" || name == "minus_di" || name == "donchian") {
+    if (name == "adx" || name == "plus_di" || name == "minus_di" || name == "donchian" ||
+        name == "midprice" || name == "cci" || name == "willr" || name == "mfi" || name == "cmf" || name == "natr") {
         let sym = fp_read_str_arg(mut p, name)?
-        let period: u64 = 14
+        let period: u64 = if (name == "cmf") { 20 } else { 14 }
         if (fp_consume_comma(mut p)) {
             period = fp_read_u64_arg(mut p, name)?
         }
@@ -675,6 +813,16 @@ pub fn substitute_expr_symbol(e: Expr, placeholder: str, symbol: str) -> Expr {
                 output: output.clone(),
                 compat: compat.clone(),
             }
+        },
+        .BinaryRolling { func, lhs, rhs, period } => .BinaryRolling {
+            func: func.clone(),
+            lhs: substitute_expr_symbol(lhs, placeholder, symbol),
+            rhs: substitute_expr_symbol(rhs, placeholder, symbol),
+            period: period,
+        },
+        .Htf { timeframe, expr } => .Htf {
+            timeframe: timeframe.clone(),
+            expr: substitute_expr_symbol(expr, placeholder, symbol),
         },
     }
 }

@@ -12,6 +12,7 @@ Declarative `StrategySpec` v1.0 JSON presets (ordered in `manifest.json`) spanni
 | `tradfi_dual_momentum.json` | `tradfi_etfs_real.jsonl` | Dual Momentum | `SPY`/`QQQ`/`EFA` top-2 momentum rotating defensively into `TLT`/`GLD`/`SHY`. |
 | `tradfi_all_weather_risk_parity.json` | `tradfi_etfs_real.jsonl` | Risk Parity | `StrategySpec.root` `Group { RiskParity }` across `SPY`/`EFA`/`TLT`/`GLD`/`SHY`, 10% vol target, monthly. |
 | `tradfi_macro_regime_barbell.json` | `tradfi_etfs_real.jsonl` | AST Barbell | `CapitalSplit` combining 70% `RelStrength(SPY, SHY)` regime switch with 30% `RollingVol` `ScaleCap`. |
+| `tradfi_hrp_htf_optimizer.json` | `tradfi_etfs_real.jsonl` | HRP + HTF | `IfElse` on causal `htf("1w", close("SPY") > sma(close("SPY"), 20))` routing into `Group { Hrp }` (6 ETFs) or defensive `Group { MinVariance }` (`TLT`/`GLD`/`SHY`). |
 | `crypto_unfiltered_chase_fail.json` | `crypto_spot_real.jsonl` | Fail Case | Daily Top-3 7d chase with no gate, rank buffer, or deadband (high turnover & drawdown). |
 | `crypto_naive_rsi_fail.json` | `crypto_spot_real.jsonl` | Fail Case | Unfiltered `RSI(14) < 35` dip buyer illustrating unshielded mean-reversion drawdown risk. |
 

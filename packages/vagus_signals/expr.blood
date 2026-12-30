@@ -18,6 +18,8 @@ pub enum Expr {
     Macd { x: Expr, fast: u64, slow: u64, signal: u64, output: str },
     Bbands { x: Expr, period: u64, nbdevup: f64, nbdevdn: f64, output: str },
     Ohlcv { func: str, symbol: str, period: u64, param2: u64, param3: u64, mult: f64, output: str, compat: str },
+    BinaryRolling { func: str, lhs: Expr, rhs: Expr, period: u64 },
+    Htf { timeframe: str, expr: Expr },
 }
 
 fn expr_json_escape(s: str) -> str {
@@ -71,6 +73,10 @@ pub fn expr_key(e: Expr) -> str {
         .Bbands { x, period, nbdevup, nbdevdn, output } => "bb:${period}:${nbdevup}:${nbdevdn}:${output}(${expr_key(x)})",
         .Ohlcv { func, symbol, period, param2, param3, mult, output, compat } =>
             "o:${func}:${symbol}:${period}:${param2}:${param3}:${mult}:${output}:${norm_compat(compat)}",
+        .BinaryRolling { func, lhs, rhs, period } =>
+            "br:${func}:${period}(${expr_key(lhs)},${expr_key(rhs)})",
+        .Htf { timeframe, expr } =>
+            "htf:${timeframe}(${expr_key(expr)})",
     }
 }
 
@@ -93,12 +99,24 @@ pub fn encode_expr(e: Expr) -> str {
             "{\"op\":\"shift\",\"x\":${encode_expr(x)},\"lag\":${lag}}",
         .Rolling { func, x, period, compat } =>
             "{\"op\":\"${expr_json_escape(func)}\",\"x\":${encode_expr(x)},\"period\":${period},\"compat\":\"${norm_compat(compat)}\"}",
-        .Macd { x, fast, slow, signal, output } =>
-            "{\"op\":\"macd\",\"x\":${encode_expr(x)},\"fast\":${fast},\"slow\":${slow},\"signal\":${signal},\"output\":\"${expr_json_escape(output)}\"}",
+        .Macd { x, fast, slow, signal, output } => {
+            if (output == "ppo") {
+                "{\"op\":\"ppo\",\"x\":${encode_expr(x)},\"fast\":${fast},\"slow\":${slow}}"
+            } else if (output == "stochrsi_k" || output == "stochrsi_d") {
+                let sout = if (output == "stochrsi_d") { "fastd" } else { "fastk" }
+                "{\"op\":\"stochrsi\",\"x\":${encode_expr(x)},\"period\":${fast},\"param2\":${slow},\"param3\":${signal},\"output\":\"${sout}\"}"
+            } else {
+                "{\"op\":\"macd\",\"x\":${encode_expr(x)},\"fast\":${fast},\"slow\":${slow},\"signal\":${signal},\"output\":\"${expr_json_escape(output)}\"}"
+            }
+        },
         .Bbands { x, period, nbdevup, nbdevdn, output } =>
             "{\"op\":\"bbands\",\"x\":${encode_expr(x)},\"period\":${period},\"nbdevup\":${nbdevup},\"nbdevdn\":${nbdevdn},\"output\":\"${expr_json_escape(output)}\"}",
         .Ohlcv { func, symbol, period, param2, param3, mult, output, compat } =>
             "{\"op\":\"${expr_json_escape(func)}\",\"symbol\":\"${expr_json_escape(symbol)}\",\"period\":${period},\"param2\":${param2},\"param3\":${param3},\"mult\":${mult},\"output\":\"${expr_json_escape(output)}\",\"compat\":\"${norm_compat(compat)}\"}",
+        .BinaryRolling { func, lhs, rhs, period } =>
+            "{\"op\":\"${expr_json_escape(func)}\",\"lhs\":${encode_expr(lhs)},\"rhs\":${encode_expr(rhs)},\"period\":${period}}",
+        .Htf { timeframe, expr } =>
+            "{\"op\":\"htf\",\"timeframe\":\"${expr_json_escape(timeframe)}\",\"x\":${encode_expr(expr)}}",
     }
 }
 
@@ -173,11 +191,39 @@ pub fn decode_expr_cursor(c: std.json.Cursor) -> Expr fails { SignalsError } {
         }
         if (op == "sma" || op == "ema" || op == "wma" || op == "hma" || op == "rsi" ||
             op == "stddev" || op == "var" || op == "zscore" || op == "pct_rank" ||
-            op == "rolling_min" || op == "rolling_max" || op == "roc" || op == "rocp" || op == "sum") {
+            op == "rolling_min" || op == "rolling_max" || op == "roc" || op == "rocp" || op == "sum" ||
+            op == "dema" || op == "tema" || op == "kama" || op == "midpoint" || op == "cmo" ||
+            op == "mom" || op == "trix" || op == "linearreg" || op == "linearreg_slope" || op == "linearreg_r2") {
             let x = require_child(c, "x")?
             let period = c.u64_or("period", 14)?
             let compat = norm_compat(c.str_or("compat", "standard")?)
             return .Rolling { func: op, x: x, period: period, compat: compat }
+        }
+        if (op == "correl" || op == "beta" || op == "cov") {
+            let lhs = require_child(c, "lhs")?
+            let rhs = require_child(c, "rhs")?
+            let period = c.u64_or("period", 20)?
+            return .BinaryRolling { func: op, lhs: lhs, rhs: rhs, period: period }
+        }
+        if (op == "htf") {
+            let tf = c.str_or("timeframe", "1w")?
+            let x = require_child(c, "x")?
+            return .Htf { timeframe: tf, expr: x }
+        }
+        if (op == "ppo") {
+            let x = require_child(c, "x")?
+            let fast = c.u64_or("fast", 12)?
+            let slow = c.u64_or("slow", 26)?
+            return .Macd { x: x, fast: fast, slow: slow, signal: 1, output: "ppo" }
+        }
+        if (op == "stochrsi") {
+            let x = require_child(c, "x")?
+            let period = c.u64_or("period", 14)?
+            let fk = c.u64_or("param2", 5)?
+            let fd = c.u64_or("param3", 3)?
+            let sout = c.str_or("output", "fastk")?
+            let out_tag = if (sout == "fastd" || sout == "d") { "stochrsi_d" } else { "stochrsi_k" }
+            return .Macd { x: x, fast: period, slow: fk, signal: fd, output: out_tag }
         }
         if (op == "macd") {
             let x = require_child(c, "x")?
@@ -196,14 +242,17 @@ pub fn decode_expr_cursor(c: std.json.Cursor) -> Expr fails { SignalsError } {
             return .Bbands { x: x, period: period, nbdevup: nbdevup, nbdevdn: nbdevdn, output: output }
         }
         if (op == "atr" || op == "trange" || op == "adx" || op == "plus_di" || op == "minus_di" ||
-            op == "stoch" || op == "obv" || op == "vwap" || op == "supertrend" || op == "donchian") {
+            op == "stoch" || op == "obv" || op == "vwap" || op == "supertrend" || op == "donchian" ||
+            op == "midprice" || op == "sar" || op == "cci" || op == "willr" || op == "mfi" ||
+            op == "ultosc" || op == "aroon" || op == "bop" || op == "ad" || op == "adosc" ||
+            op == "cmf" || op == "natr" || op == "keltner") {
             let sym = c.str_or("symbol", "")?
             if (sym.is_empty()) { fail .InvalidInput { msg: "OHLCV Expr ${op} requires non-empty symbol" } }
-            let period = c.u64_or("period", if (op == "stoch") { 5 } else if (op == "supertrend") { 10 } else if (op == "vwap") { 0 } else { 14 })?
-            let param2 = c.u64_or("param2", c.u64_or("slowk_period", 3)?)?
-            let param3 = c.u64_or("param3", c.u64_or("slowd_period", 3)?)?
-            let mult = c.f64_or("mult", 3.0)?
-            let default_out = if (op == "stoch") { "slowk" } else if (op == "supertrend") { "line" } else { "value" }
+            let period = c.u64_or("period", if (op == "stoch") { 5 } else if (op == "supertrend") { 10 } else if (op == "vwap" || op == "bop" || op == "ad") { 0 } else if (op == "keltner" || op == "cmf") { 20 } else if (op == "ultosc") { 7 } else if (op == "adosc") { 3 } else { 14 })?
+            let param2 = c.u64_or("param2", c.u64_or("slowk_period", if (op == "ultosc") { 14 } else if (op == "adosc") { 10 } else { 3 })?)?
+            let param3 = c.u64_or("param3", c.u64_or("slowd_period", if (op == "ultosc") { 28 } else { 3 })?)?
+            let mult = c.f64_or("mult", if (op == "keltner") { 2.0 } else if (op == "sar") { 0.02 } else { 3.0 })?
+            let default_out = if (op == "stoch") { "slowk" } else if (op == "supertrend") { "line" } else if (op == "aroon") { "osc" } else if (op == "keltner") { "middle" } else { "value" }
             let output = c.str_or("output", default_out)?
             let compat = norm_compat(c.str_or("compat", "standard")?)
             return .Ohlcv { func: op, symbol: sym, period: period, param2: param2, param3: param3, mult: mult, output: output, compat: compat }

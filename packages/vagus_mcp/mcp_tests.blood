@@ -16,6 +16,8 @@ test "tools_list_json exposes all 12 Vagus MCP tools" {
         "compute_cscv_pbo",
         "permute_bars",
         "price_option",
+        "optimize_weights",
+        "run_portfolio_signals",
     ] {
         assert s.contains("\"${name}\"")
     }
@@ -157,5 +159,25 @@ test "MCP price_option, formula alias, and ext_perm_mode work cleanly" {
         let b3 = std.bytes.of_str(aud_in)
         let r_aud = call_tool("run_audit", std.json.Cursor.new(b3.view_of()))
         assert !r_aud.contains("\"isError\":true") && r_aud.contains("ext_perm_mode=circular_shift")
+    }
+}
+
+test "MCP optimize_weights and run_portfolio_signals work cleanly" {
+    provide { std.sys.Fs.Empty, std.sys.Env.Test } {
+        let opt_in = "{\"method\":\"hrp\",\"max_weight\":0.75,\"symbols\":[\"A\",\"B\",\"C\"],\"returns_matrix\":[[0.01,-0.02,0.015,0.005,-0.01,0.02],[0.008,-0.015,0.012,0.004,-0.008,0.018],[-0.002,0.003,-0.001,0.002,0.001,0.002]]}"
+        let b1 = std.bytes.of_str(opt_in)
+        let r_opt = call_tool("optimize_weights", std.json.Cursor.new(b1.view_of()))
+        assert !r_opt.contains("\"isError\":true") && r_opt.contains("\\\"method\\\":\\\"hrp\\\"") && r_opt.contains("\\\"weights\\\":")
+
+        let mv_in = "{\"method\":\"mean_variance\",\"returns_matrix\":[[0.01,0.02,0.015,0.005,0.012,0.018],[-0.01,0.005,-0.005,0.002,-0.008,0.003]]}"
+        let b2 = std.bytes.of_str(mv_in)
+        let r_mv = call_tool("optimize_weights", std.json.Cursor.new(b2.view_of()))
+        assert !r_mv.contains("\"isError\":true") && r_mv.contains("\\\"method\\\":\\\"mean_variance\\\"")
+
+        let ds = "[{\"symbol\":\"SPY\",\"asset_class\":\"etf\",\"timeframe\":\"1d\",\"bars\":[{\"open_ts_ns\":1,\"close_ts_ns\":2,\"open\":100.0,\"high\":102.0,\"low\":99.0,\"close\":101.0,\"volume\":1000.0,\"funding_rate_bps\":0.0},{\"open_ts_ns\":3,\"close_ts_ns\":4,\"open\":101.0,\"high\":105.0,\"low\":100.0,\"close\":104.0,\"volume\":1100.0,\"funding_rate_bps\":0.0},{\"open_ts_ns\":5,\"close_ts_ns\":6,\"open\":104.0,\"high\":108.0,\"low\":103.0,\"close\":107.0,\"volume\":1200.0,\"funding_rate_bps\":0.0},{\"open_ts_ns\":7,\"close_ts_ns\":8,\"open\":107.0,\"high\":110.0,\"low\":105.0,\"close\":109.0,\"volume\":1050.0,\"funding_rate_bps\":0.0}]}]"
+        let ps_in = "{\"dataset\":${ds},\"config\":{\"initial_cash\":10000.0,\"max_positions\":2,\"annualization_bars\":252.0},\"entries\":\"close(\\\"$$SYM\\\") > 100.5\",\"exits\":\"close(\\\"$$SYM\\\") > 108.0\"}"
+        let b3 = std.bytes.of_str(ps_in)
+        let r_ps = call_tool("run_portfolio_signals", std.json.Cursor.new(b3.view_of()))
+        assert !r_ps.contains("\"isError\":true") && r_ps.contains("\\\"final_equity\\\":")
     }
 }

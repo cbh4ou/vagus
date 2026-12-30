@@ -396,3 +396,52 @@ test "general risk presets pass validate_risk_config" {
     assert vagus_core.approx_eq(spot.margin_ratio_floor, 0.0, 1e-12)
     assert perp.margin_ratio_floor > 0.0 && perp.min_liq_buffer_pct > 0.0
 }
+
+test "covariance shrinkage, min-variance, mean-variance, and HRP optimizers" {
+    let rng = vagus_core.rng_seeded(4242)
+    let r0: Vec<f64> = []
+    let r1: Vec<f64> = []
+    let r2: Vec<f64> = []
+    for _i in 0u64..120 {
+        let common = rng.next_normal() * 0.01
+        r0.push(0.0002 + 0.004 * rng.next_normal())              // low vol
+        r1.push(0.0008 + common * 1.5 + 0.015 * rng.next_normal()) // high vol, higher mean
+        r2.push(0.0006 + common * 1.4 + 0.016 * rng.next_normal()) // correlated w/ r1
+    }
+    let mat: Vec<Vec<f64>> = [r0, r1, r2]
+    let cov = estimate_shrunk_cov(mat.view_of())
+    assert cov.len() == 3
+    for i in 0u64..3 {
+        assert cov[i][i] > 0.0
+        for j in 0u64..3 {
+            assert vagus_core.approx_eq(cov[i][j], cov[j][i], 1e-12)
+        }
+    }
+
+    let w_mv = optimize_min_variance(cov.view_of(), 0.70)
+    let s_mv = 0.0
+    for w in w_mv {
+        assert w >= -1e-9 && w <= 0.70 + 1e-6
+        s_mv += w
+    }
+    assert vagus_core.approx_eq(s_mv, 1.0, 1e-6)
+    assert w_mv[0] > w_mv[1] && w_mv[0] > w_mv[2]
+
+    let mu: Vec<f64> = [0.0002, 0.0012, 0.0006]
+    let w_mvo = optimize_mean_variance(mu.view_of(), cov.view_of(), 2.0, 0.65)
+    let s_mvo = 0.0
+    for w in w_mvo {
+        assert w >= -1e-9 && w <= 0.65 + 1e-6
+        s_mvo += w
+    }
+    assert vagus_core.approx_eq(s_mvo, 1.0, 1e-6)
+
+    let w_hrp = optimize_hrp(cov.view_of(), 0.80)
+    let s_hrp = 0.0
+    for w in w_hrp {
+        assert w >= -1e-9 && w <= 0.80 + 1e-6
+        s_hrp += w
+    }
+    assert vagus_core.approx_eq(s_hrp, 1.0, 1e-6)
+    assert w_hrp[0] > w_hrp[1] && w_hrp[0] > w_hrp[2]
+}

@@ -175,7 +175,7 @@ test "json aliases on VenueRules and RiskConfig decode seamlessly" {
     let rc = decode_risk_config(rc_raw)?
     assert approx_eq(rc.min_liq_buffer_pct, 0.22, 1e-12)
     assert approx_eq(rc.drift_deadband_pct, 0.03, 1e-12)
-    assert VAGUS_VERSION == "0.4.0"
+    assert VAGUS_VERSION == "0.6.0"
 }
 
 test "civil date roundtrip and shared math helpers" {

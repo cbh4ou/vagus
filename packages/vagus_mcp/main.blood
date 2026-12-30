@@ -115,7 +115,9 @@ fn tools_list_json() -> str {
     list.push("{\"name\":\"run_audit\",\"description\":\"Run a user-configured AuditCheckSpec array (no hardcoded policy). Rejects empty checks unless allow_empty=true.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{${strat_props},\"checks\":{\"type\":\"array\",\"items\":{\"type\":\"object\"},\"description\":\"AuditCheckSpec array.\"},\"checks_path\":{\"type\":\"string\",\"description\":\"Optional path to checks JSON file.\"},\"allow_empty\":{\"type\":\"boolean\",\"default\":false,\"description\":\"Explicitly permit running with zero checks.\"},${ext_perm_prop},${envelope_prop}}}},")
     list.push("{\"name\":\"compute_cscv_pbo\",\"description\":\"Compute exact Combinatorially Symmetric Cross-Validation (CSCV) Probability of Backtest Overfitting (PBO) over a trials x bars return matrix.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"trial_returns\"],\"properties\":{\"trial_returns\":{\"type\":\"array\",\"items\":{\"type\":\"array\",\"items\":{\"type\":\"number\"}}},\"n_blocks\":{\"type\":\"integer\",\"default\":8},\"annualization_bars\":{\"type\":\"number\",\"default\":252.0},${envelope_prop}}}},")
     list.push("{\"name\":\"permute_bars\",\"description\":\"Generate synchronized multi-asset resampled bar paths (bar_perm, block_perm, or stationary_bootstrap).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"dataset\":{\"description\":\"BarSeries[] or JSON/JSONL string.\"},\"data_path\":{\"type\":\"string\",\"description\":\"Optional path to dataset file.\"},\"method\":{\"type\":\"string\",\"enum\":[\"bar_perm\",\"block_perm\",\"stationary_bootstrap\"],\"default\":\"bar_perm\"},\"seed\":{\"type\":\"integer\",\"default\":20260101},\"block_size\":{\"type\":\"integer\",\"default\":5},\"mean_block_len\":{\"type\":\"number\",\"default\":10.0},${envelope_prop}}}},")
-    list.push("{\"name\":\"price_option\",\"description\":\"Price a European option and compute Black-Scholes Greeks (delta, gamma, theta, vega, rho) and optional implied volatility from market_price.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"spot\",\"strike\",\"t_years\"],\"properties\":{\"kind\":{\"type\":\"string\",\"enum\":[\"call\",\"put\"],\"default\":\"call\"},\"spot\":{\"type\":\"number\"},\"strike\":{\"type\":\"number\"},\"t_years\":{\"type\":\"number\"},\"rate\":{\"type\":\"number\",\"default\":0.0},\"vol\":{\"type\":\"number\",\"description\":\"Annualized volatility (required unless market_price provided).\"},\"market_price\":{\"type\":\"number\",\"description\":\"Optional option price used to solve implied volatility.\"},${envelope_prop}}}}")
+    list.push("{\"name\":\"price_option\",\"description\":\"Price a European option and compute Black-Scholes Greeks (delta, gamma, theta, vega, rho) and optional implied volatility from market_price.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"spot\",\"strike\",\"t_years\"],\"properties\":{\"kind\":{\"type\":\"string\",\"enum\":[\"call\",\"put\"],\"default\":\"call\"},\"spot\":{\"type\":\"number\"},\"strike\":{\"type\":\"number\"},\"t_years\":{\"type\":\"number\"},\"rate\":{\"type\":\"number\",\"default\":0.0},\"vol\":{\"type\":\"number\",\"description\":\"Annualized volatility (required unless market_price provided).\"},\"market_price\":{\"type\":\"number\",\"description\":\"Optional option price used to solve implied volatility.\"},${envelope_prop}}}},")
+    list.push("{\"name\":\"optimize_weights\",\"description\":\"Compute Ledoit-Wolf shrunk covariance-matrix portfolio weights (min_variance, mean_variance, or hrp) from returns_matrix or dataset.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"method\":{\"type\":\"string\",\"enum\":[\"hrp\",\"min_variance\",\"mean_variance\"],\"default\":\"hrp\"},\"returns_matrix\":{\"type\":\"array\",\"items\":{\"type\":\"array\",\"items\":{\"type\":\"number\"}}},\"symbols\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"dataset\":{\"description\":\"BarSeries[] or JSON/JSONL string (used when returns_matrix omitted).\"},\"lookback\":{\"type\":\"integer\",\"default\":60},\"max_weight\":{\"type\":\"number\",\"default\":1.0},\"risk_aversion\":{\"type\":\"number\",\"default\":2.0},\"mu\":{\"type\":\"array\",\"items\":{\"type\":\"number\"}},${envelope_prop}}}},")
+    list.push("{\"name\":\"run_portfolio_signals\",\"description\":\"Run a multi-asset discrete signal backtest sharing one cash pool across symbols with max_positions equal-slot allocation and OHLC stops.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"dataset\"],\"properties\":{\"dataset\":{\"description\":\"BarSeries[] or JSON/JSONL string.\"},\"external_series\":{\"description\":\"Optional ExternalSeries[] array or JSON string.\"},\"config\":{\"type\":\"object\",\"description\":\"PortfolioSignalConfig (initial_cash, fees_frac, slippage_frac, max_positions, sl_stop, tp_stop, sl_trail, time_stop_bars, annualization_bars).\"},\"entries\":{\"description\":\"Per-symbol map, array, or template formula string ($$SYM/SELF).\"},\"exits\":{\"description\":\"Per-symbol map, array, or template formula string.\"},\"short_entries\":{\"description\":\"Per-symbol map, array, or template formula string.\"},\"short_exits\":{\"description\":\"Per-symbol map, array, or template formula string.\"},${envelope_prop}}}}")
     list.push("]}")
     list
 }
@@ -592,6 +594,28 @@ fn call_tool(name: str, args: std.json.Cursor) -> str needs { std.sys.Fs, std.sy
             let ab = args.raw() catch { std.json.Bad { .. } => fail vagus_core.CoreError.BadJson { msg: "bad arguments" } }
             let raw_args = vagus_rpc.utf8_from_slice(ab)?
             let out = vagus_rpc.handle_options_json(raw_args)
+            let is_err = out.contains("\"ok\":false")
+            return wrap_tool_reply(name, out, is_err, use_v2)
+        } catch {
+            e => return wrap_tool_reply(name, vagus_rpc.core_err_msg(e), true, use_v2),
+        }
+    }
+    if (name == "optimize_weights") {
+        try {
+            let ab = args.raw() catch { std.json.Bad { .. } => fail vagus_core.CoreError.BadJson { msg: "bad arguments" } }
+            let raw_args = vagus_rpc.utf8_from_slice(ab)?
+            let out = vagus_rpc.handle_optimize_weights_json(raw_args)
+            let is_err = out.contains("\"ok\":false")
+            return wrap_tool_reply(name, out, is_err, use_v2)
+        } catch {
+            e => return wrap_tool_reply(name, vagus_rpc.core_err_msg(e), true, use_v2),
+        }
+    }
+    if (name == "run_portfolio_signals") {
+        try {
+            let ab = args.raw() catch { std.json.Bad { .. } => fail vagus_core.CoreError.BadJson { msg: "bad arguments" } }
+            let raw_args = vagus_rpc.utf8_from_slice(ab)?
+            let out = vagus_rpc.handle_run_portfolio_signals_json(raw_args)
             let is_err = out.contains("\"ok\":false")
             return wrap_tool_reply(name, out, is_err, use_v2)
         } catch {

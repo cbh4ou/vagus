@@ -121,3 +121,53 @@ test "Bracket + OCO cancellation, gap-open limit fill, and SimSession parity" {
         assert vagus_core.approx_eq(batch.position_curve[t], inc.position_curve[t], 1e-12)
     }
 }
+
+test "run_portfolio_signals shared cash pool, max_positions, stops, and PnL conservation" {
+    let b_a: Vec<vagus_core.Bar> = [
+        mk_bar(0, 100.0, 101.0, 99.0, 100.0),
+        mk_bar(1, 100.0, 112.0, 99.0, 110.0), // TP 10% hits @ 110
+        mk_bar(2, 110.0, 112.0, 108.0, 110.0),
+        mk_bar(3, 110.0, 112.0, 108.0, 110.0),
+    ]
+    let b_b: Vec<vagus_core.Bar> = [
+        mk_bar(0, 100.0, 101.0, 99.0, 100.0),
+        mk_bar(1, 100.0, 101.0, 94.0, 96.0),  // SL 5% hits @ 95
+        mk_bar(2, 96.0, 97.0, 95.0, 96.0),
+        mk_bar(3, 96.0, 97.0, 95.0, 96.0),
+    ]
+    let b_c: Vec<vagus_core.Bar> = [
+        mk_bar(0, 100.0, 101.0, 99.0, 100.0),
+        mk_bar(1, 100.0, 102.0, 99.0, 101.0),
+        mk_bar(2, 101.0, 103.0, 100.0, 102.0),
+        mk_bar(3, 102.0, 104.0, 101.0, 103.0),
+    ]
+    let s_list: Vec<vagus_core.BarSeries> = [
+        vagus_core.BarSeries { symbol: "AAA", asset_class: "etf", timeframe: "1d", bars: b_a },
+        vagus_core.BarSeries { symbol: "BBB", asset_class: "etf", timeframe: "1d", bars: b_b },
+        vagus_core.BarSeries { symbol: "CCC", asset_class: "etf", timeframe: "1d", bars: b_c },
+    ]
+    let m = build_market_view(s_list.view_of())
+    let le: Vec<Vec<bool>> = [
+        [true, false, false, false],
+        [true, false, false, false],
+        [true, false, false, false], // blocked on bar 0 because max_positions == 2!
+    ]
+    let empty_f: Vec<Vec<bool>> = [
+        [false, false, false, false],
+        [false, false, false, false],
+        [false, false, false, false],
+    ]
+    let cfg = PortfolioSignalConfig {
+        initial_cash: 10000.0,
+        fees_frac: 0.001,
+        max_positions: 2,
+        sl_stop: 0.05,
+        tp_stop: 0.10,
+    }
+    let res = run_portfolio_signals(cfg, m, le.view_of(), empty_f.view_of(), empty_f.view_of(), empty_f.view_of())
+    assert res.trades.len() == 2
+    assert res.trades[0].symbol == "AAA" && res.trades[0].exit_reason == "take_profit"
+    assert res.trades[1].symbol == "BBB" && res.trades[1].exit_reason == "stop_loss"
+    let sum_net = res.trades[0].net_pnl + res.trades[1].net_pnl
+    assert vagus_core.approx_eq(res.final_equity, 10000.0 + sum_net, 1e-6)
+}

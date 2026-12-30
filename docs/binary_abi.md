@@ -1,6 +1,6 @@
 # Vagus Binary Columnar ABI (`VGBN v1`) & Export Index
 
-Zero-copy, little-endian, 8-byte-aligned columnar market-data container for **Blood `vagus_abi` (ABI v2, `0.4.0`)**, **Wasm32 (`wasm32-unknown`)**, **C11 (`libvagus.so`)**, **Python (`numpy.frombuffer`)**, and **JS (`BigInt64Array` / `Float64Array`)**.
+Zero-copy, little-endian, 8-byte-aligned columnar market-data container for **Blood `vagus_abi` (ABI v2, `0.6.0`)**, **Wasm32 (`wasm32-unknown`)**, **C11 (`libvagus.so`)**, **Python (`numpy.frombuffer`)**, and **JS (`BigInt64Array` / `Float64Array`)**.
 
 ## 1. Byte Layout (`VGBN v1`)
 
@@ -36,14 +36,14 @@ Let `N = n_syms * n_bars`. Total size: `data_offset + 8 * n_bars + 48 * N + 8 * 
 
 Decoders must validate magic/version/flags, overflow-safe byte counts, exact `total_bytes == buf.len()`, valid UTF-8 names, and strictly ascending `timestamps`.
 
-## 2. Export Index (`packages/vagus_abi/lib.blood` — 25 `@export` symbols)
+## 2. Export Index (`packages/vagus_abi/lib.blood` — 27 `@export` symbols)
 
 Caller-owned two-call buffer convention: `needed = vagus_*(..., out_ptr, out_len)`. If `needed > out_len`, reallocate to `needed` bytes and retry. In Wasm32 use `blood_alloc(size, 16) >>> 0` and `blood_free(ptr, size)`.
 
 | Export | Signature | Purpose |
 | --- | --- | --- |
-| `vagus_abi_version` | `() -> u32` | Returns `2` (unchanged by additive `v0.4.0` exports). |
-| `vagus_version` | `(out) -> u64` | Writes `"0.4.0 (schema 1.0)"`. |
+| `vagus_abi_version` | `() -> u32` | Returns `2` (unchanged by additive `v0.4–v0.6` exports). |
+| `vagus_version` | `(out) -> u64` | Writes `"0.6.0 (schema 1.0)"`. |
 | `vagus_run_bin` | `(req, bin, out) -> u64` | Backtest + optional MCPT from JSON request + `VGBN v1` buffer. |
 | `vagus_parse_csv_json` | `(in, out) -> u64` | Parse OHLCV CSV via `pkg/csv` into `BarSeries[]` JSON. |
 | `vagus_csv_to_bin` | `(in, out) -> u64` | Parse OHLCV CSV directly into a `VGBN v1` buffer. |
@@ -65,7 +65,9 @@ Caller-owned two-call buffer convention: `needed = vagus_*(..., out_ptr, out_len
 | `vagus_resample_json` | `(in, out) -> u64` | Causal UTC OHLCV resampler (`1m..1w`). |
 | `vagus_lob_replay_json` | `(in, out) -> u64` | Integer-tick L2 order-book replay (`LobReplayResult`). |
 | `vagus_options_json` | `(in, out) -> u64` | Black-Scholes pricing, implied volatility, and Greeks (`delta`/`gamma`/`theta`/`vega`/`rho`). |
+| `vagus_optimize_weights_json` | `(in, out) -> u64` | Covariance optimizers (`min_variance`, `mean_variance`, `hrp`, Ledoit–Wolf shrinkage). |
+| `vagus_run_portfolio_signals_json` | `(in, out) -> u64` | Multi-asset discrete signal portfolio simulator (`run_portfolio_signals`). |
 | `vagus_dashboard_svg_json` | `(in, out) -> u64` | 4-panel dark-mode `1200x720` Dashboard SVG XML. |
 | `vagus_tearsheet_md_json` | `(in, out) -> u64` | Markdown tearsheet report. |
 
-All 25 exports are wrapped in `examples/python/vagus.py` (`VagusClient`, incl. `options(...)`).
+All 27 exports are wrapped in `examples/python/vagus.py` (`VagusClient`, incl. `options(...)`, `optimize_weights(...)`, `run_portfolio_signals(...)`).

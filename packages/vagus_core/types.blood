@@ -2,7 +2,7 @@ namespace vagus_core
 
 // Canonical v1.0 contract types matching docs/schemas.md.
 
-pub const VAGUS_VERSION: str = "0.4.0"
+pub const VAGUS_VERSION: str = "0.6.0"
 
 @derive(std.Json)
 pub struct ParamKV {
@@ -45,6 +45,7 @@ pub struct VenueRules {
     pub default_post_only: bool = false,
     pub default_max_slippage_bps: f64 = 0.0,
     pub default_exec_algo: str = "",
+    pub short_borrow_apr_frac: f64 = 0.0,
 }
 
 @derive(std.Json)
@@ -74,6 +75,7 @@ pub struct RiskConfig {
     pub take_profit_frac: f64 = 0.0,
     pub trailing_stop_frac: f64 = 0.0,
     pub time_stop_bars: u64 = 0,
+    pub check_intraday_liq: bool = false,
 }
 
 @derive(std.Json)

@@ -271,13 +271,15 @@ function renderPboPanel(pbo, elapsedMs) {
   }).join("");
   const x0 = xAt(0);
   const xm = xAt(pbo.median_logit);
+  const medAnchor = (pbo.median_logit < 0 || xm > W - pr - 68) ? "end" : "start";
+  const medDx = medAnchor === "end" ? -5 : 5;
   svg.innerHTML = `
     <line x1="${pl}" y1="${pt + ph}" x2="${W - pr}" y2="${pt + ph}" stroke="#2b4453" stroke-width="1" />
     ${rects}
     <line x1="${x0.toFixed(1)}" y1="${pt}" x2="${x0.toFixed(1)}" y2="${pt + ph}" stroke="#e85d5d" stroke-width="1.4" stroke-dasharray="4 3" />
     <line x1="${xm.toFixed(1)}" y1="${pt}" x2="${xm.toFixed(1)}" y2="${pt + ph}" stroke="#f0be4a" stroke-width="2" />
     <text x="${x0.toFixed(1)}" y="${pt - 2}" text-anchor="middle" fill="#e85d5d" font-size="9" font-family="ui-monospace, monospace">0</text>
-    <text x="${xm.toFixed(1)}" y="${pt + 11}" text-anchor="${pbo.median_logit < 0 ? "end" : "start"}" dx="${pbo.median_logit < 0 ? -5 : 5}" fill="#f0be4a" font-size="9" font-family="ui-monospace, monospace">med ${pbo.median_logit >= 0 ? "+" : ""}${pbo.median_logit.toFixed(2)}</text>
+    <text x="${xm.toFixed(1)}" y="${pt + 11}" text-anchor="${medAnchor}" dx="${medDx}" fill="#f0be4a" font-size="9" font-family="ui-monospace, monospace">med ${pbo.median_logit >= 0 ? "+" : ""}${pbo.median_logit.toFixed(2)}</text>
     <text x="${pl}" y="${H - 8}" fill="#6f8794" font-size="9" font-family="ui-monospace, monospace">${lo.toFixed(1)}</text>
     <text x="${W - pr}" y="${H - 8}" text-anchor="end" fill="#6f8794" font-size="9" font-family="ui-monospace, monospace">${hi.toFixed(1)}</text>
   `;
@@ -365,6 +367,24 @@ function buildDslPresets(dataset) {
       name: `xover_${s1}`,
       formula: `cross_above(ema(close("${s1}"), 12), ema(close("${s1}"), 48))`,
       expr: { op: "cross_above", lhs: { op: "ema", period: 12, x: { op: "close", symbol: s1 } }, rhs: { op: "ema", period: 48, x: { op: "close", symbol: s1 } } },
+    },
+    {
+      label: `HTF(1w, SMA12)`,
+      name: `htf_1w_sma12_${s1}`,
+      formula: `htf("1w", sma(close("${s1}"), 12))`,
+      expr: { op: "htf", timeframe: "1w", x: { op: "sma", period: 12, x: { op: "close", symbol: s1 } } },
+    },
+    {
+      label: `LinRegR2(30)`,
+      name: `linreg_r2_30_${s1}`,
+      formula: `linearreg_r2(close("${s1}"), 30)`,
+      expr: { op: "linearreg_r2", period: 30, x: { op: "close", symbol: s1 } },
+    },
+    {
+      label: `Correl(${s2}, ${s1}, 60)`,
+      name: `correl_60`,
+      formula: `correl(close("${s2}"), close("${s1}"), 60)`,
+      expr: { op: "correl", period: 60, lhs: { op: "close", symbol: s2 }, rhs: { op: "close", symbol: s1 } },
     },
   ];
 }
@@ -644,7 +664,7 @@ pbo = v.cscv_pbo(trial_returns, n_blocks=8)`;
   body.innerHTML = `
     <div class="snip-block"><div class="snip-head"><span>CLI</span><button class="btn btn-sm" data-copy="cli">Copy</button></div><pre id="snip-cli" class="mono">${escapeHtml(cli)}</pre></div>
     <div class="snip-block"><div class="snip-head"><span>MCP (stdio JSON-RPC 2.0)</span><button class="btn btn-sm" data-copy="mcp">Copy</button></div><pre id="snip-mcp" class="mono">${escapeHtml(mcp)}</pre></div>
-    <div class="snip-block"><div class="snip-head"><span>Python C-ABI (25 exports)</span><button class="btn btn-sm" data-copy="py">Copy</button></div><pre id="snip-py" class="mono">${escapeHtml(py)}</pre></div>
+    <div class="snip-block"><div class="snip-head"><span>Python C-ABI (27 exports)</span><button class="btn btn-sm" data-copy="py">Copy</button></div><pre id="snip-py" class="mono">${escapeHtml(py)}</pre></div>
   `;
   body.querySelectorAll("[data-copy]").forEach((btn) => {
     btn.addEventListener("click", async () => {

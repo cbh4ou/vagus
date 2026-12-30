@@ -19,17 +19,18 @@ Concrete technical milestones from shipped `v0.3.0` to `v1.0.0` Stable LTS.
 - **Black-Scholes Greeks surface:** `vagus_options_json` (25th export, ABI v2 unchanged), `POST /api/options`, MCP `price_option` (13th tool), and Python `VagusClient.options(...)`.
 - **Presets & Studio:** 10th real-data preset (`crypto_custom_expr_rank_ast.json`), Studio `Formula` / `JSON` mode, `audit-ext-perm` selector, and closed-trade `Exit` reason badges.
 
-## `v0.5.0` — Planned (Portfolio Construction & Realism)
+## `v0.5.0` — Shipped (Portfolio Construction & Realism)
 
-- **Covariance-matrix optimizers (`vagus_risk` / `vagus_stats`):** Minimum-Variance, Mean-Variance (MVO with box/leverage constraints), and Hierarchical Risk Parity (HRP) with Ledoit–Wolf shrinkage.
-- **Native multi-timeframe `StrategySpec`:** Causal higher-timeframe (HTF) bar alignment inside the backtest loop without manual pre-resampling or look-ahead leakage.
-- **Multi-asset discrete simulators:** Extend `run_signals` and `run_orders` from single-asset execution to synchronized multi-asset portfolios with shared cash and margin constraints.
-- **Borrow & liquidation realism:** Time-varying equity/spot borrow-rate curves for short legs and intraday margin/liquidation cascade modeling on OHLC paths.
+- **TA-Lib closure (`vagus_signals/ta_ext.blood`):** 50+ pure `caps: []` institutional kernels + `Expr.BinaryRolling` (`correl`/`beta`/`cov`) + `Expr.Htf` (`htf("1w", ...)` with causal `align_htf_causal`).
+- **Covariance-matrix optimizers (`vagus_risk/optimize.blood`):** Ledoit–Wolf shrunk covariance, `optimize_min_variance`, `optimize_mean_variance`, and López de Prado `optimize_hrp`, wired into `WeightingMode.{MinVariance,MeanVariance,Hrp}`.
+- **Multi-asset discrete simulator (`vagus_engine/signals_engine.blood`):** `run_portfolio_signals` with shared cash pool, `max_positions`, and OHLC SL/TP/trailing/time stops.
+- **Borrow & liquidation realism:** `VenueRules.short_borrow_apr_frac` short borrow accrual and `RiskConfig.check_intraday_liq` worst-case `low`/`high` intraday liquidation (`score_only` parity `< 1e-12`).
 
-## `v0.6.0` — Planned (Ecosystem & Benchmarks)
+## `v0.6.0` — Shipped (Ecosystem & Benchmarks)
 
-- **External router adapters (outside pure core):** Reference adapter repositories/packages for CCXT, NautilusTrader, and Interactive Brokers (IBKR) consuming canonical `ExecutionPlan` / `TradeIntent` JSON.
-- **Reproducible benchmark harness:** Automated, version-pinned benchmark suite comparing Vagus (native 1w/Nw, C-ABI `VGBN`, Wasm32) against VectorBT, Numba, and NautilusTrader on shared public datasets.
+- **Surfaces & Preset #11:** `vagus_optimize_weights_json` (26th export), `vagus_run_portfolio_signals_json` (27th export), `POST /api/{optimize,run_portfolio_signals}`, MCP tools `optimize_weights` / `run_portfolio_signals` (15 tools), `tradfi_hrp_htf_optimizer.json`, and Studio HTF/regression/correlation chips.
+- **External router adapters (outside pure core):** Reference zero-dep adapters in `examples/routers/` (`ccxt_router.py`, `nautilus_router.py`, `ibkr_router.py`).
+- **Reproducible benchmark harness & extension guide:** `benchmarks/run_benchmarks.py` (CLI 1w/4w, Python C-ABI JSON vs `VGBN v1`, Node.js Wasm32, optional `numba`/`talib`/`vectorbt`), `docs/EXTENDING.md`, and `examples/extending/`.
 
 ## `v1.0.0` — Stable LTS (Exit Criteria)
 

@@ -1,0 +1,73 @@
+namespace vagus_custom_ext
+
+// Tier 3 extension template: pure `caps: []` stateful indicator & audit helper.
+//
+// How to integrate into Vagus:
+//   1. Move the indicator function into `packages/vagus_signals/ta_ext.blood`
+//      (using `vagus_signals.SignalSeries`, `ohlcv_atr`, and `series_ema`).
+//   2. Register a variant or function arm in:
+//        - `packages/vagus_signals/expr.blood` (`expr_key`, `encode_expr`, `decode_expr_cursor`)
+//        - `packages/vagus_signals/expr_parser.blood` (`parse_expr_formula`, `substitute_expr_symbol`)
+//        - `packages/vagus_engine/eval.blood` (`eval_expr_memo`)
+//   3. For custom audit checks, add a `kind` arm in
+//      `packages/vagus_audit/runner.blood` (`eval_single_check_mv`).
+//   4. Verify sequentially: `blood check && blood lint && blood test`.
+
+pub struct CustomSeries {
+    pub values: Vec<f64>,
+    pub valid: Vec<bool>,
+}
+
+// Example pure stateful kernel: EWMA-smoothed return / range ratio.
+// Preserves causal warmup semantics (`valid[i] == false` until `period` valid bars).
+pub fn series_ewma_efficiency(
+    closes: [f64],
+    highs: [f64],
+    lows: [f64],
+    valid_in: [bool],
+    period: u64,
+) -> CustomSeries {
+    let n = closes.len()
+    let values: Vec<f64> = Vec.filled(n, 0.0)
+    let valid: Vec<bool> = Vec.filled(n, false)
+    if (n == 0 || period == 0) {
+        return CustomSeries { values: values, valid: valid }
+    }
+    let alpha = 2.0 / (period.to_f64() + 1.0)
+    let ema = 0.0
+    let seen: u64 = 0
+    for i in 1u64..n {
+        if (!valid_in[i] || !valid_in[i - 1]) {
+            continue
+        }
+        let span = highs[i] - lows[i]
+        let raw = if (span > 1e-12) { (closes[i] - closes[i - 1]) / span } else { 0.0 }
+        if (seen == 0) {
+            ema = raw
+        } else {
+            ema = alpha * raw + (1.0 - alpha) * ema
+        }
+        seen += 1
+        if (seen >= period) {
+            values[i] = ema
+            valid[i] = true
+        }
+    }
+    CustomSeries { values: values, valid: valid }
+}
+
+// Example caller-thresholded audit outcome helper (zero hardcoded policy).
+pub fn check_min_efficiency(last_val: f64, is_valid: bool, min_threshold: f64) -> bool {
+    is_valid && last_val >= min_threshold
+}
+
+test "ewma efficiency warmup and bounds" {
+    let c: Vec<f64> = [100.0, 102.0, 104.0, 106.0, 108.0]
+    let h: Vec<f64> = [100.0, 102.0, 104.0, 106.0, 108.0]
+    let l: Vec<f64> = [100.0, 100.0, 102.0, 104.0, 106.0]
+    let v: Vec<bool> = [true, true, true, true, true]
+    let out = series_ewma_efficiency(c.view_of(), h.view_of(), l.view_of(), v.view_of(), 3u64)
+    assert !out.valid[0] && !out.valid[1] && !out.valid[2]
+    assert out.valid[3] && out.values[3] > 0.99 && out.values[3] <= 1.01
+    assert check_min_efficiency(out.values[3], out.valid[3], 0.5)
+}

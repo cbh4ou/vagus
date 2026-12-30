@@ -38,6 +38,9 @@ pub enum WeightingMode {
     Equal,
     InverseVol,
     RiskParity,
+    MinVariance,
+    MeanVariance,
+    Hrp,
 }
 
 @derive(std.Json, std.Eq, Copy)

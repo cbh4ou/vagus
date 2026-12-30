@@ -1,4 +1,4 @@
-# Vagus Canonical JSON Contract Schemas (`v1`, Vagus `0.4.0`)
+# Vagus Canonical JSON Contract Schemas (`v1`, Vagus `0.6.0`)
 
 Single canonical wire contract serialized via `@derive(std.Json)` across all 13 Blood packages (`vagus_{core,signals,risk,engine,stats,report,lob,audit,rpc,abi,cli,server,mcp}`).
 
@@ -35,7 +35,10 @@ Full runnable examples live in [`examples/presets/`](../examples/presets/README.
 **`SleeveSpec`:** `id: str`, `name: str`, `kind: str` (`"trend_ema"` \| `"breakout_donchian"` \| `"mean_rev_rsi"` \| `"vol_carry"` \| `"buy_and_hold"` \| `"custom"`), `asset_class: str` (`"crypto_perp"` \| `"crypto_spot"` \| `"equity"` \| `"etf"` \| `"fx"` \| `"commodity"`), `symbols: Vec<str>`, `weight_frac: f64`, `enabled: bool`, `params: Vec<{ key: str, value: f64 }>`.
 
 ### Formula DSL & `StrategyNode.FilterRank` Expressions
-- Anywhere an `Expr` is decoded (`decode_expr_cursor`, `eval_expr` `"expr"` / `"formula"`), callers may pass either a recursive JSON `Expr` object or a human-readable formula string parsed by `parse_expr_formula` (literals, unary `-`/`!`, binary `+ - * / ^`, comparisons `> >= < <=`, logical `&& ||`, parens, and TA/math calls such as `close`, `sma`, `ema`, `rsi`, `roc`, `zscore`, `atr`, `adx`, `macd`, `bbands`, `shift`/`lag`, `cross_above`/`cross_below`, `ext`/`external`, `abs`, `log`, `sqrt`, `sign`, `min`, `max`).
+- Anywhere an `Expr` is decoded (`decode_expr_cursor`, `eval_expr` `"expr"` / `"formula"`), callers may pass either a recursive JSON `Expr` object or a human-readable formula string parsed by `parse_expr_formula` (literals, unary `-`/`!`, binary `+ - * / ^`, comparisons `> >= < <=`, logical `&& ||`, parens, and 50+ TA-Lib/stats calls incl. `dema`, `tema`, `kama`, `sar`, `cci`, `willr`, `mfi`, `cmo`, `mom`, `trix`, `ultosc`, `aroon`, `stochrsi`, `ppo`, `bop`, `ad`, `adosc`, `cmf`, `natr`, `keltner`, `linearreg*`, `shift`/`lag`, `cross_above`/`cross_below`, `ext`/`external`).
+- **Rolling pairwise stats (`Expr.BinaryRolling`):** `correl(x, y, n)`, `beta(x, y, n)`, `cov(x, y, n)`.
+- **Native higher-timeframe (`Expr.Htf`):** `htf("<tf>", <expr>)` resamples `MarketView` causally via `resample_bars` and aligns back with `align_htf_causal` (zero look-ahead on partial bars).
+- **`StrategyNode.Group` optimizers:** `WeightingMode` supports `Fixed`, `Equal`, `InverseVol`, `RiskParity`, `MinVariance`, `MeanVariance`, and `Hrp` (Ledoit–Wolf shrunk covariance).
 - `StrategyNode.FilterRank` accepts optional `rank_expr: str = ""` and `filter_expr: str = ""` (formula string, or JSON object string starting with `{`). Placeholders `"$SYM"` and `"SELF"` are substituted per universe symbol via `substitute_expr_symbol`, precomputed in `IndicatorCache`, and evaluated strictly causally (boolean filter expressions default to `> 0.5` when `filter_min == 0.0`).
 
 ---
@@ -89,6 +92,7 @@ Mixed JSONL files may interleave `BarSeries` and `ExternalSeries` records; RPC/M
 | `default_post_only` | `bool` | no | Default `false` |
 | `default_max_slippage_bps` | `f64` | no | Default `0.0` |
 | `default_exec_algo` | `str` | no | `"TWAP"`, `"VWAP"`, `"ICEBERG"`, or `""` |
+| `short_borrow_apr_frac` | `f64` | no | Annualized borrow APR on short positions (`0.0` disables; accrued into `total_funding`) |
 
 ---
 
@@ -112,6 +116,7 @@ Mixed JSONL files may interleave `BarSeries` and `ExternalSeries` records; RPC/M
 | `take_profit_frac` | `f64` | no | Per-position take-profit fraction (`0.0` disables; exit reason `tp_stop`) |
 | `trailing_stop_frac` | `f64` | no | Per-position trailing-stop fraction off favorable extreme (`0.0` disables; `trailing_stop`) |
 | `time_stop_bars` | `u64` | no | Max bars held before forced exit (`0` disables; `time_stop`) |
+| `check_intraday_liq` | `bool` | no | Worst-case `low`/`high` intraday maintenance margin check (`exit_reason: "liquidation"`, halts) |
 | `kill_switch` | `bool` | no | Forces Phase 1 `reduce_only` market `IOC` flattens only |
 
 Stop evaluation is conservative (`sl_stop` → `trailing_stop` → `tp_stop` → `time_stop`, gap-open aware after entry bar, slippage + taker fees applied, bit-exact `< 1e-12` parity between `run_backtest_ast_mv` and `run_backtest_score_only`).
@@ -191,6 +196,14 @@ Stop evaluation is conservative (`sl_stop` → `trailing_stop` → `tp_stop` →
 ### `vagus_options_json` (Black-Scholes Pricing & Greeks)
 - Request: `{ "spot": f64, "strike": f64, "t_years": f64, "rate": f64 = 0.0, "kind": "call" | "put", "vol": f64?, "market_price": f64? }`.
 - Response: `{ "ok": true, "price": f64, "iv": f64, "delta": f64, "gamma": f64, "theta": f64, "vega": f64, "rho": f64 }`.
+
+### `vagus_optimize_weights_json` (Covariance Optimizers)
+- Request: `{ "method": "min_variance" | "mean_variance" | "hrp", "returns_matrix"?: f64[][], "dataset"?: BarSeries[], "symbols"?: str[], "lookback"?: u64 = 60, "max_weight"?: f64 = 1.0, "risk_aversion"?: f64 = 2.0, "mu"?: f64[] }`.
+- Response: `{ "ok": true, "method": str, "symbols": str[], "weights": f64[] }` (Ledoit–Wolf shrunk covariance).
+
+### `vagus_run_portfolio_signals_json` (Multi-Asset Signal Portfolio)
+- Request: `{ "dataset": BarSeries[], "config": PortfolioSignalConfig, "entries": map|array, "exits": map|array, "short_entries"?: map|array, "short_exits"?: map|array }` (values accept formula strings or JSON `Expr`).
+- Response: `{ "ok": true, "result": PortfolioSignalResult }` (shared cash pool, `max_positions`, OHLC SL/TP/trailing/time stops, per-trade `TradeRecord`s).
 
 ### `LobReplayResult` (`vagus_lob`)
 `symbol`, `events_processed`, `final_snapshot: LobSnapshot`, `fills: Vec<LobFill>`, `orders: Vec<LobOrder>`, `top_bids: Vec<BookLevel>`, `top_asks: Vec<BookLevel>`.

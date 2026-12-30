@@ -836,6 +836,16 @@ fn handle_connection(fd: std.os.Fd, dirs: ServerDirs) needs { std.sys.Net, std.s
         let _ok = send_json(fd, st, reason, body)
         return
     }
+    if (req.method == "POST" && req.path == "/api/optimize") {
+        let (st, reason, body) = rpc_status(vagus_rpc.handle_optimize_weights_json(req.body))
+        let _ok = send_json(fd, st, reason, body)
+        return
+    }
+    if (req.method == "POST" && req.path == "/api/run_portfolio_signals") {
+        let (st, reason, body) = rpc_status(vagus_rpc.handle_run_portfolio_signals_json(req.body))
+        let _ok = send_json(fd, st, reason, body)
+        return
+    }
     if (req.method == "GET" && req.path == "/api/dashboard.svg") {
         let (st, reason, svg) = handle_dashboard_svg(req.query, dirs)
         let sbytes = std.bytes.of_str(svg)

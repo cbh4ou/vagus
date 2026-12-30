@@ -1040,3 +1040,95 @@ test "ExternalSeries permutation modes: lockstep, circular_shift, independent" {
     }
     assert b_diffs > 0
 }
+
+test "HTF expr prefix invariance and covariance Group modes (MinVar, MVO, HRP)" {
+    let s1 = gen_synth_series("BTC-PERP", "crypto_perp", 100.0, 90, 616, 0.002, 0.015, 0.0)
+    let s2 = gen_synth_series("ETH-PERP", "crypto_perp", 50.0, 90, 717, 0.003, 0.04, 0.0)
+    let s3 = gen_synth_series("SOL-PERP", "crypto_perp", 20.0, 90, 818, 0.001, 0.05, 0.0)
+    let full_list: Vec<vagus_core.BarSeries> = [s1, s2, s3]
+    let full_m = build_market_view(full_list.view_of())
+
+    let htf_expr = vagus_signals.parse_expr_formula("htf(\"1w\", sma(close(\"BTC-PERP\"), 2))")?
+    let full_htf = eval_expr(full_m, htf_expr)
+    let cuts: Vec<u64> = [25, 31, 47, 63]
+    for cut in cuts {
+        let pref = truncate_series(full_list.view_of(), cut)
+        let pref_m = build_market_view(pref.view_of())
+        let pref_htf = eval_expr(pref_m, htf_expr)
+        for t in 0u64..cut {
+            assert pref_htf.valid[t] == full_htf.valid[t]
+            if (full_htf.valid[t]) {
+                assert vagus_core.approx_eq(pref_htf.values[t], full_htf.values[t], 1e-12)
+            }
+        }
+    }
+
+    let modes: Vec<WeightingMode> = [.MinVariance, .MeanVariance, .Hrp]
+    for mode in modes {
+        let grp = StrategyNode.Group {
+            id: "cov_grp",
+            weighting: mode,
+            children: [
+                .Asset { symbol: "BTC-PERP", is_perp: true, leverage: 1.0, side_sign: 1.0 },
+                .Asset { symbol: "ETH-PERP", is_perp: true, leverage: 1.0, side_sign: 1.0 },
+                .Asset { symbol: "SOL-PERP", is_perp: true, leverage: 1.0, side_sign: 1.0 },
+            ],
+            fixed_weights: [],
+            vol_lookback: 30,
+        }
+        let st = eval_state_new()
+        let out = eval_node_at(mut st, grp, full_m, 60)
+        let sum_w = 0.0
+        for w in out.weights {
+            assert vagus_core.is_finite(w) && w >= -1e-9
+            sum_w += w
+        }
+        assert vagus_core.approx_eq(sum_w, 1.0, 1e-6)
+    }
+}
+
+test "short borrow accrual, intraday liquidation, and score_only parity" {
+    // 1. Short borrow APR accrual reduces equity and adds to total_funding.
+    let os: Vec<f64> = [100.0, 100.0, 100.0, 100.0, 100.0, 100.0]
+    let hs: Vec<f64> = [101.0, 101.0, 101.0, 101.0, 101.0, 101.0]
+    let ls: Vec<f64> = [99.0, 99.0, 99.0, 99.0, 99.0, 99.0]
+    let cs: Vec<f64> = [100.0, 100.0, 100.0, 100.0, 100.0, 100.0]
+    let ser_list: Vec<vagus_core.BarSeries> = [mk_fixed_series("BTC-PERP", os.view_of(), hs.view_of(), ls.view_of(), cs.view_of())]
+    let m = build_market_view(ser_list.view_of())
+
+    let (spec0, _r0) = mk_long_asset_spec("BTC-PERP")
+    let short_root = StrategyNode.Asset { symbol: "BTC-PERP", is_perp: true, leverage: 1.0, side_sign: -1.0 }
+    let res0 = run_backtest_ast_mv(spec0, short_root, m)
+
+    let spec_b = spec0.clone()
+    spec_b.venues[0].short_borrow_apr_frac = 0.252 // ~0.10%/day
+    let res_b = run_backtest_ast_mv(spec_b, short_root, m)
+    assert res_b.metrics.total_funding > res0.metrics.total_funding + 1.0
+    assert res_b.final_equity < res0.final_equity - 1.0
+    let sc_b = run_backtest_score_only(spec_b, short_root, m, "total_return_frac")
+    assert vagus_core.approx_eq(sc_b, res_b.metrics.total_return_frac, 1e-12)
+
+    // 2. Intraday liquidation triggers on leveraged perp adverse wick and halts cleanly.
+    let ol: Vec<f64> = [100.0, 100.0, 100.0, 100.0, 100.0]
+    let hl: Vec<f64> = [101.0, 102.0, 101.0, 101.0, 101.0]
+    let ll: Vec<f64> = [99.0, 99.0, 60.0, 99.0, 99.0] // 40% intraday crash on 3x long => equity < maint margin
+    let cl: Vec<f64> = [100.0, 100.0, 99.0, 100.0, 100.0]
+    let liq_list: Vec<vagus_core.BarSeries> = [mk_fixed_series("BTC-PERP", ol.view_of(), hl.view_of(), ll.view_of(), cl.view_of())]
+    let liq_m = build_market_view(liq_list.view_of())
+
+    let (spec_l, _rl) = mk_long_asset_spec("BTC-PERP")
+    spec_l.risk.max_gross_leverage = 3.0
+    spec_l.risk.max_net_leverage = 3.0
+    spec_l.risk.max_turnover_frac_per_bar = 3.0
+    spec_l.risk.max_symbol_weight_frac = 3.0
+    spec_l.risk.check_intraday_liq = true
+    spec_l.venues[0].max_leverage = 5.0
+    spec_l.venues[0].maint_margin_rate = 0.05
+    let lev_root = StrategyNode.Asset { symbol: "BTC-PERP", is_perp: true, leverage: 3.0, side_sign: 1.0 }
+    let res_l = run_backtest_ast_mv(spec_l, lev_root, liq_m)
+    assert res_l.final_account.halted
+    assert !res_l.round_trip_trades.is_empty()
+    assert res_l.round_trip_trades[res_l.round_trip_trades.len() - 1].exit_reason == "liquidation"
+    let sc_l = run_backtest_score_only(spec_l, lev_root, liq_m, "total_return_frac")
+    assert vagus_core.approx_eq(sc_l, res_l.metrics.total_return_frac, 1e-12)
+}
