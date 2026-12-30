@@ -537,6 +537,366 @@ priv fn render_lob_heat(
     }
 }
 
+priv fn round4_str(x: f64) -> str {
+    let v = vagus_core.finite_or(x, 0.0)
+    let neg = v < 0.0
+    let mag = if (neg) { -v } else { v }
+    let scaled = (mag * 10000.0 + 0.5).to_u64()
+    let whole = scaled / 10000u64
+    let frac = scaled % 10000u64
+    if (frac == 0u64) {
+        if (neg && whole > 0u64) { "-${whole}" } else { "${whole}" }
+    } else {
+        let d0 = frac / 1000u64
+        let d1 = (frac / 100u64) % 10u64
+        let d2 = (frac / 10u64) % 10u64
+        let d3 = frac % 10u64
+        let sign = if (neg) { "-" } else { "" }
+        "${sign}${whole}.${d0}${d1}${d2}${d3}"
+    }
+}
+
+priv fn scene_vol_surface_json(
+    spot: f64,
+    rate: f64,
+    base_vol: f64,
+    skew: f64,
+    smile: f64,
+    metric: str,
+    phase: f64,
+) -> str {
+    let nx: u64 = 48u64
+    let ny: u64 = 32u64
+    let count = nx * ny
+    let vals: Vec<f64> = Vec.filled(count, 0.0)
+    let vmin = 1e30
+    let vmax = -1e30
+    let peak_u = 0.5
+    let peak_v = 0.0
+    let s0 = if (spot > 1.0) { spot } else { 100.0 }
+
+    for j in 0u64..ny {
+        let v_frac = j.to_f64() / (ny - 1u64).to_f64()
+        let tenor = 0.06 + v_frac * 1.94
+        for i in 0u64..nx {
+            let u_frac = i.to_f64() / (nx - 1u64).to_f64()
+            let moneyness = 0.74 + u_frac * 0.52
+            let strike = s0 * moneyness
+            let lm = std.f64.ln(moneyness)
+            let breath = 0.012 * std.f64.sin(phase + u_frac * 3.1 + v_frac * 2.0)
+            let local_iv = vagus_core.clamp_f64(
+                base_vol + skew * lm + smile * lm * lm + 0.03 * std.f64.sqrt(tenor) + breath,
+                0.05,
+                1.6,
+            )
+            let g = vagus_signals.bs_greeks(vagus_signals.OptionKind.Call, s0, strike, tenor, rate, local_iv)
+            let val = if (metric == "vega") {
+                g.vega
+            } else if (metric == "iv") {
+                local_iv
+            } else if (metric == "delta") {
+                g.delta
+            } else {
+                g.gamma
+            }
+            let k = j * nx + i
+            vals[k] = val
+            if (val < vmin) { vmin = val }
+            if (val > vmax) {
+                vmax = val
+                peak_u = u_frac
+                peak_v = v_frac
+            }
+        }
+    }
+
+    let span = vagus_core.max_f64(1e-9, vmax - vmin)
+    let out = "{\"ok\":true,\"mode\":\"vol_surface\",\"metric\":\"${vagus_report.json_escape(metric)}\",\"nx\":${nx},\"ny\":${ny},\"vmin\":${round4_str(vmin)},\"vmax\":${round4_str(vmax)},\"peak_u\":${round4_str(peak_u)},\"peak_v\":${round4_str(peak_v)},\"z\":["
+    for k in 0u64..count {
+        if (k > 0u64) { out.push(",") }
+        let norm = vagus_core.clamp_f64((vals[k] - vmin) / span, 0.0, 1.0)
+        out.push(round4_str(norm))
+    }
+    out.push("]}")
+    out
+}
+
+priv fn scene_mcpt_density_json(sharpe: f64, vol: f64, phase: f64, n_paths: u64, seed: u64) -> str {
+    let nx: u64 = 120u64
+    let ny: u64 = 64u64
+    let n_steps = nx - 1u64
+    let total = nx * ny
+    let dens: Vec<f64> = Vec.filled(total, 0.0)
+    let sum_y: Vec<f64> = Vec.filled(nx, 0.0)
+    let sum_y2: Vec<f64> = Vec.filled(nx, 0.0)
+    let y_lo = -0.55
+    let y_hi = 1.05
+    let y_span = y_hi - y_lo
+    let sigma_dt = vagus_core.clamp_f64(vol, 0.06, 0.80) / std.f64.sqrt(n_steps.to_f64())
+    let phase_c = std.f64.cos(phase * 0.7)
+
+    let rng = vagus_core.rng_seeded(seed)
+    let sample_count: u64 = 18u64
+    let sample_stride = vagus_core.max_f64(1.0, (n_paths / sample_count).to_f64()).to_u64()
+    let samples_json = ""
+    let emitted_samples: u64 = 0u64
+
+    for p in 0u64..n_paths {
+        let cur_y: f64 = 0.0
+        let prev_norm = (0.0 - y_lo) / y_span
+        let keep_sample = (emitted_samples < sample_count && (p % sample_stride == 0u64))
+        let sp = if (keep_sample) { "[${round4_str(prev_norm)}" } else { "" }
+        let path_wobble = 0.008 * std.f64.sin(phase + p.to_f64() * 0.37)
+
+        for s in 1u64..nx {
+            let z = rng.next_normal()
+            let drift = (0.015 + 0.03 * phase_c) / n_steps.to_f64() + path_wobble * 0.12
+            cur_y = cur_y + drift + z * sigma_dt
+            let clamped = vagus_core.clamp_f64(cur_y, y_lo + 0.02, y_hi - 0.02)
+            let yn = (clamped - y_lo) / y_span
+            sum_y[s] = sum_y[s] + yn
+            sum_y2[s] = sum_y2[s] + yn * yn
+
+            // Accumulate into smooth 2D grid with vertical Gaussian footprint
+            let gy_f = yn * (ny - 1u64).to_f64()
+            let gy_c = gy_f.to_i64()
+            for oy in -2i64..3i64 {
+                let yy = gy_c + oy
+                if (yy >= 0i64 && yy.to_u64() < ny) {
+                    let dy = yy.to_f64() - gy_f
+                    let wt = std.f64.exp(-(dy * dy) * 0.55)
+                    let idx = yy.to_u64() * nx + s
+                    dens[idx] = dens[idx] + wt
+                }
+            }
+            if (keep_sample) { sp.push(",${round4_str(yn)}") }
+            prev_norm = yn
+        }
+        // Seed origin column
+        let gy0 = (((0.0 - y_lo) / y_span) * (ny - 1u64).to_f64()).to_u64()
+        if (gy0 < ny) { dens[gy0 * nx] = dens[gy0 * nx] + 1.0 }
+        if (keep_sample) {
+            sp.push("]")
+            if (emitted_samples > 0u64) { samples_json.push(",") }
+            samples_json.push(sp)
+            emitted_samples = emitted_samples + 1u64
+        }
+    }
+
+    // Separable 3-tap blur pass
+    let blur: Vec<f64> = Vec.filled(total, 0.0)
+    for y in 0u64..ny {
+        let row = y * nx
+        for x in 0u64..nx {
+            let l = if (x > 0u64) { dens[row + x - 1u64] } else { dens[row + x] }
+            let c = dens[row + x]
+            let r = if (x + 1u64 < nx) { dens[row + x + 1u64] } else { dens[row + x] }
+            blur[row + x] = (l + c * 2.0 + r) * 0.25
+        }
+    }
+    let smooth: Vec<f64> = Vec.filled(total, 0.0)
+    let max_d: f64 = 1e-6
+    for y in 0u64..ny {
+        let ym = if (y > 0u64) { y - 1u64 } else { y }
+        let yp = if (y + 1u64 < ny) { y + 1u64 } else { y }
+        for x in 0u64..nx {
+            let v = (blur[ym * nx + x] + blur[y * nx + x] * 2.0 + blur[yp * nx + x]) * 0.25
+            smooth[y * nx + x] = v
+            if (v > max_d) { max_d = v }
+        }
+    }
+
+    let log_den = std.f64.ln(1.0 + max_d * 1.45)
+    let dens_json = ""
+    for k in 0u64..total {
+        if (k > 0u64) { dens_json.push(",") }
+        let norm = vagus_core.clamp_f64(std.f64.ln(1.0 + smooth[k] * 1.45) / log_den, 0.0, 1.0)
+        let q = (norm * 255.0 + 0.5).to_u64()
+        dens_json.push("${q}")
+    }
+
+    let y0_norm = (0.0 - y_lo) / y_span
+    let p10_json = "${round4_str(y0_norm)}"
+    let p50_json = "${round4_str(y0_norm)}"
+    let p90_json = "${round4_str(y0_norm)}"
+    for s in 1u64..nx {
+        let mu = sum_y[s] / n_paths.to_f64()
+        let vr = vagus_core.max_f64(0.0, sum_y2[s] / n_paths.to_f64() - mu * mu)
+        let sd = std.f64.sqrt(vr)
+        p10_json.push(",${round4_str(vagus_core.clamp_f64(mu - 1.28 * sd, 0.02, 0.98))}")
+        p50_json.push(",${round4_str(vagus_core.clamp_f64(mu, 0.02, 0.98))}")
+        p90_json.push(",${round4_str(vagus_core.clamp_f64(mu + 1.28 * sd, 0.02, 0.98))}")
+    }
+
+    // Gold Path
+    let g_rng = vagus_core.rng_seeded(seed ^ 0x5A5A5A5Au64)
+    let gy: f64 = 0.0
+    let target_ret = vagus_core.clamp_f64(sharpe, -0.5, 3.5) * vagus_core.clamp_f64(vol, 0.08, 0.60) * 1.35
+    let g_sigma = vagus_core.clamp_f64(vol, 0.08, 0.60) * 0.36 / std.f64.sqrt(n_steps.to_f64())
+    let gold_json = "${round4_str(y0_norm)}"
+    for s in 1u64..nx {
+        let t = s.to_f64() / n_steps.to_f64()
+        let wave = 0.032 * std.f64.sin(t * 9.5 + phase * 0.9) - 0.022 * std.f64.cos(t * 17.0 - phase * 0.4)
+        gy = gy + target_ret / n_steps.to_f64() + g_rng.next_normal() * g_sigma + wave * 0.14
+        let yn = (vagus_core.clamp_f64(gy, y_lo + 0.04, y_hi - 0.04) - y_lo) / y_span
+        gold_json.push(",${round4_str(yn)}")
+    }
+
+    "{\"ok\":true,\"mode\":\"mcpt_density\",\"nx\":${nx},\"ny\":${ny},\"y_lo\":${round4_str(y_lo)},\"y_hi\":${round4_str(y_hi)},\"y0\":${round4_str(y0_norm)},\"dens\":[${dens_json}],\"p10\":[${p10_json}],\"p50\":[${p50_json}],\"p90\":[${p90_json}],\"gold\":[${gold_json}],\"samples\":[${samples_json}]}"
+}
+
+priv fn scene_lob_heat_json(lat_us: f64, queue_power: f64, phase: f64, seed: u64) -> str {
+    let nx: u64 = 144u64
+    let ny: u64 = 72u64
+    let lat_shift = vagus_core.clamp_f64(lat_us / 1000.0, 0.0, 2.0)
+    let qp = vagus_core.clamp_f64(queue_power, 0.0, 4.0)
+    let s_off = (seed % 997u64).to_f64() * 0.013
+    let spread = 0.018 + 0.013 * lat_shift
+
+    let micro: Vec<f64> = Vec.filled(nx, 0.5)
+    let bid1_json = ""
+    let ask1_json = ""
+    let micro_json = ""
+    for x in 0u64..nx {
+        let u = x.to_f64() / (nx - 1u64).to_f64()
+        let m = 0.50
+            + 0.11 * std.f64.sin(u * 5.8 + phase * 0.8 + s_off)
+            + 0.05 * std.f64.cos(u * 13.4 - phase * 0.5)
+            + 0.024 * std.f64.sin(u * 29.0 + s_off * 3.0)
+        micro[x] = vagus_core.clamp_f64(m, 0.18, 0.82)
+        if (x > 0u64) {
+            micro_json.push(",")
+            bid1_json.push(",")
+            ask1_json.push(",")
+        }
+        micro_json.push(round4_str(micro[x]))
+        bid1_json.push(round4_str(micro[x] - spread))
+        ask1_json.push(round4_str(micro[x] + spread))
+    }
+
+    // Signed grid: +1..+127 resting bid volume (below micro), -127..-1 resting ask volume (above micro)
+    let grid_json = ""
+    let p_bins: u64 = 24u64
+    let prof_bid: Vec<f64> = Vec.filled(p_bins, 0.0)
+    let prof_ask: Vec<f64> = Vec.filled(p_bins, 0.0)
+    let boost = 0.76 + 0.24 * vagus_core.clamp_f64(qp / 3.0, 0.0, 1.0)
+
+    for y in 0u64..ny {
+        let yf = y.to_f64() / (ny - 1u64).to_f64()
+        let pb = vagus_core.clamp_f64((yf * p_bins.to_f64()), 0.0, (p_bins - 1u64).to_f64()).to_u64()
+        for x in 0u64..nx {
+            let u = x.to_f64() / (nx - 1u64).to_f64()
+            let dist = yf - micro[x]
+            let ad = vagus_core.abs_f64(dist)
+            let qv: i64 = 0i64
+            if (ad >= spread * 0.9) {
+                let wall1 = 0.50 + 0.50 * std.f64.sin(ad * 54.0 + u * 2.6 + phase * 0.35)
+                let wall2 = 0.45 + 0.55 * std.f64.cos(ad * 21.0 - u * 4.8 + s_off)
+                let wall3 = 0.65 + 0.35 * std.f64.sin(ad * 98.0 + s_off * 2.0)
+                let depth = vagus_core.clamp_f64((0.20 + 0.80 * wall1 * wall2 * wall3) * std.f64.exp(-ad * 2.7), 0.0, 1.0)
+                if (dist < 0.0) {
+                    qv = (depth * boost * 127.0 + 0.5).to_i64()
+                    if (qv > 127i64) { qv = 127i64 }
+                    if (x + 28u64 >= nx) { prof_bid[pb] = prof_bid[pb] + depth * boost }
+                } else {
+                    let av = (depth * 0.96 * 127.0 + 0.5).to_i64()
+                    if (av > 127i64) { av = 127i64 }
+                    qv = -av
+                    if (x + 28u64 >= nx) { prof_ask[pb] = prof_ask[pb] + depth * 0.96 }
+                }
+            }
+            if (y > 0u64 || x > 0u64) { grid_json.push(",") }
+            grid_json.push("${qv}")
+        }
+    }
+
+    let max_p: f64 = 1e-6
+    for i in 0u64..p_bins {
+        if (prof_bid[i] > max_p) { max_p = prof_bid[i] }
+        if (prof_ask[i] > max_p) { max_p = prof_ask[i] }
+    }
+    let pb_json = ""
+    let pa_json = ""
+    for i in 0u64..p_bins {
+        if (i > 0u64) {
+            pb_json.push(",")
+            pa_json.push(",")
+        }
+        pb_json.push(round4_str(prof_bid[i] / max_p))
+        pa_json.push(round4_str(prof_ask[i] / max_p))
+    }
+
+    // Passive fill events shifted by latency & queue model
+    let shift_idx = (lat_shift * 9.0).to_u64()
+    let fills_json = ""
+    let n_emitted: u64 = 0u64
+    for m in 0u64..6u64 {
+        let bx = ((nx * (m * 2u64 + 1u64)) / 13u64) + shift_idx
+        if (bx + 4u64 >= nx) { continue }
+        let is_buy = (m % 2u64 == 0u64)
+        let t_norm = bx.to_f64() / (nx - 1u64).to_f64()
+        let y_off = spread + 0.015 + qp * 0.008
+        let y_fill = if (is_buy) { micro[bx] - y_off } else { micro[bx] + y_off }
+        let qty = 0.25 + (m % 3u64).to_f64() * 0.18
+        if (n_emitted > 0u64) { fills_json.push(",") }
+        let side_s = if (is_buy) { "buy" } else { "sell" }
+        fills_json.push("{\"t\":${round4_str(t_norm)},\"y\":${round4_str(vagus_core.clamp_f64(y_fill, 0.05, 0.95))},\"side\":\"${side_s}\",\"qty\":${round4_str(qty)}}")
+        n_emitted = n_emitted + 1u64
+    }
+
+    "{\"ok\":true,\"mode\":\"lob_heat\",\"nx\":${nx},\"ny\":${ny},\"grid\":[${grid_json}],\"micro\":[${micro_json}],\"bid1\":[${bid1_json}],\"ask1\":[${ask1_json}],\"profile_bid\":[${pb_json}],\"profile_ask\":[${pa_json}],\"fills\":[${fills_json}]}"
+}
+
+pub fn handle_scene_data_json(req_text: str) -> str {
+    let raw = std.bytes.of_str(req_text)
+    let mode = "mcpt_density"
+    let phase: f64 = 0.0
+    let spot: f64 = 100.0
+    let rate: f64 = 0.0425
+    let base_vol: f64 = 0.24
+    let skew: f64 = -0.18
+    let smile: f64 = 0.65
+    let metric = "gamma"
+    let sharpe: f64 = 1.65
+    let vol: f64 = 0.22
+    let n_paths: u64 = 140u64
+    let lat_us: f64 = 250.0
+    let queue_power: f64 = 1.0
+    let seed: u64 = 20260606u64
+
+    let c_res = std.json.Cursor.new(raw.view_of())
+    let _parsed = try {
+        mode = c_res.str_or("mode", mode)?
+        phase = c_res.f64_or("phase", phase)?
+        spot = c_res.f64_or("spot", spot)?
+        rate = c_res.f64_or("rate", rate)?
+        base_vol = c_res.f64_or("base_vol", base_vol)?
+        skew = c_res.f64_or("skew", skew)?
+        smile = c_res.f64_or("smile", smile)?
+        metric = c_res.str_or("metric", metric)?
+        sharpe = c_res.f64_or("sharpe", sharpe)?
+        vol = c_res.f64_or("vol", vol)?
+        n_paths = c_res.u64_or("n_paths", n_paths)?
+        lat_us = c_res.f64_or("lat_us", lat_us)?
+        queue_power = c_res.f64_or("queue_power", queue_power)?
+        seed = c_res.u64_or("seed", seed)?
+        0u64
+    } catch {
+        std.json.Bad { .. } => return json_err("invalid scene_data JSON request"),
+    }
+
+    if (n_paths < 32u64) { n_paths = 32u64 }
+    if (n_paths > 200u64) { n_paths = 200u64 }
+
+    if (mode == "vol_surface") {
+        scene_vol_surface_json(spot, rate, base_vol, skew, smile, metric, phase)
+    } else if (mode == "lob_heat") {
+        scene_lob_heat_json(lat_us, queue_power, phase, seed)
+    } else {
+        scene_mcpt_density_json(sharpe, vol, phase, n_paths, seed)
+    }
+}
+
 pub fn handle_render_field_rgba(req_text: str, mut out: [u8]) -> u64 {
     let raw = std.bytes.of_str(req_text)
     let mode = "mcpt_density"

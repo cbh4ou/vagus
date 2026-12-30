@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Vagus Workbench — Live Wasm32 Quant Studio</title>
+    <title>Vagus Workbench</title>
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%232ec4b6' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='2 12 6 12 9 5 13 19 16 12 22 12'/%3E%3C/svg%3E" />
     <link rel="stylesheet" href="./styles.css" />
   </head>
@@ -29,15 +29,10 @@
             <select id="preset-select" aria-label="Strategy preset"></select>
           </div>
 
-          <button id="btn-upload-data" class="btn btn-sm" type="button" title="Load local .csv or .jsonl directly in-browser via Blood Wasm">
+          <button id="btn-upload-data" class="btn btn-sm" type="button" title="Load local .csv or .jsonl directly in-browser">
             Upload CSV/JSONL
           </button>
           <input id="file-upload-input" type="file" accept=".csv,.jsonl,.json" hidden />
-
-          <div id="mode-pill" class="mode-pill" data-mode="inspector" title="Runtime engine &amp; latency">
-            <span class="status-dot"></span>
-            <span id="mode-text">Probing…</span>
-          </div>
 
           <div id="health-badge" class="health-badge mono" data-status="HEALTHY" aria-live="polite">
             <span id="health-text">HEALTHY</span>
@@ -107,13 +102,12 @@
 
           <section id="brake-panel" class="panel" aria-labelledby="brake-heading">
             <div class="panel-head">
-              <h2 id="brake-heading">Vagal Brake</h2>
-              <span id="brake-tag" class="panel-tag mono">caps: []</span>
+              <h2 id="brake-heading">Pre-Trade Risk Controls</h2>
             </div>
 
             <div class="control-group">
               <div class="control-label">
-                <label for="mr-floor-slider">MR floor</label>
+                <label for="mr-floor-slider">Margin ratio floor</label>
                 <span id="mr-floor-val" class="mono">0.50</span>
               </div>
               <input id="mr-floor-slider" class="slider" type="range" min="0.15" max="0.95" step="0.01" value="0.50" />
@@ -121,7 +115,7 @@
 
             <div class="control-group">
               <div class="control-label">
-                <label for="hwm-halt-slider">HWM halt</label>
+                <label for="hwm-halt-slider">Drawdown stop-out (HWM)</label>
                 <span id="hwm-halt-val" class="mono">25%</span>
               </div>
               <input id="hwm-halt-slider" class="slider" type="range" min="0.05" max="0.95" step="0.01" value="0.25" />
@@ -130,7 +124,7 @@
             <div id="kill-row" class="kill-row">
               <div>
                 <div class="kill-title">Kill switch</div>
-                <div class="kill-desc">Phase 1 reduce-only flatten</div>
+                <div class="kill-desc">Cancel opens &amp; reduce-only flatten</div>
               </div>
               <label class="switch" aria-label="Toggle kill switch">
                 <input id="kill-switch-toggle" type="checkbox" />
@@ -151,7 +145,7 @@
               </div>
 
               <div class="gauge-item">
-                <div class="gauge-top"><span class="g-name">Liq buffer</span><span id="g-liq-val" class="mono">—</span></div>
+                <div class="gauge-top"><span class="g-name">Liquidation buffer</span><span id="g-liq-val" class="mono">—</span></div>
                 <div class="gauge-bar">
                   <div id="g-liq-fill" class="gauge-fill" style="width: 0%"></div>
                   <div id="g-liq-mark" class="gauge-marker" style="left: 20%"></div>
@@ -160,7 +154,7 @@
               </div>
 
               <div class="gauge-item">
-                <div class="gauge-top"><span class="g-name">DD vs HWM</span><span id="g-dd-val" class="mono">—</span></div>
+                <div class="gauge-top"><span class="g-name">Drawdown vs HWM</span><span id="g-dd-val" class="mono">—</span></div>
                 <div class="gauge-bar">
                   <div id="g-dd-fill" class="gauge-fill" style="width: 0%"></div>
                   <div id="g-dd-mark" class="gauge-marker" style="left: 50%"></div>
@@ -170,8 +164,8 @@
             </div>
 
             <div class="kpi-pair">
-              <div class="kpi-mini"><div class="k-label">Gross lev</div><div id="g-gross-lev" class="k-val mono">—</div></div>
-              <div class="kpi-mini"><div class="k-label">Net exp</div><div id="g-net-exp" class="k-val mono">—</div></div>
+              <div class="kpi-mini"><div class="k-label">Gross exposure</div><div id="g-gross-lev" class="k-val mono">—</div></div>
+              <div class="kpi-mini"><div class="k-label">Net exposure</div><div id="g-net-exp" class="k-val mono">—</div></div>
             </div>
           </section>
         </aside>
@@ -181,11 +175,7 @@
           <div class="tab-pane" data-pane="overview">
             <section class="panel" aria-labelledby="hero-heading">
               <div class="panel-head chart-head">
-                <div class="chart-title-group">
-                  <h2 id="hero-heading">Equity &amp; drawdown</h2>
-                  <span id="hero-tag" class="panel-tag mono">—</span>
-                </div>
-                <span id="run-latency-badge" class="panel-tag live mono"></span>
+                <h2 id="hero-heading">Equity &amp; Drawdown</h2>
               </div>
 
               <div class="equity-kpis kpi-6">
@@ -253,15 +243,14 @@
 
             <section class="panel" aria-labelledby="hm-heading">
               <div class="panel-head">
-                <h2 id="hm-heading">Return analytics &amp; monthly matrix</h2>
-                <span class="panel-tag mono">vagus_analytics_json</span>
+                <h2 id="hm-heading">Monthly Return Matrix</h2>
               </div>
               <vagus-monthly-heatmap id="lab-monthly-heatmap"></vagus-monthly-heatmap>
             </section>
 
             <section class="panel" aria-labelledby="inst-heading">
               <div class="panel-head">
-                <h2 id="inst-heading">Benchmarks &amp; top drawdowns</h2>
+                <h2 id="inst-heading">Benchmarks &amp; Drawdown Episodes</h2>
                 <span class="panel-tag mono">30% ST tax est.</span>
               </div>
               <div class="inst-grid">
@@ -286,10 +275,7 @@
           <div class="tab-pane" data-pane="tearsheet" hidden>
             <section class="panel" aria-labelledby="ts-heading">
               <div class="panel-head">
-                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                  <h2 id="ts-heading">Institutional Tearsheet</h2>
-                  <span class="panel-tag mono">Wasm32 · live</span>
-                </div>
+                <h2 id="ts-heading">Performance Tearsheet</h2>
                 <div class="ts-exports">
                   <button id="btn-ts-export-html" class="btn btn-primary btn-sm" type="button">Export HTML</button>
                   <button id="btn-ts-export-md" class="btn btn-sm" type="button">Export MD</button>
@@ -305,25 +291,22 @@
           <div class="tab-pane" data-pane="attribution" hidden>
             <section class="panel" aria-labelledby="att-w-heading">
               <div class="panel-head">
-                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                  <h2 id="att-w-heading">Historical Target Weights &amp; Leverage</h2>
-                  <span id="att-weights-badge" class="panel-tag live mono">vagus_eval_weights_json</span>
-                </div>
+                <h2 id="att-w-heading">Target Weights &amp; Exposure</h2>
               </div>
               <div id="att-weights-box"></div>
             </section>
 
             <div class="row-3">
               <section class="panel">
-                <div class="panel-head"><h2>Asset Attribution</h2><span class="panel-tag mono">by_asset</span></div>
+                <div class="panel-head"><h2>Asset Attribution</h2></div>
                 <div id="att-asset-box"></div>
               </section>
               <section class="panel">
-                <div class="panel-head"><h2>Regime Attribution</h2><span class="panel-tag mono">by_regime</span></div>
+                <div class="panel-head"><h2>Regime Attribution</h2></div>
                 <div id="att-regime-box"></div>
               </section>
               <section class="panel">
-                <div class="panel-head"><h2>Friction Drag</h2><span class="panel-tag mono">fees+slip+fund</span></div>
+                <div class="panel-head"><h2>Execution Friction Drag</h2><span class="panel-tag mono">Fees, slip, funding</span></div>
                 <div id="att-friction-box"></div>
               </section>
             </div>
@@ -334,18 +317,18 @@
                 <div id="att-corr-box" class="ts-hm-wrap"></div>
               </section>
               <section class="panel">
-                <div class="panel-head"><h2>MAE vs MFE Excursion</h2><span class="panel-tag mono">round_trip_trades</span></div>
+                <div class="panel-head"><h2>MAE / MFE Trade Excursions</h2></div>
                 <div id="att-maemfe-box"></div>
               </section>
             </div>
 
             <div class="row-2">
               <section class="panel">
-                <div class="panel-head"><h2>Round-Trip Distribution</h2><span class="panel-tag mono">net return %</span></div>
+                <div class="panel-head"><h2>Round-Trip Return Distribution</h2><span class="panel-tag mono">Net return %</span></div>
                 <div id="att-trhist-box"></div>
               </section>
               <section class="panel">
-                <div class="panel-head"><h2>Best / Worst Closed Trades</h2><span class="panel-tag mono">top 6 / bottom 6</span></div>
+                <div class="panel-head"><h2>Best &amp; Worst Closed Trades</h2><span class="panel-tag mono">Top / bottom 6</span></div>
                 <div id="att-trades-box" class="att-tbl-wrap"></div>
               </section>
             </div>
@@ -356,9 +339,8 @@
             <section class="panel" aria-labelledby="audit-heading">
               <div class="panel-head">
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                  <h2 id="audit-heading">Policy-free audit scorecard</h2>
+                  <h2 id="audit-heading">Mandate Audit Scorecard</h2>
                   <span id="audit-summary-badge" class="audit-pill mono">—</span>
-                  <span id="audit-time-badge" class="panel-tag live mono"></span>
                 </div>
                 <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
                   <label class="lab-inline"><span>Ext perm</span><select id="audit-ext-perm" class="perms-select mono" aria-label="External series permutation mode">
@@ -384,7 +366,7 @@
             <div class="row-2">
               <section class="panel" aria-labelledby="sweep-heading">
                 <div class="panel-head">
-                  <h2 id="sweep-heading">Parameter sweep</h2>
+                  <h2 id="sweep-heading">Parameter Sensitivity Sweep</h2>
                   <div style="display:flex;gap:6px;align-items:center">
                     <select id="sweep-param" class="perms-select mono" aria-label="Sweep parameter">
                       <option value="rebalance_every_bars" selected>rebalance_every_bars</option>
@@ -403,8 +385,7 @@
 
               <section class="panel" aria-labelledby="pbo-heading">
                 <div class="panel-head">
-                  <h2 id="pbo-heading">Exact CSCV-PBO</h2>
-                  <span id="pbo-time-badge" class="panel-tag live mono"></span>
+                  <h2 id="pbo-heading">Combinatorial Symmetric CV (CSCV-PBO)</h2>
                 </div>
                 <div class="pbo-kpis">
                   <div class="kpi-mini"><div class="k-label">PBO</div><div id="pbo-val" class="k-val mono">—</div></div>
@@ -422,10 +403,7 @@
 
             <section class="panel" aria-labelledby="wfo-heading">
               <div class="panel-head">
-                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                  <h2 id="wfo-heading">Walk-Forward Optimization (WFO)</h2>
-                  <span id="wfo-time-badge" class="panel-tag live mono">vagus_wfo_json</span>
-                </div>
+                <h2 id="wfo-heading">Walk-Forward Optimization</h2>
                 <div class="lab-actions">
                   <select id="wfo-param" class="perms-select mono" aria-label="WFO parameter">
                     <option value="rebalance_every_bars" selected>rebalance_every_bars</option>
@@ -457,7 +435,7 @@
             <section class="panel" aria-labelledby="lab-compare-heading">
               <div class="panel-head">
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                  <h2 id="lab-compare-heading">N-strategy compare &amp; MCPT fan</h2>
+                  <h2 id="lab-compare-heading">Strategy Comparison &amp; MCPT Fan</h2>
                   <span id="lab-status" class="panel-tag mono">Ready</span>
                 </div>
                 <div class="lab-actions">
@@ -476,10 +454,7 @@
             <div class="row-2">
               <section class="panel" aria-labelledby="mcpt-heading">
                 <div class="panel-head mcpt-head">
-                  <div style="display:flex;align-items:baseline;gap:8px;flex-wrap:wrap">
-                    <h2 id="mcpt-heading">MCPT null histogram</h2>
-                    <span id="mcpt-time-badge" class="panel-tag live mono"></span>
-                  </div>
+                  <h2 id="mcpt-heading">Permutation Null Distribution</h2>
                   <select id="mcpt-perms-select" class="perms-select mono" aria-label="Histogram MCPT permutations">
                     <option value="50">50 perms</option>
                     <option value="200" selected>200 perms</option>
@@ -500,8 +475,7 @@
 
               <section class="panel" aria-labelledby="split-heading">
                 <div class="panel-head">
-                  <h2 id="split-heading">CV split explorer</h2>
-                  <span class="panel-tag mono">vagus_split_eval_json</span>
+                  <h2 id="split-heading">Cross-Validation Splits</h2>
                 </div>
                 <vagus-split-explorer id="lab-split-explorer"></vagus-split-explorer>
               </section>
@@ -509,10 +483,7 @@
 
             <section class="panel" aria-labelledby="perm-heading">
               <div class="panel-head">
-                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                  <h2 id="perm-heading">Synthetic Bar Permutation Inspector</h2>
-                  <span class="panel-tag mono">vagus_permute_bars_json</span>
-                </div>
+                <h2 id="perm-heading">Synthetic Bar Resampling</h2>
                 <div class="lab-actions">
                   <select id="perm-method" class="perms-select mono" aria-label="Permutation method">
                     <option value="stationary_bootstrap" selected>stationary_bootstrap</option>
@@ -533,10 +504,7 @@
           <div class="tab-pane" data-pane="dsl" hidden>
             <section class="panel" aria-labelledby="dsl-heading">
               <div class="panel-head">
-                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                  <h2 id="dsl-heading">Causal Signal DSL</h2>
-                  <span id="dsl-time-badge" class="panel-tag live mono"></span>
-                </div>
+                <h2 id="dsl-heading">Factor &amp; Signal Expressions</h2>
                 <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
                   <div class="seg-group" role="group" aria-label="Signal DSL input mode">
                     <button id="btn-dsl-formula" class="seg-btn active" type="button">Formula</button>
@@ -556,10 +524,7 @@
 
             <section class="panel" aria-labelledby="sig-heading">
               <div class="panel-head">
-                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                  <h2 id="sig-heading">Discrete Signal &amp; Stop Simulator</h2>
-                  <span id="sig-time-badge" class="panel-tag live mono">vagus_run_signals_json</span>
-                </div>
+                <h2 id="sig-heading">Discrete Signal &amp; Stop-Loss Simulator</h2>
                 <div class="lab-actions" style="flex-wrap:wrap">
                   <select id="sig-symbol" class="perms-select mono" aria-label="Signal symbol"></select>
                   <select id="sig-template" class="perms-select mono" aria-label="Signal template">
@@ -594,7 +559,7 @@
             <div class="row-2">
               <section class="panel" aria-labelledby="alloc-heading">
                 <div class="panel-head">
-                  <h2 id="alloc-heading">Allocation</h2>
+                  <h2 id="alloc-heading">Capital Allocation</h2>
                   <span id="alloc-tag" class="panel-tag mono">—</span>
                 </div>
                 <div id="alloc-bar" class="alloc-bar" aria-label="Allocation breakdown"></div>
@@ -606,7 +571,7 @@
 
               <section class="panel" aria-labelledby="perp-heading">
                 <div class="panel-head">
-                  <h2 id="perp-heading">Active positions</h2>
+                  <h2 id="perp-heading">Active Book Positions</h2>
                   <span id="perp-tag" class="panel-tag mono">—</span>
                 </div>
                 <div class="svg-wrap">
@@ -617,10 +582,7 @@
 
             <section class="panel" aria-labelledby="tape-heading">
               <div class="panel-head">
-                <div style="display:flex;align-items:center;gap:8px">
-                  <h2 id="tape-heading">Sequenced ExecutionPlan</h2>
-                  <span id="tape-tag" class="panel-tag mono">TradeIntent[]</span>
-                </div>
+                <h2 id="tape-heading">Sequenced Order Intents</h2>
                 <button id="btn-sim-kill" class="btn btn-sm" style="border-color:rgba(255,59,92,0.5);color:var(--coral)" type="button">Simulate kill switch</button>
               </div>
               <div class="tape-scroll">
@@ -634,7 +596,7 @@
 
             <section class="panel" aria-labelledby="lob-heading">
               <div class="panel-head">
-                <h2 id="lob-heading">L2 order-book replay</h2>
+                <h2 id="lob-heading">L2 Order-Book Replay</h2>
                 <div class="lab-actions">
                   <select id="lob-queue-model" class="perms-select mono" aria-label="Queue model">
                     <option value="RiskAdverse" selected>RiskAdverse</option>
@@ -654,7 +616,7 @@
       </main>
 
       <footer class="footer">
-        <span class="mono">caps: [] · Blood v0.0.26 · schema v1.0 · ABI v2 · VGBN v1</span>
+        <span class="mono">Vagus Workbench · research &amp; simulation only</span>
         <span id="footer-source" class="mono">—</span>
       </footer>
     </div>
@@ -662,7 +624,7 @@
     <div id="drop-overlay" class="drop-overlay" hidden>
       <div class="drop-card">
         <strong>Drop CSV / JSONL</strong>
-        <span class="mono">Parsed client-side in Wasm32 → VGBN v1</span>
+        <span class="mono">Load local OHLCV bars directly in-browser</span>
       </div>
     </div>
 

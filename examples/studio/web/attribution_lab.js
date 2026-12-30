@@ -330,18 +330,11 @@ export async function renderAttributionLab(state) {
   const cacheKey = `${state.strategy?.id}::${state.customDatasetLabel || state.dataset?.name}::${bt.bars_evaluated}`;
   let ewData = state.attWeightsCacheKey === cacheKey ? state.attWeightsData : null;
   if (!ewData && state.client.mode !== "inspector") {
-    const tb = $("att-weights-badge");
-    if (tb) tb.textContent = "Computing weights…";
-    const t0 = performance.now();
     const res = await state.client.evalWeights({ strategy: state.strategy, dataset: state.dataset.series });
-    const ms = Math.round(performance.now() - t0);
     if (res.data?.ok) {
       ewData = res.data;
       state.attWeightsData = ewData;
       state.attWeightsCacheKey = cacheKey;
-      if (tb) tb.textContent = `${ms} ms · ${ewData.symbols?.length || 0} syms`;
-    } else if (tb) {
-      tb.textContent = res.data?.error || res.error || "Error";
     }
   }
   wtBox.innerHTML = buildWeightStackSvg(ewData, bt);

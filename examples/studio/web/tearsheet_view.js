@@ -766,7 +766,7 @@ th,td{padding:4px 6px;border-bottom:1px solid #172530;text-align:left}
 @media(max-width:960px){.grid,.two{grid-template-columns:1fr}}
 </style></head><body>
 <h1>Vagus Quantitative Tearsheet</h1>
-<div class="meta mono">${escapeHtml(cache.titleMeta)} · caps: [] · Wasm32</div>
+<div class="meta mono">${escapeHtml(cache.titleMeta)}</div>
 <div class="grid"><div>
 <div class="blk"><h2>Cumulative Equity &amp; Top-5 Drawdowns</h2>${cache.eqSvg}</div>
 <div class="blk"><h2>Annual (EOY) Returns</h2>${cache.eoySvg}</div>

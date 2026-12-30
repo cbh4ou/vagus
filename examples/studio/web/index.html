@@ -68,7 +68,7 @@
                 <div class="sc-metric-label">Prefix invariance</div>
               </div>
               <div>
-                <div class="sc-metric-val mono">28 ABI</div>
+                <div class="sc-metric-val mono">29 ABI</div>
                 <div class="sc-metric-label">C11 &amp; Wasm exports</div>
               </div>
             </div>
@@ -121,19 +121,19 @@
           <div class="sc-desk-tabs" role="tablist" aria-label="Quant desk workflows">
             <button class="sc-desk-tab" role="tab" type="button" id="tab-fixed-income" data-desk="fixed_income" aria-selected="true" aria-controls="panel-fixed_income">
               <div class="sc-desk-tab-title">Fixed Income &amp; Macro</div>
-              <div class="sc-desk-tab-sub">HRP, HTF 1w gate, BS Greeks</div>
+              <div class="sc-desk-tab-sub">Duration risk budget, HRP, vol surface</div>
             </button>
             <button class="sc-desk-tab" role="tab" type="button" id="tab-crypto" data-desk="crypto" aria-selected="false" aria-controls="panel-crypto">
               <div class="sc-desk-tab-title">Crypto Perps &amp; Systematic</div>
-              <div class="sc-desk-tab-sub">L/S funding, DSL, kill switch</div>
+              <div class="sc-desk-tab-sub">L/S funding, margin buffer, kill switch</div>
             </button>
             <button class="sc-desk-tab" role="tab" type="button" id="tab-equities" data-desk="equities" aria-selected="false" aria-controls="panel-equities">
               <div class="sc-desk-tab-title">Equities &amp; Multi-Factor</div>
-              <div class="sc-desk-tab-sub">Purged CV, custom audit, intents</div>
+              <div class="sc-desk-tab-sub">Purged CV, slippage stress, factor audit</div>
             </button>
             <button class="sc-desk-tab" role="tab" type="button" id="tab-micro" data-desk="micro" aria-selected="false" aria-controls="panel-micro">
               <div class="sc-desk-tab-title">Microstructure &amp; Execution</div>
-              <div class="sc-desk-tab-sub">vagus_lob, queue priority, latency</div>
+              <div class="sc-desk-tab-sub">L2 queue priority, latency, adverse selection</div>
             </button>
           </div>
 
@@ -142,7 +142,7 @@
             <div class="sc-desk-grid">
               <div class="sc-subcard">
                 <div class="sc-subcard-head">
-                  <h3 class="sc-subcard-title">Multi-Asset Duration &amp; Macro Gate</h3>
+                  <h3 class="sc-subcard-title">Duration Risk Budget &amp; Weekly Regime Gate</h3>
                 </div>
                 <div class="sc-kpi-row">
                   <div class="sc-kpi"><div class="sc-kpi-k">Sharpe</div><div id="fi-sharpe" class="sc-kpi-v mono pos">—</div></div>
@@ -154,7 +154,7 @@
 
                 <div style="margin-top:14px">
                   <div class="sc-subcard-head" style="margin-bottom:8px">
-                    <h4 class="sc-subcard-title">Live Ledoit–Wolf Covariance Optimizer</h4>
+                    <h4 class="sc-subcard-title">Shrunk Covariance Risk Allocation</h4>
                     <div class="sc-seg" role="group" aria-label="Covariance optimization method">
                       <button type="button" class="active" data-opt-method="hrp">HRP</button>
                       <button type="button" data-opt-method="min_variance">Min-Var</button>
@@ -167,7 +167,7 @@
 
               <div class="sc-subcard">
                 <div class="sc-subcard-head">
-                  <h3 class="sc-subcard-title">Rates / Options Pricer</h3>
+                  <h3 class="sc-subcard-title">Volatility Surface &amp; Greeks</h3>
                 </div>
                 <div class="sc-slider-grid">
                   <label class="sc-slider-field">
@@ -201,7 +201,7 @@
               </div>
             </div>
             <div class="sc-desk-footer">
-              <div class="sc-desk-meta mono">Gate: htf("1w", close("SPY") &gt; sma(close("SPY"), 20)) · 2,009 daily bars (2019–2026)</div>
+              <div class="sc-desk-meta mono">Weekly trend gate htf("1w", close("SPY") &gt; sma(close("SPY"), 20)) · Ledoit–Wolf covariance shrinkage · 2,009 daily bars</div>
               <a class="sc-btn sc-btn-teal sc-btn-sm" href="./studio.html?preset=tradfi_hrp_htf_optimizer&tab=tearsheet">Inspect Tearsheet in Workbench</a>
             </div>
           </div>
@@ -211,7 +211,7 @@
             <div class="sc-desk-grid">
               <div class="sc-subcard">
                 <div class="sc-subcard-head">
-                  <h3 class="sc-subcard-title">Dollar-Neutral L/S Perp Book</h3>
+                  <h3 class="sc-subcard-title">Market-Neutral Perp Book</h3>
                 </div>
                 <div class="sc-kpi-row">
                   <div class="sc-kpi"><div class="sc-kpi-k">Sharpe</div><div id="cr-sharpe" class="sc-kpi-v mono pos">—</div></div>
@@ -223,7 +223,7 @@
 
                 <div style="margin-top:14px">
                   <div class="sc-subcard-head" style="margin-bottom:8px">
-                    <h4 class="sc-subcard-title">Live Formula DSL Evaluation</h4>
+                    <h4 class="sc-subcard-title">Live Factor Expression</h4>
                     <select id="cr-dsl-select" class="sc-btn sc-btn-sm mono" aria-label="Select Formula DSL expression">
                       <option value='zscore(roc(close("BTC-USD"), 21), 60)'>zscore(roc(BTC, 21), 60)</option>
                       <option value='correl(close("BTC-USD"), close("ETH-USD"), 30)'>correl(BTC, ETH, 30)</option>
@@ -237,13 +237,13 @@
 
               <div class="sc-subcard">
                 <div class="sc-subcard-head">
-                  <h3 class="sc-subcard-title">Vagal Brake &amp; Kill Switch</h3>
+                  <h3 class="sc-subcard-title">Pre-Trade Risk &amp; Kill Switch</h3>
                   <span id="cr-health-pill" class="sc-status-pill mono">HEALTHY</span>
                 </div>
                 <div id="cr-kill-box" class="sc-kill-box">
                   <div>
-                    <div style="font-size:13px;font-weight:600">Emergency Flatten</div>
-                    <div style="font-size:11.5px;color:var(--ink-muted)">Emits Phase 1 <code class="mono">reduce_only</code> intents before any opens.</div>
+                    <div style="font-size:13px;font-weight:600">Hard Risk Stop / Flatten</div>
+                    <div style="font-size:11.5px;color:var(--ink-muted)">Cancels new opens and emits Phase 1 <code class="mono">reduce_only</code> liquidation intents.</div>
                   </div>
                   <button id="cr-kill-btn" class="sc-btn sc-btn-sm" type="button" aria-pressed="false">Arm Kill Switch</button>
                 </div>
@@ -251,7 +251,7 @@
               </div>
             </div>
             <div class="sc-desk-footer">
-              <div class="sc-desk-meta mono">10 crypto pairs · 2,182 daily bars · funding &amp; margin-ratio floor enforced inside caps: []</div>
+              <div class="sc-desk-meta mono">10 liquid perp pairs · 8h funding carry · internal margin floor &amp; liquidation buffer enforced pre-trade</div>
               <a class="sc-btn sc-btn-teal sc-btn-sm" href="./studio.html?preset=crypto_market_neutral_ls&tab=overview">Inspect Book in Workbench</a>
             </div>
           </div>
@@ -261,7 +261,7 @@
             <div class="sc-desk-grid">
               <div class="sc-subcard">
                 <div class="sc-subcard-head">
-                  <h3 class="sc-subcard-title">Purged + Embargo 6-Fold CV</h3>
+                  <h3 class="sc-subcard-title">Purged &amp; Embargoed 6-Fold CV</h3>
                 </div>
                 <div class="sc-kpi-row">
                   <div class="sc-kpi"><div class="sc-kpi-k">Sharpe</div><div id="eq-sharpe" class="sc-kpi-v mono pos">—</div></div>
@@ -279,7 +279,7 @@
 
               <div class="sc-subcard">
                 <div class="sc-subcard-head">
-                  <h3 class="sc-subcard-title">Configurable Strategy Audit</h3>
+                  <h3 class="sc-subcard-title">Pre-Production Strategy Audit</h3>
                   <label class="sc-slider-inline" for="eq-min-psr" style="font-size:11.5px">
                     <span>Min PSR</span>
                     <input id="eq-min-psr" type="range" min="0.50" max="0.99" step="0.01" value="0.90" style="width:76px" />
@@ -287,7 +287,7 @@
                   </label>
                 </div>
                 <p style="margin:0 0 10px;font-size:12px;color:var(--ink-secondary)">
-                  Zero hardcoded policy: every threshold is caller-supplied so momentum, carry, and stat-arb desks define their own bar.
+                  Thresholds are caller-defined per mandate: enforce prefix invariance, slippage stress, PSR, and DSR without hardcoded global policies.
                 </p>
                 <div class="sc-table-wrap">
                   <table class="sc-table">
@@ -302,7 +302,7 @@
               </div>
             </div>
             <div class="sc-desk-footer">
-              <div class="sc-desk-meta mono">Output shape routes identically to IBKR, NautilusTrader, or CCXT via external TradeIntent adapters</div>
+              <div class="sc-desk-meta mono">Cross-sectional rank with hysteresis buffer · routes to OMS/EMS adapters via deterministic TradeIntent[]</div>
               <a class="sc-btn sc-btn-teal sc-btn-sm" href="./studio.html?preset=tradfi_dual_momentum&tab=audit">Open Audit &amp; WFO in Workbench</a>
             </div>
           </div>
@@ -312,7 +312,7 @@
             <div class="sc-desk-grid">
               <div class="sc-subcard">
                 <div class="sc-subcard-head">
-                  <h3 class="sc-subcard-title">Integer-Tick L2 Replay</h3>
+                  <h3 class="sc-subcard-title">Tick-Level L2 Order Book</h3>
                 </div>
                 <div class="sc-kpi-row">
                   <div class="sc-kpi"><div class="sc-kpi-k">Microprice</div><div id="mi-micro" class="sc-kpi-v mono">—</div></div>
@@ -325,7 +325,7 @@
 
               <div class="sc-subcard">
                 <div class="sc-subcard-head">
-                  <h3 class="sc-subcard-title">Queue Priority &amp; Dual-Clock Latency</h3>
+                  <h3 class="sc-subcard-title">Queue Priority &amp; Latency Model</h3>
                   <div class="sc-seg" role="group" aria-label="LOB queue model">
                     <button type="button" class="active" data-lob-qm="RiskAdverse">RiskAdverse</button>
                     <button type="button" data-lob-qm="PowerProb:2">PowerProb²</button>
@@ -348,7 +348,7 @@
               </div>
             </div>
             <div class="sc-desk-footer">
-              <div class="sc-desk-meta mono">Dual exch_ts_ns / local_ts_ns clocks · exact tick-integer book · zero floating-point drift on price levels</div>
+              <div class="sc-desk-meta mono">Dual exchange/local timestamps · integer tick book · FIFO queue priority &amp; maker rebate accounting</div>
               <a class="sc-btn sc-btn-teal sc-btn-sm" href="./studio.html?preset=crypto_market_neutral_ls&tab=risk">Open Risk &amp; LOB in Workbench</a>
             </div>
           </div>

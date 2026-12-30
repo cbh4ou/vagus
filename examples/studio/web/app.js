@@ -129,18 +129,17 @@ const ELEMENT_IDS = [
   "file-upload-input", "drop-overlay", "btn-tab-visual", "btn-tab-json",
   "visual-builder", "json-builder", "vb-rebal", "vb-slip", "vb-sleeves",
   "vb-msg", "btn-vb-apply", "inst-exp-bm", "inst-vol-bm", "inst-after-tax",
-  "inst-tax-paid", "dd-episodes-tbody", "dd-episodes-empty", "mode-pill",
-  "mode-text", "health-badge", "health-text", "disconnect-banner",
+  "inst-tax-paid", "dd-episodes-tbody", "dd-episodes-empty",
+  "health-badge", "health-text", "disconnect-banner",
   "btn-retry-connect", "btn-reset", "btn-step-back", "btn-play",
   "btn-step-fwd", "speed-select", "regime-strip", "scrubber", "bar-date",
-  "bar-index", "regime-chip", "brake-panel", "brake-tag", "mr-floor-slider",
+  "bar-index", "regime-chip", "brake-panel", "mr-floor-slider",
   "mr-floor-val", "hwm-halt-slider", "hwm-halt-val", "kill-row",
   "kill-switch-toggle", "btn-apply-risk", "g-mr-val",
   "g-mr-fill", "g-mr-mark", "g-mr-floor-note", "g-liq-val", "g-liq-fill",
   "g-liq-mark", "g-liq-floor-note", "g-dd-val", "g-dd-fill", "g-dd-mark",
   "g-dd-halt-note", "g-gross-lev", "g-net-exp", "strategy-editor",
-  "editor-msg", "btn-validate-json", "btn-apply-json", "hero-tag",
-  "run-latency-badge", "hero-chart",
+  "editor-msg", "btn-validate-json", "btn-apply-json", "hero-chart",
   "kpi-1-label", "kpi-1-val", "kpi-1-sub",
   "kpi-2-label", "kpi-2-val", "kpi-2-sub",
   "kpi-3-label", "kpi-3-val", "kpi-3-sub",
@@ -148,9 +147,9 @@ const ELEMENT_IDS = [
   "kpi-5-label", "kpi-5-val", "kpi-5-sub",
   "kpi-6-val", "kpi-6-sub",
   "alloc-tag", "alloc-bar", "alloc-tbody", "perp-tag",
-  "perp-heading", "perp-svg", "mcpt-time-badge", "mcpt-perms-select",
+  "perp-heading", "perp-svg", "mcpt-perms-select",
   "mcpt-svg", "mcpt-empty", "mcpt-pval", "mcpt-obs", "mcpt-dsr",
-  "mcpt-verdict", "tape-tag", "tape-tbody", "tape-empty", "footer-source",
+  "mcpt-verdict", "tape-tbody", "tape-empty", "footer-source",
   "btn-export-svg", "btn-sim-kill", "svg-modal", "svg-modal-body",
   "btn-download-svg", "btn-close-svg",
 ];
@@ -287,28 +286,15 @@ function activeRegimeAt(idx) {
   return "—";
 }
 
-function updateModeUI(mode, detail) {
-  el["mode-pill"].dataset.mode = mode;
-  if (mode === "http_ws") {
-    el["mode-text"].textContent = "Blood HTTP/WS";
+function updateModeUI(mode) {
+  document.documentElement.dataset.engineMode = mode;
+  if (mode === "http_ws" || mode === "wasm") {
     el["disconnect-banner"].hidden = true;
-    el["hero-tag"].textContent = "vagus serve";
-    el["hero-tag"].className = "panel-tag live";
-    el["mcpt-empty"].hidden = true;
-  } else if (mode === "wasm") {
-    el["mode-text"].textContent = "Wasm32 · VGBN v1";
-    el["disconnect-banner"].hidden = true;
-    el["hero-tag"].textContent = "Wasm32";
-    el["hero-tag"].className = "panel-tag live";
     el["mcpt-empty"].hidden = true;
   } else {
-    el["mode-text"].textContent = "No engine";
     el["disconnect-banner"].hidden = false;
-    el["hero-tag"].textContent = "Fixture bars";
-    el["hero-tag"].className = "panel-tag preview";
     el["mcpt-empty"].hidden = false;
   }
-  el["mode-pill"].title = detail || "";
 }
 
 function syncControlsFromStrategy() {
@@ -977,14 +963,10 @@ async function runActiveStrategy() {
       state.engineRegimes = [];
       state.positionsByBar = [];
     }
-    const modeLabel = res.source === "wasm" ? (res.fastPath === "vgbn" ? "Wasm32 · VGBN v1" : "Wasm32") : res.source;
     el["editor-msg"].className = "editor-msg ok";
-    el["editor-msg"].textContent = `${modeLabel} · ${elapsedMs} ms`;
+    el["editor-msg"].textContent = "";
     el["vb-msg"].className = "editor-msg ok";
-    el["vb-msg"].textContent = `${modeLabel} · ${elapsedMs} ms`;
-    el["mcpt-time-badge"].textContent = `${modeLabel} · ${perms} perms · ${elapsedMs} ms`;
-    if (el["run-latency-badge"]) el["run-latency-badge"].textContent = `${modeLabel} · ${perms} perms · ${elapsedMs} ms`;
-    if (el["mode-text"] && res.source === "wasm") el["mode-text"].textContent = `${modeLabel} · ${elapsedMs} ms`;
+    el["vb-msg"].textContent = "";
   } else {
     state.engineRun = null;
     state.engineRegimes = [];
@@ -995,8 +977,6 @@ async function runActiveStrategy() {
     el["editor-msg"].textContent = res.result?.error || res.error || "Engine run failed";
     el["vb-msg"].className = "editor-msg err";
     el["vb-msg"].textContent = res.result?.error || res.error || "Run failed";
-    el["mcpt-time-badge"].textContent = "";
-    if (el["run-latency-badge"]) el["run-latency-badge"].textContent = "";
   }
   resetQuantCaches(state);
   state.labSplitLoaded = false;

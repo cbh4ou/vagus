@@ -36,7 +36,7 @@ fn dispatch_json(input: [u8], mut out: [u8], handler: fn(str) -> str) -> u64 {
     write_str_to_out(handler(text), mut out)
 }
 
-// --- C11 / Wasm32 exported ABI symbols (28 total) ---
+// --- C11 / Wasm32 exported ABI symbols (29 total) ---
 
 @export("vagus_abi_version")
 pub fn vagus_abi_version() -> u32 {
@@ -213,6 +213,11 @@ pub fn vagus_render_field_rgba(req: [u8], mut rgba_out: [u8]) -> u64 {
     vagus_rpc.handle_render_field_rgba(text, mut rgba_out)
 }
 
+@export("vagus_scene_data_json")
+pub fn vagus_scene_data_json(input: [u8], mut out: [u8]) -> u64 {
+    dispatch_json(input, mut out, vagus_rpc.handle_scene_data_json)
+}
+
 test "abi ready" {
     assert abi_version() == 2u32 && vagus_engine.ready()
 }
@@ -253,4 +258,13 @@ test "vagus_render_field_rgba export returns byte size and fills RGBA buffer" {
     let buf: Vec<u8> = Vec.filled(64u64 * 64u64 * 4u64, 0u8)
     let n = vagus_render_field_rgba(req.view_of(), mut buf)
     assert n == 64u64 * 64u64 * 4u64 && buf[3u64] == 255u8
+}
+
+test "vagus_scene_data_json returns structured data for all 3 HD modes" {
+    let vs = vagus_rpc.handle_scene_data_json("{\"mode\":\"vol_surface\",\"metric\":\"gamma\",\"base_vol\":0.24,\"skew\":-0.18}")
+    assert vs.contains("\"ok\":true") && vs.contains("\"nx\":48") && vs.contains("\"ny\":32") && vs.contains("\"z\":[")
+    let mc = vagus_rpc.handle_scene_data_json("{\"mode\":\"mcpt_density\",\"sharpe\":1.6,\"seed\":42,\"n_paths\":64}")
+    assert mc.contains("\"ok\":true") && mc.contains("\"nx\":120") && mc.contains("\"gold\":[") && mc.contains("\"samples\":[")
+    let lb = vagus_rpc.handle_scene_data_json("{\"mode\":\"lob_heat\",\"lat_us\":250,\"queue_power\":2.0}")
+    assert lb.contains("\"ok\":true") && lb.contains("\"nx\":144") && lb.contains("\"profile_bid\":[") && lb.contains("\"fills\":[")
 }
