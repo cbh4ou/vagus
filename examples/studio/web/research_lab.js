@@ -71,7 +71,7 @@ export function renderLabPickers(state, datasetKeyForPreset) {
   });
 
   const syms = (state.dataset.series || []).map((s) => s.symbol).slice(0, 6);
-  const benchOpts = [{ id: "ew", label: "Equal-Weight Basket" }];
+  const benchOpts = [{ id: "ew", label: "EW Basket" }];
   if (syms.length >= 2) benchOpts.push({ id: "6040", label: `60/40 (${syms[0]}/${syms[syms.length - 1]})` });
   for (const sym of syms) benchOpts.push({ id: `sym:${sym}`, label: sym });
 
@@ -103,6 +103,7 @@ export async function refreshLabCompareChart(state) {
       strategies.push({
         id: pid,
         name: state.strategy?.name || pid,
+        color: "#f0be4a",
         curve: activeCurve.map((p) => p.equity),
         metrics: state.engineRun.backtest.metrics,
       });
@@ -156,7 +157,9 @@ export async function refreshLabCompareChart(state) {
     strategies,
     benchmarks,
     mcptBands: state.labMcptBands,
+    showDrawdownFill: false,
   };
+  if (typeof chart.refresh === "function") chart.refresh();
 }
 
 export async function refreshLabAnalytics(state) {
@@ -196,14 +199,18 @@ export async function refreshResearchLab(state, datasetKeyForPreset) {
   await Promise.all([refreshLabCompareChart(state), refreshLabAnalytics(state)]);
 }
 
-async function runLabMcptFan(state) {
+export async function runLabMcptFan(state, force = false) {
   if (!state.strategy || !state.dataset || state.client.mode === "inspector") {
-    setLabStatus("Engine disconnected");
+    setLabStatus("No engine");
     return;
   }
-  const perms = Math.max(10, Math.min(500, Number(getLabEl("lab-mcpt-perms")?.value || 40)));
-  const maxCurves = Math.max(5, Math.min(100, Number(getLabEl("lab-mcpt-paths")?.value || 25)));
-  setLabStatus(`Running ${perms} MCPT sims…`);
+  if (!force && state.labMcptBands) {
+    await refreshLabCompareChart(state);
+    return;
+  }
+  const perms = Math.max(10, Math.min(500, Number(getLabEl("lab-mcpt-perms")?.value || 60)));
+  const maxCurves = Math.max(5, Math.min(100, Number(getLabEl("lab-mcpt-paths")?.value || 30)));
+  setLabStatus(`Running ${perms} sims…`);
   const t0 = performance.now();
   const res = await state.client.runMcptCurves({
     strategy: state.strategy,
@@ -219,29 +226,53 @@ async function runLabMcptFan(state) {
   const ms = Math.round(performance.now() - t0);
   if (res.data?.ok && res.data.bands) {
     state.labMcptBands = res.data.bands;
-    setLabStatus(`MCPT fan: ${perms} sims (${res.data.mcpt?.p_value?.toFixed(3) ?? "—"}) in ${ms} ms`);
+    setLabStatus(`${perms} sims · p=${res.data.mcpt?.p_value?.toFixed(3) ?? "—"} · ${ms} ms`);
     await refreshLabCompareChart(state);
   } else {
     setLabStatus(res.data?.error || res.error || "MCPT fan failed");
   }
 }
 
-async function runLabSampleLob(state) {
-  if (state.client.mode === "inspector") {
-    setLabStatus("Engine disconnected");
-    return;
+export async function runDefaultSplitEval(state, force = false) {
+  const splitEl = getLabEl("lab-split-explorer");
+  if (!splitEl || !state.strategy || !state.dataset || state.client.mode === "inspector") return;
+  if (!force && state.labSplitLoaded) return;
+  const res = await state.client.runSplitEval({
+    strategy: state.strategy,
+    dataset: state.dataset.series,
+    splitter: "purged_embargo",
+    folds: 6,
+    purge_bars: 15,
+    embargo_bars: 15,
+    param1: 6,
+    param2: 15,
+    param3: 15,
+  });
+  if (res.data?.ok && res.data.result) {
+    state.labSplitLoaded = true;
+    splitEl.data = res.data.result;
   }
-  setLabStatus("Replaying L2 book…");
+}
+
+export async function runLabSampleLob(state) {
+  if (state.client.mode === "inspector") return;
+  const rawQm = getLabEl("lob-queue-model")?.value || "RiskAdverse";
+  const queueModel = rawQm.startsWith("PowerProb:")
+    ? { PowerProb: { power: Number(rawQm.split(":")[1] || 2) } }
+    : "RiskAdverse";
+  const latUs = Math.max(0, Number(getLabEl("lob-latency-us")?.value || 250));
+  const makerBps = Number(getLabEl("lob-maker-bps")?.value ?? -1);
+  const latNs = Math.round(latUs * 1000);
   const sampleReq = {
     config: {
-      symbol: "BTC-USD",
+      symbol: state.dataset?.series?.[0]?.symbol || "BTC-USD",
       tick_size: 0.5,
       lot_size: 0.01,
-      maker_fee_bps: -1.0,
+      maker_fee_bps: makerBps,
       taker_fee_bps: 4.5,
       initial_cash: 100000.0,
-      queue_model: "RiskAdverse",
-      latency: { entry_ns: 250000, response_ns: 250000 },
+      queue_model: queueModel,
+      latency: { entry_ns: latNs, response_ns: latNs },
     },
     events: [
       { exch_ts_ns: 1000000, local_ts_ns: 1000000, kind: "DepthSet", side: "Buy", price_tick: 199998, qty: 1.8 },
@@ -263,38 +294,36 @@ async function runLabSampleLob(state) {
   };
   const res = await state.client.runLobReplay(sampleReq);
   if (res.data?.ok && res.data.result) {
+    state.labLobLoaded = true;
     const lad = getLabEl("lab-lob-ladder");
     if (lad) lad.data = res.data.result;
-    setLabStatus(`L2 replay OK (${res.data.result.fills.length} fills)`);
-  } else {
-    setLabStatus(res.data?.error || res.error || "L2 replay failed");
   }
 }
 
 export function wireResearchLab(state) {
   const btnFan = getLabEl("btn-lab-mcpt-fan");
-  if (btnFan) btnFan.addEventListener("click", () => runLabMcptFan(state));
+  if (btnFan) btnFan.addEventListener("click", () => runLabMcptFan(state, true));
   const btnLob = getLabEl("btn-lab-lob");
   if (btnLob) btnLob.addEventListener("click", () => runLabSampleLob(state));
+  const qm = getLabEl("lob-queue-model");
+  if (qm) qm.addEventListener("change", () => runLabSampleLob(state));
   const splitEl = getLabEl("lab-split-explorer");
   if (splitEl) {
     splitEl.addEventListener("vagus-split-run", async (e) => {
       if (!state.strategy || !state.dataset || state.client.mode === "inspector") {
-        setLabStatus("Engine disconnected");
+        setLabStatus("No engine");
         return;
       }
       setLabStatus(`Running ${e.detail.splitter}…`);
       const res = await state.client.runSplitEval({
         strategy: state.strategy,
         dataset: state.dataset.series,
-        splitter: e.detail.splitter,
-        param1: e.detail.param1,
-        param2: e.detail.param2,
-        param3: e.detail.param3,
+        ...e.detail,
       });
       if (res.data?.ok && res.data.result) {
+        state.labSplitLoaded = true;
         splitEl.data = res.data.result;
-        setLabStatus(`Split eval OK (${res.data.result.fold_count} folds)`);
+        setLabStatus(`${res.data.result.fold_count} folds · OOS SR ${Number(res.data.result.stitched_oos_sharpe || 0).toFixed(2)}`);
       } else {
         setLabStatus(res.data?.error || res.error || "Split eval failed");
       }

@@ -295,6 +295,7 @@ export class VagusEngineClient {
     this.wsConnected = false;
     this.wasmInstance = null;
     this.wasmExports = null;
+    this.wasmVersion = "";
     this.onEvent = typeof opts.onEvent === "function" ? opts.onEvent : () => {};
     this._decoder = new TextDecoder();
     this._encoder = new TextEncoder();
@@ -390,11 +391,13 @@ export class VagusEngineClient {
           this.wasmInstance = instance;
           this.wasmExports = instance.exports;
           this.mode = "wasm";
+          this.wasmVersion = this._readWasmVersion();
           const exportNames = Object.keys(instance.exports).filter((k) => k !== "memory");
-          this.modeDetail = `Blood Wasm · client-side (${exportNames.length} exports)`;
+          this.modeDetail = `Wasm32 · ${this.wasmVersion || "v0.3.0"} (${exportNames.length} exports)`;
           return {
             mode: this.mode,
             detail: this.modeDetail,
+            version: this.wasmVersion,
             wasmExports: exportNames,
           };
         }
@@ -619,6 +622,44 @@ export class VagusEngineClient {
 
   runLobReplay(payload) {
     return this._callEndpoint("/api/lob_replay", "vagus_lob_replay_json", payload, 15_000);
+  }
+
+  runAudit(payload) {
+    return this._callEndpoint("/api/audit", "vagus_audit_json", payload, 60_000);
+  }
+
+  runCscvPbo(payload) {
+    return this._callEndpoint("/api/cscv_pbo", "vagus_cscv_pbo_json", payload, 30_000);
+  }
+
+  runSweep(payload) {
+    return this._callEndpoint("/api/sweep", "vagus_sweep_json", payload, 60_000);
+  }
+
+  evalExpr(payload) {
+    return this._callEndpoint("/api/eval_expr", "vagus_eval_expr_json", payload, 15_000);
+  }
+
+  _readWasmVersion() {
+    const exp = this.wasmExports;
+    if (!exp || typeof exp.vagus_version !== "function" || !exp.memory) return "";
+    const alloc = exp.blood_alloc || exp.malloc;
+    const free = exp.blood_free || exp.free;
+    if (typeof alloc !== "function") return "";
+    const cap = 64;
+    const ptr = (typeof exp.blood_alloc === "function" ? alloc(cap, 16) : alloc(cap)) >>> 0;
+    if (!ptr) return "";
+    try {
+      const n = Number(exp.vagus_version(ptr, cap));
+      if (n <= 0 || n > cap) return "";
+      return this._decoder.decode(new Uint8Array(exp.memory.buffer, ptr, n));
+    } catch {
+      return "";
+    } finally {
+      if (typeof free === "function") {
+        try { free(ptr, cap); } catch { /* ignore */ }
+      }
+    }
   }
 
   /**

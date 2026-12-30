@@ -57,6 +57,13 @@ export class VagusSplitExplorer extends BaseElement {
 
   set data(res) {
     this._data = res || null;
+    if (res?.splitter && SPLITTER_META[res.splitter] && this._splitter !== res.splitter) {
+      this._splitter = res.splitter;
+      const sel = this.shadowRoot?.getElementById("sp-type");
+      if (sel) sel.value = res.splitter;
+      this._applyDefaults();
+      this._renderParamInputs();
+    }
     this._renderResult();
   }
 

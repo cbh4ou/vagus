@@ -41,7 +41,7 @@ packages/vagus-ui (standalone zero-dep ES-module Web Components)                
 ## Surface Summary
 
 - **CLI (`vagus_cli`):** `version`, `help`, `run`, `plan`, `verify`, `audit`, `bench`, `sweep`, `wfo`, `eval-expr`, `history`, `tui`, `serve`, `mcp`. Most dataset commands accept `--external <file>`. Env vars: `PORT`, `VAGUS_STUDIO_DIR`, `VAGUS_PRESETS_DIR`, `VAGUS_DATA_DIR`.
-- **HTTP/WS (`vagus_server`):** `GET /api/health`, `GET /api/presets`, `GET /api/dashboard.svg`, `POST /api/{run,plan,mcpt_curves,split_eval,analytics,lob_replay}`, `WS /ws`, plus static Studio assets.
+- **HTTP/WS (`vagus_server`):** `GET /api/health`, `GET /api/presets`, `GET /api/dashboard.svg`, `POST /api/{run,plan,mcpt_curves,split_eval,analytics,lob_replay,audit,cscv_pbo,sweep,eval_expr}`, `WS /ws`, plus static Studio assets.
 - **MCP (`vagus_mcp`):** `list_presets`, `validate_strategy`, `run_backtest`, `run_mcpt`, `run_mcpt_curves`, `run_split_eval`, `run_analytics`, `run_audit`, `compute_cscv_pbo`, `permute_bars`, `plan_rebalance`, `render_dashboard_svg`. Supports opt-in `compact: true` and `envelope: "v2"` ([`examples/mcp/README.md`](../examples/mcp/README.md)).
 
 ## Blood `v0.0.26` Guardrails
