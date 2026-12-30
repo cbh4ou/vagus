@@ -1,0 +1,164 @@
+{
+  "schema_version": "1.0",
+  "id": "tradfi_macro_regime_barbell",
+  "name": "AST · TradFi Macro Barbell",
+  "description": "CapitalSplit AST combining 70% RelStrength(SPY vs SHY, 63d) regime switch (Top-2 risk-on [SPY, QQQ, EFA, GLD] vs InverseVol [GLD, TLT, SHY]) with 30% RollingVol(SPY, 20d) ScaleCap parking excess vol in SHY.",
+  "timeframe": "1d",
+  "annualization_bars": 252.0,
+  "initial_equity": 100000.0,
+  "quote_currency": "USD",
+  "rebalance_every_bars": 10,
+  "fill_timing": "next_open",
+  "slippage_bps": 2.0,
+  "sleeves": [
+    {
+      "id": "barbell_regime",
+      "name": "RelStrength Regime Switch",
+      "kind": "breakout_donchian",
+      "asset_class": "etf",
+      "symbols": ["SPY", "QQQ", "EFA", "GLD"],
+      "weight_frac": 0.70,
+      "enabled": true,
+      "params": [
+        { "key": "lookback_bars", "value": 63.0 },
+        { "key": "top_k", "value": 2.0 }
+      ]
+    },
+    {
+      "id": "barbell_volcap",
+      "name": "RollingVol Equity/SHY Sleeve",
+      "kind": "trend_ema",
+      "asset_class": "etf",
+      "symbols": ["SPY", "QQQ", "SHY"],
+      "weight_frac": 0.30,
+      "enabled": true,
+      "params": [
+        { "key": "fast_len", "value": 20.0 },
+        { "key": "slow_len", "value": 60.0 }
+      ]
+    }
+  ],
+  "root": {
+    "CapitalSplit": {
+      "sleeves": [
+        {
+          "sleeve_id": "regime_switch",
+          "weight_frac": 0.70,
+          "node": {
+            "IfElse": {
+              "node_id": "spy_vs_shy_63d",
+              "lhs": { "RelStrength": { "symbol": "SPY", "benchmark": "SHY", "period": 63 } },
+              "op": "Gt",
+              "rhs": { "Constant": { "value": 0.0 } },
+              "hysteresis_pct": 0.01,
+              "true_label": "risk_on",
+              "false_label": "defensive",
+              "then_branch": [
+                {
+                  "FilterRank": {
+                    "node_id": "etf_top2_mom",
+                    "universe": ["SPY", "QQQ", "EFA", "GLD"],
+                    "filter_metric": { "metric": "roc", "period": 63, "enabled": true },
+                    "filter_min": 0.0,
+                    "rank_metric": "sharpe",
+                    "mode": "Top",
+                    "top_k": 2,
+                    "rank_buffer_mult": 1.5,
+                    "gross_exposure": 1.0,
+                    "max_asset_weight": 0.60,
+                    "weight_inertia": 0.15,
+                    "lookback": 63,
+                    "fallback_symbol": "SHY",
+                    "bottom_k": 0,
+                    "net_bias_frac": 0.0,
+                    "inverse_vol": true
+                  }
+                }
+              ],
+              "else_branch": [
+                {
+                  "Group": {
+                    "id": "def_invvol",
+                    "weighting": "InverseVol",
+                    "children": [
+                      { "Asset": { "symbol": "GLD", "is_perp": false, "leverage": 1.0, "side_sign": 1.0 } },
+                      { "Asset": { "symbol": "TLT", "is_perp": false, "leverage": 1.0, "side_sign": 1.0 } },
+                      { "Asset": { "symbol": "SHY", "is_perp": false, "leverage": 1.0, "side_sign": 1.0 } }
+                    ],
+                    "fixed_weights": [],
+                    "vol_lookback": 30
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "sleeve_id": "vol_barbell",
+          "weight_frac": 0.30,
+          "node": {
+            "ScaleCap": {
+              "node_id": "spy_vol_scale",
+              "indicator": { "RollingVol": { "symbol": "SPY", "period": 20 } },
+              "bands": [
+                { "upper_bound": 0.16, "scale_frac": 1.0 },
+                { "upper_bound": 0.26, "scale_frac": 0.50 },
+                { "upper_bound": 1.0, "scale_frac": 0.10 }
+              ],
+              "active_branch": [
+                {
+                  "Group": {
+                    "id": "eq_core",
+                    "weighting": "Equal",
+                    "children": [
+                      { "Asset": { "symbol": "SPY", "is_perp": false, "leverage": 1.0, "side_sign": 1.0 } },
+                      { "Asset": { "symbol": "QQQ", "is_perp": false, "leverage": 1.0, "side_sign": 1.0 } }
+                    ],
+                    "fixed_weights": [],
+                    "vol_lookback": 20
+                  }
+                }
+              ],
+              "park_branch": [
+                { "Asset": { "symbol": "SHY", "is_perp": false, "leverage": 1.0, "side_sign": 1.0 } }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  },
+  "risk": {
+    "max_gross_leverage": 1.00,
+    "max_net_leverage": 1.00,
+    "max_symbol_weight_frac": 0.55,
+    "max_sleeve_weight_frac": 0.80,
+    "target_annual_vol_frac": 0.12,
+    "vol_lookback_bars": 20,
+    "max_drawdown_halt_frac": 0.22,
+    "drawdown_throttle_start_frac": 0.10,
+    "drawdown_throttle_min_scale": 0.40,
+    "max_turnover_frac_per_bar": 0.60,
+    "min_trade_notional": 100.0,
+    "margin_ratio_floor": 1.00,
+    "min_liq_buffer_frac": 0.50,
+    "drift_deadband_frac": 0.015,
+    "kill_switch": false
+  },
+  "venues": [
+    { "symbol": "SPY", "venue": "us_etf", "asset_class": "etf", "allow_short": false, "tick_size": 0.01, "lot_size": 1.0, "min_qty": 1.0, "min_notional": 10.0, "maker_fee_bps": 0.5, "taker_fee_bps": 1.0, "max_leverage": 1.0, "funding_interval_hours": 0, "maintenance_margin_rate": 0.0 },
+    { "symbol": "QQQ", "venue": "us_etf", "asset_class": "etf", "allow_short": false, "tick_size": 0.01, "lot_size": 1.0, "min_qty": 1.0, "min_notional": 10.0, "maker_fee_bps": 0.5, "taker_fee_bps": 1.0, "max_leverage": 1.0, "funding_interval_hours": 0, "maintenance_margin_rate": 0.0 },
+    { "symbol": "EFA", "venue": "us_etf", "asset_class": "etf", "allow_short": false, "tick_size": 0.01, "lot_size": 1.0, "min_qty": 1.0, "min_notional": 10.0, "maker_fee_bps": 0.5, "taker_fee_bps": 1.0, "max_leverage": 1.0, "funding_interval_hours": 0, "maintenance_margin_rate": 0.0 },
+    { "symbol": "TLT", "venue": "us_etf", "asset_class": "etf", "allow_short": false, "tick_size": 0.01, "lot_size": 1.0, "min_qty": 1.0, "min_notional": 10.0, "maker_fee_bps": 0.5, "taker_fee_bps": 1.0, "max_leverage": 1.0, "funding_interval_hours": 0, "maintenance_margin_rate": 0.0 },
+    { "symbol": "GLD", "venue": "us_etf", "asset_class": "etf", "allow_short": false, "tick_size": 0.01, "lot_size": 1.0, "min_qty": 1.0, "min_notional": 10.0, "maker_fee_bps": 0.5, "taker_fee_bps": 1.0, "max_leverage": 1.0, "funding_interval_hours": 0, "maintenance_margin_rate": 0.0 },
+    { "symbol": "SHY", "venue": "us_etf", "asset_class": "etf", "allow_short": false, "tick_size": 0.01, "lot_size": 1.0, "min_qty": 1.0, "min_notional": 10.0, "maker_fee_bps": 0.5, "taker_fee_bps": 1.0, "max_leverage": 1.0, "funding_interval_hours": 0, "maintenance_margin_rate": 0.0 }
+  ],
+  "mcpt": {
+    "method": "bar_return_perm",
+    "metric": "sharpe",
+    "seed": 20260605,
+    "permutations": 200,
+    "block_size": 5,
+    "alpha": 0.05
+  }
+}

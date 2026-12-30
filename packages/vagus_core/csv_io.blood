@@ -21,17 +21,6 @@ fn is_leap_year(y: i64) -> bool {
     (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)
 }
 
-// Howard Hinnant civil-from-date days since Unix epoch 1970-01-01.
-fn days_from_civil(y_in: i64, m: i64, d: i64) -> i64 {
-    let y = if (m <= 2) { y_in - 1 } else { y_in }
-    let era = if (y >= 0) { y / 400 } else { (y - 399) / 400 }
-    let yoe = y - era * 400
-    let mp = if (m > 2) { m - 3 } else { m + 9 }
-    let doy = (153 * mp + 2) / 5 + d - 1
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
-    era * 146097 + doe - 719468
-}
-
 fn parse_two_digits(s: str, off: u64) -> i64 fails { CoreError } {
     if (off + 2 > s.len()) { fail .InvalidData { msg: "truncated date/time field" } }
     let d0 = s.byte(off)

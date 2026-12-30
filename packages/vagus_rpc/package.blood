@@ -1,0 +1,15 @@
+Package {
+    name: "vagus_rpc"
+    version: "0.3.0"
+    caps: []
+    deps: [
+        Dep { name: "vagus_core", source: .Path { path: "../vagus_core" }, caps: [] }
+        Dep { name: "vagus_signals", source: .Path { path: "../vagus_signals" }, caps: [] }
+        Dep { name: "vagus_engine", source: .Path { path: "../vagus_engine" }, caps: [] }
+        Dep { name: "vagus_risk", source: .Path { path: "../vagus_risk" }, caps: [] }
+        Dep { name: "vagus_stats", source: .Path { path: "../vagus_stats" }, caps: [] }
+        Dep { name: "vagus_report", source: .Path { path: "../vagus_report" }, caps: [] }
+        Dep { name: "vagus_lob", source: .Path { path: "../vagus_lob" }, caps: [] }
+        Dep { name: "vagus_audit", source: .Path { path: "../vagus_audit" }, caps: [] }
+    ]
+}

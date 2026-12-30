@@ -1,6 +1,6 @@
 Package {
     name: "vagus_cli"
-    version: "0.1.0"
+    version: "0.3.0"
     entry: "vagus_cli.main"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [
@@ -9,7 +9,8 @@ Package {
         Dep { name: "vagus_risk", source: .Path { path: "../vagus_risk" }, caps: [] }
         Dep { name: "vagus_stats", source: .Path { path: "../vagus_stats" }, caps: [] }
         Dep { name: "vagus_report", source: .Path { path: "../vagus_report" }, caps: [] }
-        Dep { name: "vagus_abi", source: .Path { path: "../vagus_abi" }, caps: [] }
+        Dep { name: "vagus_audit", source: .Path { path: "../vagus_audit" }, caps: [] }
+        Dep { name: "vagus_rpc", source: .Path { path: "../vagus_rpc" }, caps: [] }
         Dep { name: "vagus_server", source: .Path { path: "../vagus_server" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "vagus_mcp", source: .Path { path: "../vagus_mcp" }, caps: [.Clock, .Env, .Fs, .Stdio] }
         Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }

@@ -33,28 +33,6 @@ fn data_dir() -> str needs { std.sys.Env } {
     std.sys.Env.var("VAGUS_DATA_DIR") ?? "examples/data"
 }
 
-fn sort_str_asc(items: [str]) -> Vec<str> {
-    let out: Vec<str> = []
-    for s in items {
-        out.push(s.clone())
-    }
-    let n = out.len()
-    for i in 0u64..n {
-        let min_i = i
-        for j in (i + 1)..n {
-            if (out[j] < out[min_i]) {
-                min_i = j
-            }
-        }
-        if (min_i != i) {
-            let tmp = out[i].clone()
-            out[i] = out[min_i].clone()
-            out[min_i] = tmp
-        }
-    }
-    out
-}
-
 fn discover_preset_files(dir: str) -> Vec<str> needs { std.sys.Fs } {
     let found: Vec<str> = []
     let entries = std.sys.Fs.list(dir) catch {
@@ -65,7 +43,7 @@ fn discover_preset_files(dir: str) -> Vec<str> needs { std.sys.Fs } {
             found.push(e.name.clone())
         }
     }
-    sort_str_asc(found.view_of())
+    vagus_rpc.sort_str_asc(found.view_of())
 }
 
 fn jsonrpc_ok(id_raw: str, result_json: str) -> str {
@@ -85,25 +63,57 @@ fn tool_result_text(text: str, is_error: bool) -> str {
     }
 }
 
-fn core_err_msg(err: vagus_core.CoreError) -> str {
-    match err {
-        vagus_core.CoreError.BadJson { msg } => msg.clone(),
-        vagus_core.CoreError.InvalidSpec { msg } => msg.clone(),
-        vagus_core.CoreError.InvalidData { msg } => msg.clone(),
-        vagus_core.CoreError.InvalidRisk { msg } => msg.clone(),
-        vagus_core.CoreError.InvalidVenue { msg } => msg.clone(),
+priv fn wrap_tool_reply(tool_name: str, payload_json: str, is_error: bool, use_v2: bool) -> str {
+    if (!use_v2) {
+        return tool_result_text(payload_json, is_error)
     }
+    if (is_error) {
+        let env = "{\"ok\":false,\"tool\":\"${vagus_report.json_escape(tool_name)}\",\"error\":\"${vagus_report.json_escape(payload_json)}\"}"
+        return tool_result_text(env, true)
+    }
+    let env = "{\"ok\":true,\"tool\":\"${vagus_report.json_escape(tool_name)}\",\"data\":${payload_json}}"
+    tool_result_text(env, false)
+}
+
+fn compact_backtest_json(bt: vagus_core.BacktestResult) -> str {
+    let attr_json = match bt.attribution {
+        .Some(a) => std.json.encode(a),
+        .None => "null",
+    }
+    let gauges_json = match bt.risk_gauges {
+        .Some(g) => std.json.encode(g),
+        .None => "null",
+    }
+    "{\"schema_version\":\"${vagus_report.json_escape(bt.schema_version)}\",\"strategy_id\":\"${vagus_report.json_escape(bt.strategy_id)}\",\"start_ts_ns\":${bt.start_ts_ns},\"end_ts_ns\":${bt.end_ts_ns},\"bars_evaluated\":${bt.bars_evaluated},\"initial_equity\":${bt.initial_equity},\"final_equity\":${bt.final_equity},\"metrics\":${std.json.encode(bt.metrics)},\"equity_points\":${bt.equity_curve.len()},\"trade_fills\":${bt.trades.len()},\"round_trip_count\":${bt.round_trip_trades.len()},\"benchmark_return_frac\":${bt.benchmark_return_frac},\"benchmark_sharpe\":${bt.benchmark_sharpe},\"benchmark_primary_symbol\":\"${vagus_report.json_escape(bt.benchmark_primary_symbol)}\",\"benchmark_exp_matched_return_frac\":${bt.benchmark_exp_matched_return_frac},\"benchmark_vol_matched_return_frac\":${bt.benchmark_vol_matched_return_frac},\"after_tax_return_frac\":${bt.after_tax_return_frac},\"est_short_term_tax_paid\":${bt.est_short_term_tax_paid},\"top_drawdowns\":${std.json.encode(bt.top_drawdowns)},\"attribution\":${attr_json},\"risk_gauges\":${gauges_json},\"warnings\":${std.json.encode(bt.warnings)},\"compact\":true}"
+}
+
+fn compact_mcpt_json(mr: vagus_core.McptResult) -> str {
+    let wf_json = match mr.wf_summary {
+        .Some(w) => std.json.encode(w),
+        .None => "null",
+    }
+    "{\"schema_version\":\"${vagus_report.json_escape(mr.schema_version)}\",\"strategy_id\":\"${vagus_report.json_escape(mr.strategy_id)}\",\"method\":\"${vagus_report.json_escape(mr.method)}\",\"metric\":\"${vagus_report.json_escape(mr.metric)}\",\"seed\":${mr.seed},\"permutations\":${mr.permutations},\"block_size\":${mr.block_size},\"observed_score\":${mr.observed_score},\"null_mean\":${mr.null_mean},\"null_std\":${mr.null_std},\"null_p50\":${mr.null_p50},\"null_p95\":${mr.null_p95},\"null_p99\":${mr.null_p99},\"exceed_count\":${mr.exceed_count},\"p_value\":${mr.p_value},\"deflated_sharpe\":${mr.deflated_sharpe},\"ci_lower_95\":${mr.ci_lower_95},\"ci_upper_95\":${mr.ci_upper_95},\"passed\":${mr.passed},\"alpha\":${mr.alpha},\"histogram\":${std.json.encode(mr.histogram)},\"wf_summary\":${wf_json},\"compact\":true}"
 }
 
 fn tools_list_json() -> str {
+    let metric_enum = "\"enum\":[\"sharpe\",\"sortino\",\"calmar\",\"total_return\",\"profit_factor\"],\"default\":\"sharpe\""
+    let envelope_prop = "\"envelope\":{\"type\":\"string\",\"enum\":[\"legacy\",\"v2\"],\"default\":\"legacy\",\"description\":\"Set to v2 for structured {ok,tool,data}/{ok,tool,error} envelope.\"}"
+    let compact_prop = "\"compact\":{\"type\":\"boolean\",\"default\":false,\"description\":\"Omit heavy per-bar arrays and raw null samples for smaller agent context.\"}"
+    let strat_props = "\"strategy\":{\"description\":\"StrategySpec JSON object or JSON string.\"},\"strategy_path\":{\"type\":\"string\",\"description\":\"Path to StrategySpec JSON file.\"},\"preset\":{\"type\":\"string\",\"description\":\"Preset ID in VAGUS_PRESETS_DIR (without .json).\"},\"dataset\":{\"description\":\"BarSeries[] (mixed BarSeries/ExternalSeries supported) or JSON/JSONL string.\"},\"data_path\":{\"type\":\"string\",\"description\":\"Path to .jsonl, .json, or .csv dataset file.\"},\"external_series\":{\"description\":\"Optional ExternalSeries[] array or JSON string merged into MarketView.\"},\"external_path\":{\"type\":\"string\",\"description\":\"Optional path to ExternalSeries JSON/JSONL file.\"}"
     let list = ""
     list.push("{\"tools\":[")
-    list.push("{\"name\":\"list_presets\",\"description\":\"List bundled Vagus strategy presets in examples/presets/.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},")
-    list.push("{\"name\":\"validate_strategy\",\"description\":\"Validate a StrategySpec JSON object or JSON string against canonical v1.0 schema invariants.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"strategy\":{\"description\":\"StrategySpec object or JSON string\"},\"strategy_path\":{\"type\":\"string\",\"description\":\"Optional path to preset JSON file\"}}}},")
-    list.push("{\"name\":\"run_backtest\",\"description\":\"Run a causal, zero-lookahead backtest on a strategy and OHLCV dataset.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"strategy\":{},\"strategy_path\":{\"type\":\"string\"},\"dataset\":{},\"data_path\":{\"type\":\"string\"},\"permutations\":{\"type\":\"integer\"}}}},")
-    list.push("{\"name\":\"run_mcpt\",\"description\":\"Run Monte Carlo Permutation Testing (IS-MCPT) with exact Phipson-Smyth p-value and Deflated Sharpe Ratio.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"strategy\":{},\"strategy_path\":{\"type\":\"string\"},\"dataset\":{},\"data_path\":{\"type\":\"string\"},\"permutations\":{\"type\":\"integer\"},\"seed\":{\"type\":\"integer\"},\"block_size\":{\"type\":\"integer\"},\"metric\":{\"type\":\"string\"},\"alpha\":{\"type\":\"number\"}}}},")
-    list.push("{\"name\":\"plan_rebalance\",\"description\":\"Compute a sequenced, Vagal-Brake-guarded ExecutionPlan (supports kill_switch flatten).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"strategy\":{},\"strategy_path\":{\"type\":\"string\"},\"account\":{},\"account_path\":{\"type\":\"string\"},\"dataset\":{},\"data_path\":{\"type\":\"string\"},\"kill_switch\":{\"type\":\"boolean\"}}}},")
-    list.push("{\"name\":\"render_dashboard_svg\",\"description\":\"Render a crisp 4-panel dark-mode 1200x720 Portfolio Dashboard SVG with XML-escaped text labels.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"strategy\":{},\"strategy_path\":{\"type\":\"string\"},\"dataset\":{},\"data_path\":{\"type\":\"string\"},\"account\":{},\"account_path\":{\"type\":\"string\"},\"kill_switch\":{\"type\":\"boolean\"}}}}")
+    list.push("{\"name\":\"list_presets\",\"description\":\"List bundled Vagus strategy presets in VAGUS_PRESETS_DIR.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{${envelope_prop}}}},")
+    list.push("{\"name\":\"validate_strategy\",\"description\":\"Validate a StrategySpec JSON object, JSON string, file path, or preset against canonical v1.0 schema invariants.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"strategy\":{\"description\":\"StrategySpec object or JSON string.\"},\"strategy_path\":{\"type\":\"string\",\"description\":\"Optional path to preset JSON file.\"},\"preset\":{\"type\":\"string\",\"description\":\"Optional preset ID in VAGUS_PRESETS_DIR.\"},${envelope_prop}}}},")
+    list.push("{\"name\":\"run_backtest\",\"description\":\"Run a causal, zero-lookahead backtest on a strategy, OHLCV dataset, and optional ExternalSeries macro/cycle series.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{${strat_props},\"permutations\":{\"type\":\"integer\",\"default\":0,\"description\":\"Optional IS-MCPT permutations (0 disables MCPT).\"},${compact_prop},${envelope_prop}}}},")
+    list.push("{\"name\":\"run_mcpt\",\"description\":\"Run Monte Carlo Permutation Testing (IS-MCPT) with exact Phipson-Smyth p-value, Deflated Sharpe Ratio, and co-permuted ExternalSeries.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{${strat_props},\"permutations\":{\"type\":\"integer\",\"default\":100},\"seed\":{\"type\":\"integer\",\"default\":20260101},\"block_size\":{\"type\":\"integer\",\"default\":5},\"metric\":{\"type\":\"string\",${metric_enum}},\"alpha\":{\"type\":\"number\",\"default\":0.05},${compact_prop},${envelope_prop}}}},")
+    list.push("{\"name\":\"plan_rebalance\",\"description\":\"Compute a sequenced, Vagal-Brake-guarded ExecutionPlan (supports kill_switch flatten).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{${strat_props},\"account\":{\"description\":\"AccountState JSON object or JSON string.\"},\"account_path\":{\"type\":\"string\",\"description\":\"Optional path to AccountState JSON file.\"},\"kill_switch\":{\"type\":\"boolean\",\"default\":false},${envelope_prop}}}},")
+    list.push("{\"name\":\"render_dashboard_svg\",\"description\":\"Render a crisp 4-panel dark-mode 1200x720 Portfolio Dashboard SVG with XML-escaped text labels.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{${strat_props},\"account\":{\"description\":\"Optional AccountState JSON object or string.\"},\"account_path\":{\"type\":\"string\",\"description\":\"Optional path to AccountState JSON file.\"},\"kill_switch\":{\"type\":\"boolean\",\"default\":false},${envelope_prop}}}},")
+    list.push("{\"name\":\"run_mcpt_curves\",\"description\":\"Run IS-MCPT (with per-bar percentile fan bands and sampled simulation paths) or WF-MCPT, co-permuting ExternalSeries.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{${strat_props},\"method\":{\"type\":\"string\",\"enum\":[\"is_mcpt\",\"wf_mcpt\"],\"default\":\"is_mcpt\"},\"permutations\":{\"type\":\"integer\",\"default\":100},\"seed\":{\"type\":\"integer\",\"default\":20260101},\"block_size\":{\"type\":\"integer\",\"default\":5},\"metric\":{\"type\":\"string\",${metric_enum}},\"alpha\":{\"type\":\"number\",\"default\":0.05},\"max_sample_curves\":{\"type\":\"integer\",\"default\":50},\"train_bars\":{\"type\":\"integer\",\"default\":500},\"test_bars\":{\"type\":\"integer\",\"default\":180},\"step_bars\":{\"type\":\"integer\",\"default\":180},${compact_prop},${envelope_prop}}}},")
+    list.push("{\"name\":\"run_split_eval\",\"description\":\"Evaluate a strategy across CV split schemes (is_oos, rolling, expanding, purged_embargo) with stitched OOS equity and ExternalSeries.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{${strat_props},\"splitter\":{\"type\":\"string\",\"enum\":[\"is_oos\",\"rolling\",\"expanding\",\"purged_embargo\"],\"default\":\"is_oos\"},\"train_bars\":{\"type\":\"integer\",\"description\":\"Train window bars (is_oos cut / rolling train).\"},\"test_bars\":{\"type\":\"integer\",\"description\":\"Test window bars (rolling / expanding).\"},\"step_bars\":{\"type\":\"integer\",\"description\":\"Step bars between folds (rolling / expanding).\"},\"min_train_bars\":{\"type\":\"integer\",\"description\":\"Minimum train bars (expanding).\"},\"folds\":{\"type\":\"integer\",\"description\":\"Fold count (purged_embargo).\"},\"purge_bars\":{\"type\":\"integer\",\"description\":\"Purged gap bars (purged_embargo).\"},\"embargo_bars\":{\"type\":\"integer\",\"description\":\"Embargo bars (purged_embargo).\"},\"param1\":{\"type\":\"integer\",\"description\":\"Deprecated alias for train_bars/min_train_bars/folds.\"},\"param2\":{\"type\":\"integer\",\"description\":\"Deprecated alias for test_bars/purge_bars.\"},\"param3\":{\"type\":\"integer\",\"description\":\"Deprecated alias for step_bars/embargo_bars.\"},${envelope_prop}}}},")
+    list.push("{\"name\":\"run_analytics\",\"description\":\"Compute return analytics (Sharpe, Sortino, Omega, Ulcer Index, UPI, Tail Ratio, Kelly, VaR/CVaR, Alpha/Beta, monthly returns, rolling Sharpe).\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"returns\"],\"properties\":{\"timestamps\":{\"type\":\"array\",\"items\":{\"type\":\"integer\"}},\"returns\":{\"type\":\"array\",\"items\":{\"type\":\"number\"}},\"benchmark\":{\"type\":\"array\",\"items\":{\"type\":\"number\"}},\"annualization_bars\":{\"type\":\"number\",\"default\":252.0},\"rolling_window\":{\"type\":\"integer\",\"default\":126},${envelope_prop}}}},")
+    list.push("{\"name\":\"run_audit\",\"description\":\"Run a user-configured AuditCheckSpec array (no hardcoded policy). Rejects empty checks unless allow_empty=true.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{${strat_props},\"checks\":{\"type\":\"array\",\"items\":{\"type\":\"object\"},\"description\":\"AuditCheckSpec array.\"},\"checks_path\":{\"type\":\"string\",\"description\":\"Optional path to checks JSON file.\"},\"allow_empty\":{\"type\":\"boolean\",\"default\":false,\"description\":\"Explicitly permit running with zero checks.\"},${envelope_prop}}}},")
+    list.push("{\"name\":\"compute_cscv_pbo\",\"description\":\"Compute exact Combinatorially Symmetric Cross-Validation (CSCV) Probability of Backtest Overfitting (PBO) over a trials x bars return matrix.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"trial_returns\"],\"properties\":{\"trial_returns\":{\"type\":\"array\",\"items\":{\"type\":\"array\",\"items\":{\"type\":\"number\"}}},\"n_blocks\":{\"type\":\"integer\",\"default\":8},\"annualization_bars\":{\"type\":\"number\",\"default\":252.0},${envelope_prop}}}},")
+    list.push("{\"name\":\"permute_bars\",\"description\":\"Generate synchronized multi-asset resampled bar paths (bar_perm, block_perm, or stationary_bootstrap).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"dataset\":{\"description\":\"BarSeries[] or JSON/JSONL string.\"},\"data_path\":{\"type\":\"string\",\"description\":\"Optional path to dataset file.\"},\"method\":{\"type\":\"string\",\"enum\":[\"bar_perm\",\"block_perm\",\"stationary_bootstrap\"],\"default\":\"bar_perm\"},\"seed\":{\"type\":\"integer\",\"default\":20260101},\"block_size\":{\"type\":\"integer\",\"default\":5},\"mean_block_len\":{\"type\":\"number\",\"default\":10.0},${envelope_prop}}}}")
     list.push("]}")
     list
 }
@@ -141,9 +151,7 @@ fn resolve_strategy_arg(args: std.json.Cursor) -> (vagus_core.StrategySpec, str)
                     return (vagus_report.parse_strategy_spec_flex(s)?, s)
                 }
                 let raw_bytes = sc.raw()?
-                let raw_text = std.text.from_utf8_slice(raw_bytes) catch {
-                    std.Malformed { .. } => fail .BadJson { msg: "strategy is not UTF-8" }
-                }
+                let raw_text = vagus_rpc.utf8_from_slice(raw_bytes)?
                 return (vagus_report.parse_strategy_cursor(sc)?, raw_text)
             },
             .None => {},
@@ -167,23 +175,74 @@ fn resolve_strategy_arg(args: std.json.Cursor) -> (vagus_core.StrategySpec, str)
     }
 }
 
-fn resolve_dataset_arg(args: std.json.Cursor, spec_id: str) -> Vec<vagus_core.BarSeries> needs { std.sys.Fs, std.sys.Env } fails { vagus_core.CoreError } {
+fn resolve_external_series_arg(args: std.json.Cursor) -> Vec<vagus_core.ExternalSeries> needs { std.sys.Fs } fails { vagus_core.CoreError } {
     try {
+        match args.opt_field("external_series")? {
+            .Some(ec) => {
+                let kind = ec.kind()?
+                if (kind == .Null) { return [] }
+                if (kind == .Str) {
+                    return vagus_report.parse_external_series_flex(ec.as_str()?)?
+                }
+                let raw_text = vagus_rpc.utf8_from_slice(ec.raw()?)?
+                return vagus_report.parse_external_series_flex(raw_text)?
+            },
+            .None => {},
+        }
+        let path = args.str_or("external_path", "")?
+        if (!path.is_empty()) {
+            let text = read_text_file(path)?
+            return vagus_report.parse_external_series_flex(text)?
+        }
+        []
+    } catch {
+        std.json.Bad { .. } => fail .BadJson { msg: "invalid external_series argument" },
+        vagus_core.CoreError.BadJson { msg } => fail .BadJson { msg: msg },
+        vagus_core.CoreError.InvalidSpec { msg } => fail .InvalidSpec { msg: msg },
+        vagus_core.CoreError.InvalidData { msg } => fail .InvalidData { msg: msg },
+        vagus_core.CoreError.InvalidRisk { msg } => fail .InvalidRisk { msg: msg },
+        vagus_core.CoreError.InvalidVenue { msg } => fail .InvalidVenue { msg: msg },
+    }
+}
+
+fn resolve_market_arg(args: std.json.Cursor, spec_id: str) -> (Vec<vagus_core.BarSeries>, Vec<vagus_core.ExternalSeries>, vagus_engine.MarketView) needs { std.sys.Fs, std.sys.Env } fails { vagus_core.CoreError } {
+    try {
+        let ds: Vec<vagus_core.BarSeries> = []
+        let exts: Vec<vagus_core.ExternalSeries> = []
+        let loaded = false
         match args.opt_field("dataset")? {
             .Some(dc) => {
                 let kind = dc.kind()?
                 if (kind == .Str) {
-                    return vagus_report.parse_dataset_flex(dc.as_str()?)?
+                    let (b, e) = vagus_report.parse_dataset_with_externals_flex(dc.as_str()?)?
+                    ds = b
+                    exts = e
+                } else {
+                    let mdc = dc
+                    let (b, e) = vagus_report.parse_dataset_with_externals_cursor(mut mdc)?
+                    ds = b
+                    exts = e
                 }
-                let mdc = dc
-                return vagus_report.parse_dataset_cursor(mut mdc)?
+                loaded = true
             },
             .None => {},
         }
-        let path = args.str_or("data_path", "")?
-        let final_path = if (!path.is_empty()) { path } else { default_dataset_for_strategy(spec_id) }
-        let text = read_text_file(final_path)?
-        vagus_report.parse_dataset_flex(text)?
+        if (!loaded) {
+            let path = args.str_or("data_path", "")?
+            let final_path = if (!path.is_empty()) { path } else { default_dataset_for_strategy(spec_id) }
+            let text = read_text_file(final_path)?
+            if (final_path.ends_with(".csv") || final_path.ends_with(".CSV")) {
+                ds = vagus_core.parse_ohlcv_csv(text, "ASSET", "1d")?
+            } else {
+                let (b, e) = vagus_report.parse_dataset_with_externals_flex(text)?
+                ds = b
+                exts = e
+            }
+        }
+        let extra_exts = resolve_external_series_arg(args)?
+        for es in extra_exts { exts.push(es.clone()) }
+        let m = vagus_engine.build_market_view_with_externals(ds.view_of(), exts.view_of())
+        (ds, exts, m)
     } catch {
         std.json.Bad { .. } => fail .BadJson { msg: "invalid dataset argument" },
         vagus_core.CoreError.BadJson { msg } => fail .BadJson { msg: msg },
@@ -192,6 +251,11 @@ fn resolve_dataset_arg(args: std.json.Cursor, spec_id: str) -> Vec<vagus_core.Ba
         vagus_core.CoreError.InvalidRisk { msg } => fail .InvalidRisk { msg: msg },
         vagus_core.CoreError.InvalidVenue { msg } => fail .InvalidVenue { msg: msg },
     }
+}
+
+fn resolve_dataset_arg(args: std.json.Cursor, spec_id: str) -> Vec<vagus_core.BarSeries> needs { std.sys.Fs, std.sys.Env } fails { vagus_core.CoreError } {
+    let (ds, _exts, _m) = resolve_market_arg(args, spec_id)?
+    ds
 }
 
 fn resolve_account_arg(args: std.json.Cursor, fallback_equity: f64) -> (vagus_core.AccountState, bool) needs { std.sys.Fs, std.sys.Env } fails { vagus_core.CoreError } {
@@ -261,54 +325,66 @@ fn call_list_presets() -> str needs { std.sys.Fs, std.sys.Env } {
         }
     }
     out.push("]")
-    tool_result_text(out, false)
+    out
 }
 
 fn call_tool(name: str, args: std.json.Cursor) -> str needs { std.sys.Fs, std.sys.Env } {
+    let use_v2 = (args.str_or("envelope", "legacy") catch { std.json.Bad { .. } => "legacy" }) == "v2"
+    let compact = args.bool_or("compact", false) catch { std.json.Bad { .. } => false }
+
     if (name == "list_presets") {
-        return call_list_presets()
+        return wrap_tool_reply(name, call_list_presets(), false, use_v2)
     }
     if (name == "validate_strategy") {
         try {
             let (spec, _raw) = resolve_strategy_arg(args)?
             vagus_core.validate_strategy_spec(spec)?
-            return tool_result_text("{\"ok\":true,\"id\":\"${vagus_report.json_escape(spec.id)}\",\"schema_version\":\"${vagus_core.SCHEMA_VERSION}\",\"sleeves\":${spec.sleeves.len()},\"venues\":${spec.venues.len()}}", false)
+            let payload = "{\"ok\":true,\"id\":\"${vagus_report.json_escape(spec.id)}\",\"schema_version\":\"${vagus_core.SCHEMA_VERSION}\",\"sleeves\":${spec.sleeves.len()},\"venues\":${spec.venues.len()}}"
+            return wrap_tool_reply(name, payload, false, use_v2)
         } catch {
-            e => return tool_result_text("{\"ok\":false,\"error\":\"${vagus_report.json_escape(core_err_msg(e))}\"}", true),
+            e => {
+                let msg = vagus_rpc.core_err_msg(e)
+                let body = if (use_v2) { msg } else { "{\"ok\":false,\"error\":\"${vagus_report.json_escape(msg)}\"}" }
+                return wrap_tool_reply(name, body, true, use_v2)
+            },
         }
     }
     if (name == "run_backtest") {
         try {
             let (spec, raw_spec) = resolve_strategy_arg(args)?
-            let ds = resolve_dataset_arg(args, spec.id)?
-            let bt = vagus_engine.run_backtest(spec, ds.view_of())
+            let (_ds, _exts, m) = resolve_market_arg(args, spec.id)?
+            let root = vagus_engine.compile_strategy_spec(spec)
+            let bt = vagus_engine.run_backtest_ast_mv(spec, root, m)
             let perms = args.u64_or("permutations", 0) catch { std.json.Bad { .. } => 0 }
             let mcpt_json = "null"
             if (perms > 0) {
                 let cfg = vagus_report.parse_mcpt_config_flex(raw_spec)
-                let mr = vagus_stats.run_is_mcpt(spec, ds.view_of(), perms, cfg.seed, cfg.block_size, cfg.metric, cfg.alpha)
-                mcpt_json = vagus_core.encode_mcpt_result(mr)
+                let mr = vagus_stats.run_is_mcpt_mv(spec, root, m, perms, cfg.seed, cfg.block_size, cfg.metric, cfg.alpha)
+                mcpt_json = if (compact) { compact_mcpt_json(mr) } else { vagus_core.encode_mcpt_result(mr) }
             }
-            let payload = "{\"backtest\":${vagus_core.encode_backtest_result(bt)},\"mcpt\":${mcpt_json}}"
-            return tool_result_text(payload, false)
+            let bt_json = if (compact) { compact_backtest_json(bt) } else { vagus_core.encode_backtest_result(bt) }
+            let payload = "{\"backtest\":${bt_json},\"mcpt\":${mcpt_json}}"
+            return wrap_tool_reply(name, payload, false, use_v2)
         } catch {
-            e => return tool_result_text(core_err_msg(e), true),
+            e => return wrap_tool_reply(name, vagus_rpc.core_err_msg(e), true, use_v2),
         }
     }
     if (name == "run_mcpt") {
         try {
             let (spec, raw_spec) = resolve_strategy_arg(args)?
-            let ds = resolve_dataset_arg(args, spec.id)?
+            let (_ds, _exts, m) = resolve_market_arg(args, spec.id)?
             let cfg = vagus_report.parse_mcpt_config_flex(raw_spec)
             let perms = args.u64_or("permutations", cfg.permutations) catch { std.json.Bad { .. } => 100 }
             let seed = args.u64_or("seed", cfg.seed) catch { std.json.Bad { .. } => cfg.seed }
             let block_size = args.u64_or("block_size", cfg.block_size) catch { std.json.Bad { .. } => cfg.block_size }
             let metric = args.str_or("metric", cfg.metric) catch { std.json.Bad { .. } => cfg.metric }
             let alpha = args.f64_or("alpha", cfg.alpha) catch { std.json.Bad { .. } => cfg.alpha }
-            let mr = vagus_stats.run_is_mcpt(spec, ds.view_of(), perms, seed, block_size, metric, alpha)
-            return tool_result_text(vagus_core.encode_mcpt_result(mr), false)
+            let root = vagus_engine.compile_strategy_spec(spec)
+            let mr = vagus_stats.run_is_mcpt_mv(spec, root, m, perms, seed, block_size, metric, alpha)
+            let payload = if (compact) { compact_mcpt_json(mr) } else { vagus_core.encode_mcpt_result(mr) }
+            return wrap_tool_reply(name, payload, false, use_v2)
         } catch {
-            e => return tool_result_text(core_err_msg(e), true),
+            e => return wrap_tool_reply(name, vagus_rpc.core_err_msg(e), true, use_v2),
         }
     }
     if (name == "plan_rebalance") {
@@ -316,9 +392,7 @@ fn call_tool(name: str, args: std.json.Cursor) -> str needs { std.sys.Fs, std.sy
             let (spec, _raw) = resolve_strategy_arg(args)?
             let (acct, acct_ks) = resolve_account_arg(args, spec.initial_equity)?
             let ks = args.bool_or("kill_switch", false) catch { std.json.Bad { .. } => false }
-            if (ks || acct_ks) {
-                spec.risk.kill_switch = true
-            }
+            if (ks || acct_ks) { spec.risk.kill_switch = true }
             let ds = resolve_dataset_arg(args, spec.id) catch {
                 vagus_core.CoreError.BadJson { .. } => [],
                 vagus_core.CoreError.InvalidData { .. } => [],
@@ -333,10 +407,7 @@ fn call_tool(name: str, args: std.json.Cursor) -> str needs { std.sys.Fs, std.sy
                 let p = vagus_report.find_f64_by_sym(ds_syms.view_of(), ds_prices.view_of(), sym, 0.0)
                 if (p <= 0.0) {
                     for pos in acct.positions {
-                        if (pos.symbol == sym && pos.mark_price > 0.0) {
-                            p = pos.mark_price
-                            break
-                        }
+                        if (pos.symbol == sym && pos.mark_price > 0.0) { p = pos.mark_price; break }
                     }
                 }
                 if (p <= 0.0) { p = 1.0 }
@@ -344,20 +415,19 @@ fn call_tool(name: str, args: std.json.Cursor) -> str needs { std.sys.Fs, std.sy
             }
             let as_of = if (acct.as_of_ts_ns > 0) { acct.as_of_ts_ns } else { ds_ts }
             let plan = vagus_risk.plan_rebalance(spec.id, as_of, acct, tgt_syms.view_of(), tgt_weights.view_of(), ref_prices.view_of(), spec.venues.view_of(), spec.risk)
-            return tool_result_text(vagus_core.encode_execution_plan(plan), false)
+            return wrap_tool_reply(name, vagus_core.encode_execution_plan(plan), false, use_v2)
         } catch {
-            e => return tool_result_text(core_err_msg(e), true),
+            e => return wrap_tool_reply(name, vagus_rpc.core_err_msg(e), true, use_v2),
         }
     }
     if (name == "render_dashboard_svg") {
         try {
             let (spec, _raw) = resolve_strategy_arg(args)?
-            let ds = resolve_dataset_arg(args, spec.id)?
+            let (ds, _exts, m) = resolve_market_arg(args, spec.id)?
             let ks = args.bool_or("kill_switch", false) catch { std.json.Bad { .. } => false }
-            if (ks) {
-                spec.risk.kill_switch = true
-            }
-            let bt = vagus_engine.run_backtest(spec, ds.view_of())
+            if (ks) { spec.risk.kill_switch = true }
+            let root = vagus_engine.compile_strategy_spec(spec)
+            let bt = vagus_engine.run_backtest_ast_mv(spec, root, m)
             let (latest_syms, latest_prices, latest_ts) = vagus_report.latest_prices_from_dataset(ds.view_of())
             let (tgt_syms, tgt_weights) = vagus_report.compute_default_target_weights(spec)
             let ref_prices: Vec<f64> = []
@@ -374,19 +444,143 @@ fn call_tool(name: str, args: std.json.Cursor) -> str needs { std.sys.Fs, std.sy
             let as_of = if (acct.as_of_ts_ns > 0) { acct.as_of_ts_ns } else { latest_ts }
             let plan = vagus_risk.plan_rebalance(spec.id, as_of, acct, tgt_syms.view_of(), tgt_weights.view_of(), ref_prices.view_of(), spec.venues.view_of(), spec.risk)
             let svg = vagus_report.render_dashboard_svg(spec, bt, .None, .Some(plan))
-            return tool_result_text(svg, false)
+            let payload = if (use_v2) { "\"${vagus_report.json_escape(svg)}\"" } else { svg }
+            return wrap_tool_reply(name, payload, false, use_v2)
         } catch {
-            e => return tool_result_text(core_err_msg(e), true),
+            e => return wrap_tool_reply(name, vagus_rpc.core_err_msg(e), true, use_v2),
         }
     }
-    tool_result_text("unknown tool: ${name}", true)
+    if (name == "run_mcpt_curves") {
+        try {
+            let (spec, raw_spec) = resolve_strategy_arg(args)?
+            let (_ds, _exts, m) = resolve_market_arg(args, spec.id)?
+            let cfg = vagus_report.parse_mcpt_config_flex(raw_spec)
+            let method = args.str_or("method", "is_mcpt") catch { std.json.Bad { .. } => "is_mcpt" }
+            let perms = args.u64_or("permutations", cfg.permutations) catch { std.json.Bad { .. } => 100 }
+            let seed = args.u64_or("seed", cfg.seed) catch { std.json.Bad { .. } => cfg.seed }
+            let block_size = args.u64_or("block_size", cfg.block_size) catch { std.json.Bad { .. } => cfg.block_size }
+            let metric = args.str_or("metric", cfg.metric) catch { std.json.Bad { .. } => cfg.metric }
+            let alpha = args.f64_or("alpha", cfg.alpha) catch { std.json.Bad { .. } => cfg.alpha }
+            if (method == "wf_mcpt") {
+                let tr_b = args.u64_or("train_bars", 500) catch { std.json.Bad { .. } => 500 }
+                let te_b = args.u64_or("test_bars", 180) catch { std.json.Bad { .. } => 180 }
+                let st_b = args.u64_or("step_bars", 180) catch { std.json.Bad { .. } => 180 }
+                let mr = vagus_stats.run_wf_mcpt_mv(spec, m, perms, seed, tr_b, te_b, st_b, metric, alpha)
+                let mcpt_json = if (compact) { compact_mcpt_json(mr) } else { vagus_core.encode_mcpt_result(mr) }
+                return wrap_tool_reply(name, "{\"ok\":true,\"mcpt\":${mcpt_json},\"bands\":null}", false, use_v2)
+            }
+            let max_sc = args.u64_or("max_sample_curves", 50) catch { std.json.Bad { .. } => 50 }
+            let (mr, bands) = vagus_stats.run_is_mcpt_with_curves_mv(spec, m, perms, seed, block_size, metric, alpha, max_sc)
+            let mcpt_json = if (compact) { compact_mcpt_json(mr) } else { vagus_core.encode_mcpt_result(mr) }
+            let bands_json = if (compact) {
+                "{\"compact\":true,\"bars\":${bands.timestamps.len()},\"sample_curves_omitted\":${bands.sample_curves.len()}}"
+            } else {
+                std.json.encode(bands)
+            }
+            return wrap_tool_reply(name, "{\"ok\":true,\"mcpt\":${mcpt_json},\"bands\":${bands_json}}", false, use_v2)
+        } catch {
+            e => return wrap_tool_reply(name, vagus_rpc.core_err_msg(e), true, use_v2),
+        }
+    }
+    if (name == "run_split_eval") {
+        try {
+            let (spec, _raw) = resolve_strategy_arg(args)?
+            let (_ds, _exts, m) = resolve_market_arg(args, spec.id)?
+            let splitter = args.str_or("splitter", "is_oos") catch { std.json.Bad { .. } => "is_oos" }
+            let (p1, p2, p3) = vagus_rpc.parse_split_params(args, splitter)?
+            let res = vagus_stats.run_split_eval(spec, m, splitter, p1, p2, p3)
+            return wrap_tool_reply(name, "{\"ok\":true,\"result\":${std.json.encode(res)}}", false, use_v2)
+        } catch {
+            e => return wrap_tool_reply(name, vagus_rpc.core_err_msg(e), true, use_v2),
+        }
+    }
+    if (name == "run_analytics") {
+        try {
+            let timestamps = vagus_rpc.parse_i64_array(args, "timestamps")?
+            let returns = vagus_rpc.parse_f64_array(args, "returns", true)?
+            let benchmark = vagus_rpc.parse_f64_array(args, "benchmark", false)?
+            let periods = args.f64_or("annualization_bars", 252.0) catch { std.json.Bad { .. } => 252.0 }
+            let rw = args.u64_or("rolling_window", 126) catch { std.json.Bad { .. } => 126 }
+            let rep = vagus_stats.compute_analytics_report(timestamps.view_of(), returns.view_of(), benchmark.view_of(), periods, rw)
+            return wrap_tool_reply(name, "{\"ok\":true,\"report\":${std.json.encode(rep)}}", false, use_v2)
+        } catch {
+            e => return wrap_tool_reply(name, vagus_rpc.core_err_msg(e), true, use_v2),
+        }
+    }
+    if (name == "run_audit") {
+        try {
+            let (spec, _raw) = resolve_strategy_arg(args)?
+            let (_ds, _exts, m) = resolve_market_arg(args, spec.id)?
+            let allow_empty = args.bool_or("allow_empty", false) catch { std.json.Bad { .. } => false }
+            let checks: Vec<vagus_audit.AuditCheckSpec> = match args.opt_field("checks") catch { std.json.Bad { .. } => .None } {
+                .Some(cc) => {
+                    let cb = cc.raw() catch { std.json.Bad { .. } => fail vagus_core.CoreError.BadJson { msg: "bad checks field" } }
+                    let raw_checks = vagus_rpc.utf8_from_slice(cb)?
+                    std.json.decode<Vec<vagus_audit.AuditCheckSpec>>(raw_checks) catch {
+                        std.json.Bad { .. } => fail vagus_core.CoreError.BadJson { msg: "invalid checks JSON array" },
+                    }
+                },
+                .None => {
+                    let cp = args.str_or("checks_path", "") catch {
+                        std.json.Bad { .. } => fail vagus_core.CoreError.BadJson { msg: "invalid checks_path argument" }
+                    }
+                    if (cp.is_empty()) {
+                        []
+                    } else {
+                        let ctxt = read_text_file(cp)?
+                        std.json.decode<Vec<vagus_audit.AuditCheckSpec>>(ctxt) catch {
+                            std.json.Bad { .. } => fail vagus_core.CoreError.BadJson { msg: "invalid checks JSON file" },
+                        }
+                    }
+                },
+            }
+            if (checks.is_empty() && !allow_empty) {
+                fail vagus_core.CoreError.BadJson { msg: "run_audit requires non-empty checks or checks_path (pass allow_empty: true to permit zero checks)" }
+            }
+            let rep = vagus_audit.run_audit_mv(spec, m, checks.view_of())
+            return wrap_tool_reply(name, "{\"ok\":true,\"report\":${std.json.encode(rep)}}", false, use_v2)
+        } catch {
+            e => return wrap_tool_reply(name, vagus_rpc.core_err_msg(e), true, use_v2),
+        }
+    }
+    if (name == "compute_cscv_pbo") {
+        try {
+            let ab = args.raw() catch { std.json.Bad { .. } => fail vagus_core.CoreError.BadJson { msg: "bad arguments" } }
+            let raw_args = vagus_rpc.utf8_from_slice(ab)?
+            let out = vagus_rpc.handle_cscv_pbo_json(raw_args)
+            let is_err = out.contains("\"ok\":false")
+            return wrap_tool_reply(name, out, is_err, use_v2)
+        } catch {
+            e => return wrap_tool_reply(name, vagus_rpc.core_err_msg(e), true, use_v2),
+        }
+    }
+    if (name == "permute_bars") {
+        try {
+            let ds = resolve_dataset_arg(args, "crypto")?
+            let method = args.str_or("method", "bar_perm") catch { std.json.Bad { .. } => "bar_perm" }
+            let seed = args.u64_or("seed", 20260101) catch { std.json.Bad { .. } => 20260101 }
+            let block_size = args.u64_or("block_size", 5) catch { std.json.Bad { .. } => 5 }
+            let mean_block_len = args.f64_or("mean_block_len", 10.0) catch { std.json.Bad { .. } => 10.0 }
+            let out: Vec<vagus_core.BarSeries> = if (method == "bar_perm") {
+                vagus_stats.permute_series_synchronized(ds.view_of(), seed, 1)
+            } else if (method == "block_perm") {
+                vagus_stats.permute_series_synchronized(ds.view_of(), seed, block_size)
+            } else if (method == "stationary_bootstrap") {
+                vagus_stats.stationary_bootstrap_series(ds.view_of(), seed, mean_block_len)
+            } else {
+                fail vagus_core.CoreError.BadJson { msg: "unknown method: ${method}" }
+            }
+            return wrap_tool_reply(name, "{\"ok\":true,\"method\":\"${vagus_report.json_escape(method)}\",\"seed\":${seed},\"series\":${vagus_core.encode_bar_series_list(out)}}", false, use_v2)
+        } catch {
+            e => return wrap_tool_reply(name, vagus_rpc.core_err_msg(e), true, use_v2),
+        }
+    }
+    wrap_tool_reply(name, "unknown tool: ${name}", true, use_v2)
 }
 
 fn handle_request_line(line: str) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let trimmed = line.trim()
-    if (trimmed.is_empty()) {
-        return
-    }
+    if (trimmed.is_empty()) { return }
     let raw = std.bytes.of_str(trimmed)
     try {
         let c = std.json.Cursor.new(raw.view_of())
@@ -403,7 +597,7 @@ fn handle_request_line(line: str) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio
             return
         }
         if (method == "initialize") {
-            let resp = "{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"vagus-mcp\",\"version\":\"0.1.0\"}}"
+            let resp = "{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"vagus-mcp\",\"version\":\"${vagus_core.VAGUS_VERSION}\"}}"
             let _wrote = write_jsonrpc_line(jsonrpc_ok(id_raw, resp))
             return
         }
@@ -443,7 +637,7 @@ fn handle_request_line(line: str) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio
 }
 
 pub fn run_mcp_stdio() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
-    log_err("vagus-mcp 0.1.0 (schema ${vagus_core.SCHEMA_VERSION}) ready on stdio")
+    log_err("vagus-mcp ${vagus_core.VAGUS_VERSION} (schema ${vagus_core.SCHEMA_VERSION}) ready on stdio")
     let pending = ""
     let chunk = std.bytes.Bytes.with_capacity(65536)
     loop {

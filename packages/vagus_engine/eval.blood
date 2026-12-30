@@ -130,6 +130,71 @@ pub fn attach_external_series(mut m: MarketView, ext_list: [vagus_core.ExternalS
     }
 }
 
+pub fn build_market_view_with_externals(
+    series_list: [vagus_core.BarSeries],
+    ext_list: [vagus_core.ExternalSeries],
+) -> MarketView {
+    let m = build_market_view(series_list)
+    if (!ext_list.is_empty()) {
+        attach_external_series(mut m, ext_list)
+    }
+    m
+}
+
+pub fn slice_market_view(src: MarketView, start_idx: u64, end_idx: u64) -> MarketView {
+    let hi = if (end_idx < src.n_bars) { end_idx } else { src.n_bars }
+    let lo = if (start_idx < hi) { start_idx } else { hi }
+    let len = hi - lo
+    let n_syms = src.n_syms
+    let total = n_syms * len
+    let syms: Vec<str> = Vec.with_capacity(n_syms)
+    for s in src.symbols { syms.push(s.clone()) }
+    let ts: Vec<i64> = Vec.with_capacity(len)
+    for t in lo..hi { ts.push(src.timestamps[t]) }
+    let opens: Vec<f64> = Vec.with_capacity(total)
+    let highs: Vec<f64> = Vec.with_capacity(total)
+    let lows: Vec<f64> = Vec.with_capacity(total)
+    let closes: Vec<f64> = Vec.with_capacity(total)
+    let volumes: Vec<f64> = Vec.with_capacity(total)
+    let fundings: Vec<f64> = Vec.with_capacity(total)
+    for s in 0u64..n_syms {
+        let base = s * src.n_bars
+        for t in lo..hi {
+            let idx = base + t
+            opens.push(src.opens[idx])
+            highs.push(src.highs[idx])
+            lows.push(src.lows[idx])
+            closes.push(src.closes[idx])
+            volumes.push(src.volumes[idx])
+            fundings.push(src.fundings[idx])
+        }
+    }
+    let enames: Vec<str> = Vec.with_capacity(src.n_ext)
+    for en in src.ext_names { enames.push(en.clone()) }
+    let evals: Vec<f64> = Vec.with_capacity(src.n_ext * len)
+    for e in 0u64..src.n_ext {
+        let base = e * src.n_bars
+        for t in lo..hi {
+            evals.push(src.ext_values[base + t])
+        }
+    }
+    MarketView {
+        symbols: syms,
+        timestamps: ts,
+        opens: opens,
+        highs: highs,
+        lows: lows,
+        closes: closes,
+        volumes: volumes,
+        fundings: fundings,
+        n_syms: n_syms,
+        n_bars: len,
+        ext_names: enames,
+        ext_values: evals,
+        n_ext: src.n_ext,
+    }
+}
+
 pub fn market_view_from_vgbn(vb: vagus_core.VgbnMarket) -> MarketView {
     MarketView {
         symbols: vb.symbols.clone(),
@@ -201,10 +266,7 @@ pub fn market_view_clone_shape(src: MarketView) -> MarketView {
 }
 
 pub fn market_find_sym(m: MarketView, symbol: str) -> Option<u64> {
-    for i in 0u64..m.n_syms {
-        if (m.symbols[i] == symbol) { return .Some(i) }
-    }
-    .None
+    vagus_core.find_str_idx(m.symbols.view_of(), symbol)
 }
 
 pub fn market_close(m: MarketView, s: u64, t: u64) -> f64 { m.closes[s * m.n_bars + t] }

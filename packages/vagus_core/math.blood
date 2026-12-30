@@ -91,3 +91,71 @@ pub fn u64_to_hex16(v: u64) -> str {
     }
     out.to_str() catch { std.Malformed { .. } => "0000000000000000" }
 }
+
+// Deterministic golden-ratio seed mixer for parallel MCPT / audit trial streams.
+@overflow(wrap)
+pub fn mix_seed(seed: u64, idx: u64) -> u64 {
+    seed + (idx + 1) * 0x9e3779b97f4a7c15
+}
+
+// Linear string index lookup (shared across planner, backtest, and eval).
+pub fn find_str_idx(items: [str], target: str) -> Option<u64> {
+    for i in 0u64..items.len() {
+        if (items[i] == target) { return .Some(i) }
+    }
+    .None
+}
+
+// O(N log N) heapsort helpers (zero extra allocations beyond output Vec).
+fn sift_down_f64(mut a: Vec<f64>, start: u64, end: u64, desc: bool) {
+    let root = start
+    loop () {
+        let left = root * 2 + 1
+        if (left > end) { break }
+        let swap_idx = root
+        let pick_left = if (desc) { a[swap_idx] > a[left] } else { a[swap_idx] < a[left] }
+        if (pick_left) { swap_idx = left }
+        let right = left + 1
+        if (right <= end) {
+            let pick_right = if (desc) { a[swap_idx] > a[right] } else { a[swap_idx] < a[right] }
+            if (pick_right) { swap_idx = right }
+        }
+        if (swap_idx == root) { break }
+        let tmp = a[root]
+        a[root] = a[swap_idx]
+        a[swap_idx] = tmp
+        root = swap_idx
+    }
+}
+
+fn sort_f64_dir(xs: [f64], desc: bool) -> Vec<f64> {
+    let out: Vec<f64> = Vec.with_capacity(xs.len())
+    for x in xs {
+        out.push(finite_or(x, 0.0))
+    }
+    let n = out.len()
+    if (n <= 1) { return out }
+    let start: u64 = (n - 2) / 2
+    loop () {
+        sift_down_f64(mut out, start, n - 1, desc)
+        if (start == 0) { break }
+        start -= 1
+    }
+    let end: u64 = n - 1
+    while (end > 0) {
+        let tmp = out[end]
+        out[end] = out[0]
+        out[0] = tmp
+        end -= 1
+        sift_down_f64(mut out, 0, end, desc)
+    }
+    out
+}
+
+pub fn sort_f64_asc(xs: [f64]) -> Vec<f64> {
+    sort_f64_dir(xs, false)
+}
+
+pub fn sort_f64_desc(xs: [f64]) -> Vec<f64> {
+    sort_f64_dir(xs, true)
+}

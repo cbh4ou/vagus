@@ -1,6 +1,6 @@
 Package {
     name: "vagus_mcp"
-    version: "0.1.0"
+    version: "0.3.0"
     entry: "vagus_mcp.main"
     caps: [.Clock, .Env, .Fs, .Stdio]
     deps: [
@@ -9,5 +9,7 @@ Package {
         Dep { name: "vagus_risk", source: .Path { path: "../vagus_risk" }, caps: [] }
         Dep { name: "vagus_stats", source: .Path { path: "../vagus_stats" }, caps: [] }
         Dep { name: "vagus_report", source: .Path { path: "../vagus_report" }, caps: [] }
+        Dep { name: "vagus_audit", source: .Path { path: "../vagus_audit" }, caps: [] }
+        Dep { name: "vagus_rpc", source: .Path { path: "../vagus_rpc" }, caps: [] }
     ]
 }

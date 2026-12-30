@@ -24,13 +24,11 @@ fn log_err(msg: str) needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("[vagus_server] ${msg}")
 }
 
-fn core_err_msg(err: vagus_core.CoreError) -> str {
-    match err {
-        vagus_core.CoreError.BadJson { msg } => msg.clone(),
-        vagus_core.CoreError.InvalidSpec { msg } => msg.clone(),
-        vagus_core.CoreError.InvalidData { msg } => msg.clone(),
-        vagus_core.CoreError.InvalidRisk { msg } => msg.clone(),
-        vagus_core.CoreError.InvalidVenue { msg } => msg.clone(),
+fn rpc_status(body: str) -> (u16, str, str) {
+    if (body.contains("\"ok\":false")) {
+        (400u16, "Bad Request", body.clone())
+    } else {
+        (200u16, "OK", body.clone())
     }
 }
 
@@ -51,28 +49,6 @@ fn read_bytes_safe(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
     }
 }
 
-fn sort_str_asc(items: [str]) -> Vec<str> {
-    let out: Vec<str> = []
-    for s in items {
-        out.push(s.clone())
-    }
-    let n = out.len()
-    for i in 0u64..n {
-        let min_i = i
-        for j in (i + 1)..n {
-            if (out[j] < out[min_i]) {
-                min_i = j
-            }
-        }
-        if (min_i != i) {
-            let tmp = out[i].clone()
-            out[i] = out[min_i].clone()
-            out[min_i] = tmp
-        }
-    }
-    out
-}
-
 fn discover_preset_files(dir: str) -> Vec<str> needs { std.sys.Fs } {
     let found: Vec<str> = []
     let entries = std.sys.Fs.list(dir) catch {
@@ -83,7 +59,7 @@ fn discover_preset_files(dir: str) -> Vec<str> needs { std.sys.Fs } {
             found.push(e.name.clone())
         }
     }
-    sort_str_asc(found.view_of())
+    vagus_rpc.sort_str_asc(found.view_of())
 }
 
 fn default_preset_id(presets_dir: str) -> str needs { std.sys.Fs } {
@@ -383,51 +359,25 @@ fn handle_api_run(body: str, dirs: ServerDirs) -> (u16, str, str) needs { std.sy
                 vagus_report.parse_strategy_spec_flex(ptxt)?
             },
         }
-        let series_list: Vec<vagus_core.BarSeries> = match c.opt_field("dataset")? {
-            .Some(dc) => {
-                let mdc = dc
-                vagus_report.parse_dataset_cursor(mut mdc)?
+        let market = match c.opt_field("dataset")? {
+            .Some(_dc) => {
+                let (_b, _e, m) = vagus_rpc.parse_market_from_cursor(c)?
+                m
             },
             .None => {
                 let dp = default_dataset_path(dirs.data, spec.id)
                 let dtxt = read_text_safe(dp) ?? ""
-                vagus_report.parse_dataset_flex(dtxt)?
+                let (bars, exts) = vagus_report.parse_dataset_with_externals_flex(dtxt)?
+                let extra = vagus_rpc.parse_extra_externals(c)?
+                for es in extra { exts.push(es.clone()) }
+                vagus_engine.build_market_view_with_externals(bars.view_of(), exts.view_of())
             },
         }
-        if (c.bool_or("kill_switch", false)?) {
-            spec.risk.kill_switch = true
-        }
-        let (opt_acct, acct_ks): (Option<vagus_core.AccountState>, bool) = match c.opt_field("account")? {
-            .Some(ac) => {
-                let (a, ks) = vagus_report.parse_account_cursor(ac)?
-                (.Some(a), ks)
-            },
-            .None => (.None, false),
-        }
-        if (acct_ks) { spec.risk.kill_switch = true }
-
-        let perms: u64 = 0
-        let seed: u64 = 20260101
-        let block_size: u64 = 5
-        let metric = "sharpe"
-        let alpha = 0.05
-        match c.opt_field("mcpt")? {
-            .Some(mc) => {
-                let cfg = vagus_report.parse_mcpt_cursor(mc)
-                perms = cfg.permutations
-                if (perms > 500) { perms = 500 }
-                seed = cfg.seed
-                block_size = cfg.block_size
-                metric = cfg.metric
-                alpha = cfg.alpha
-            },
-            .None => {},
-        }
-        let out = build_run_payload(spec, series_list.view_of(), opt_acct, perms, seed, block_size, metric, alpha)
+        let out = vagus_rpc.run_market_response(c, spec, market, 500)?
         (200u16, "OK", out)
     } catch {
         std.json.Bad { .. } => (400u16, "Bad Request", "{\"error\":\"malformed JSON\"}"),
-        e => (400u16, "Bad Request", "{\"error\":\"${vagus_report.json_escape(core_err_msg(e))}\"}"),
+        e => (400u16, "Bad Request", "{\"error\":\"${vagus_report.json_escape(vagus_rpc.core_err_msg(e))}\"}"),
     }
 }
 
@@ -505,8 +455,40 @@ fn handle_api_plan(body: str, dirs: ServerDirs) -> (u16, str, str) needs { std.s
         (200u16, "OK", vagus_core.encode_execution_plan(plan))
     } catch {
         std.json.Bad { .. } => (400u16, "Bad Request", "{\"error\":\"malformed JSON\"}"),
-        e => (400u16, "Bad Request", "{\"error\":\"${vagus_report.json_escape(core_err_msg(e))}\"}"),
+        e => (400u16, "Bad Request", "{\"error\":\"${vagus_report.json_escape(vagus_rpc.core_err_msg(e))}\"}"),
     }
+}
+
+fn handle_api_mcpt_curves(body: str) -> (u16, str, str) {
+    rpc_status(vagus_rpc.handle_mcpt_curves_capped(body, 500))
+}
+
+fn handle_api_split_eval(body: str) -> (u16, str, str) {
+    rpc_status(vagus_rpc.handle_split_eval_json(body))
+}
+
+fn handle_api_analytics(body: str) -> (u16, str, str) {
+    rpc_status(vagus_rpc.handle_analytics_json(body))
+}
+
+fn handle_api_lob_replay(body: str) -> (u16, str, str) {
+    rpc_status(vagus_rpc.handle_lob_replay_json(body))
+}
+
+fn handle_api_audit(body: str) -> (u16, str, str) {
+    rpc_status(vagus_rpc.handle_audit_json(body))
+}
+
+fn handle_api_cscv_pbo(body: str) -> (u16, str, str) {
+    rpc_status(vagus_rpc.handle_cscv_pbo_json(body))
+}
+
+fn handle_api_sweep(body: str) -> (u16, str, str) {
+    rpc_status(vagus_rpc.handle_sweep_json(body))
+}
+
+fn handle_api_eval_expr(body: str) -> (u16, str, str) {
+    rpc_status(vagus_rpc.handle_eval_expr_json(body))
 }
 
 fn handle_dashboard_svg(query: str, dirs: ServerDirs) -> (u16, str, str) needs { std.sys.Fs } {
@@ -554,7 +536,7 @@ fn handle_dashboard_svg(query: str, dirs: ServerDirs) -> (u16, str, str) needs {
         let svg = vagus_report.render_dashboard_svg(spec, bt, .None, .Some(plan))
         (200u16, "OK", svg)
     } catch {
-        e => (500u16, "Internal Server Error", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"600\" height=\"80\"><text x=\"16\" y=\"35\">${vagus_report.xml_escape(core_err_msg(e))}</text></svg>"),
+        e => (500u16, "Internal Server Error", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"600\" height=\"80\"><text x=\"16\" y=\"35\">${vagus_report.xml_escape(vagus_rpc.core_err_msg(e))}</text></svg>"),
     }
 }
 
@@ -717,6 +699,15 @@ fn serve_static(fd: std.os.Fd, path: str, dirs: ServerDirs) needs { std.sys.Net,
             return
         }
         full_path = "${dirs.data}/${rel}"
+    } else if (path.starts_with("/vagus-ui/")) {
+        let rel = path[10u64..path.len()]
+        if (!is_safe_rel_path(rel)) {
+            let _ok = send_json(fd, 403u16, "Forbidden", "{\"error\":\"path traversal blocked\"}")
+            return
+        }
+        let repo_ui = "packages/vagus-ui/${rel}"
+        let exists_repo = std.sys.Fs.exists(repo_ui) catch { std.sys.IoError { .. } => false }
+        full_path = if (exists_repo) { repo_ui } else { "${dirs.studio}/vagus-ui/${rel}" }
     } else if (path.starts_with("/examples/presets/")) {
         let rel = path[18u64..path.len()]
         if (!is_safe_rel_path(rel)) {
@@ -757,7 +748,7 @@ fn handle_connection(fd: std.os.Fd, dirs: ServerDirs) needs { std.sys.Net, std.s
         return
     }
     if (req.method == "GET" && req.path == "/api/health") {
-        let _ok = send_json(fd, 200u16, "OK", "{\"ok\":true,\"version\":\"0.1.0\",\"schema_version\":\"${vagus_core.SCHEMA_VERSION}\"}")
+        let _ok = send_json(fd, 200u16, "OK", "{\"ok\":true,\"version\":\"${vagus_core.VAGUS_VERSION}\",\"schema_version\":\"${vagus_core.SCHEMA_VERSION}\"}")
         return
     }
     if (req.method == "GET" && req.path == "/api/presets") {
@@ -771,6 +762,72 @@ fn handle_connection(fd: std.os.Fd, dirs: ServerDirs) needs { std.sys.Net, std.s
     }
     if (req.method == "POST" && req.path == "/api/plan") {
         let (st, reason, body) = handle_api_plan(req.body, dirs)
+        let _ok = send_json(fd, st, reason, body)
+        return
+    }
+    if (req.method == "POST" && req.path == "/api/mcpt_curves") {
+        let (st, reason, body) = handle_api_mcpt_curves(req.body)
+        let _ok = send_json(fd, st, reason, body)
+        return
+    }
+    if (req.method == "POST" && req.path == "/api/split_eval") {
+        let (st, reason, body) = handle_api_split_eval(req.body)
+        let _ok = send_json(fd, st, reason, body)
+        return
+    }
+    if (req.method == "POST" && req.path == "/api/analytics") {
+        let (st, reason, body) = handle_api_analytics(req.body)
+        let _ok = send_json(fd, st, reason, body)
+        return
+    }
+    if (req.method == "POST" && req.path == "/api/lob_replay") {
+        let (st, reason, body) = handle_api_lob_replay(req.body)
+        let _ok = send_json(fd, st, reason, body)
+        return
+    }
+    if (req.method == "POST" && req.path == "/api/audit") {
+        let (st, reason, body) = handle_api_audit(req.body)
+        let _ok = send_json(fd, st, reason, body)
+        return
+    }
+    if (req.method == "POST" && req.path == "/api/cscv_pbo") {
+        let (st, reason, body) = handle_api_cscv_pbo(req.body)
+        let _ok = send_json(fd, st, reason, body)
+        return
+    }
+    if (req.method == "POST" && req.path == "/api/sweep") {
+        let (st, reason, body) = handle_api_sweep(req.body)
+        let _ok = send_json(fd, st, reason, body)
+        return
+    }
+    if (req.method == "POST" && req.path == "/api/eval_expr") {
+        let (st, reason, body) = handle_api_eval_expr(req.body)
+        let _ok = send_json(fd, st, reason, body)
+        return
+    }
+    if (req.method == "POST" && req.path == "/api/tearsheet_md") {
+        let md = vagus_rpc.handle_tearsheet_md_json(req.body)
+        let mbytes = std.bytes.of_str(md)
+        let _ok = send_http_response(fd, 200u16, "OK", "text/markdown; charset=utf-8", mbytes.view_of())
+        return
+    }
+    if (req.method == "POST" && req.path == "/api/wfo") {
+        let (st, reason, body) = rpc_status(vagus_rpc.handle_wfo_json(req.body))
+        let _ok = send_json(fd, st, reason, body)
+        return
+    }
+    if (req.method == "POST" && req.path == "/api/eval_weights") {
+        let (st, reason, body) = rpc_status(vagus_rpc.handle_eval_weights_json(req.body))
+        let _ok = send_json(fd, st, reason, body)
+        return
+    }
+    if (req.method == "POST" && req.path == "/api/run_signals") {
+        let (st, reason, body) = rpc_status(vagus_rpc.handle_run_signals_json(req.body))
+        let _ok = send_json(fd, st, reason, body)
+        return
+    }
+    if (req.method == "POST" && req.path == "/api/permute_bars") {
+        let (st, reason, body) = rpc_status(vagus_rpc.handle_permute_bars_json(req.body))
         let _ok = send_json(fd, st, reason, body)
         return
     }

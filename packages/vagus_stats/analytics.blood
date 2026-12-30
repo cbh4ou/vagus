@@ -40,7 +40,7 @@ pub struct AnalyticsReport {
     pub rolling_sharpe_valid: Vec<bool>,
 }
 
-// Howard Hinnant's exact civil-from-days algorithm (UTC, zero external deps).
+// Howard Hinnant's exact civil-from-days algorithm delegated to vagus_core.
 pub fn utc_year_month_day(ts_ns: i64) -> (i64, u64, u64) {
     let day_ns = vagus_core.NS_PER_DAY
     let z = if (ts_ns >= 0) {
@@ -48,17 +48,7 @@ pub fn utc_year_month_day(ts_ns: i64) -> (i64, u64, u64) {
     } else {
         (ts_ns - day_ns + 1) / day_ns
     }
-    let z2 = z + 719468
-    let era = if (z2 >= 0) { z2 } else { z2 - 146096 } / 146097
-    let doe = (z2 - era * 146097)
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
-    let y = yoe + era * 400
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
-    let mp = (5 * doy + 2) / 153
-    let d = doy - (153 * mp + 2) / 5 + 1
-    let m = if (mp < 10) { mp + 3 } else { mp - 9 }
-    let year = if (m <= 2) { y + 1 } else { y }
-    (year, m.to_u64(), d.to_u64())
+    vagus_core.civil_from_days(z)
 }
 
 pub fn utc_year_month(ts_ns: i64) -> (i64, u64) {
@@ -143,7 +133,7 @@ pub fn stat_ulcer_performance_index(returns: [f64], rf: f64) -> f64 {
 pub fn stat_quantile(xs: [f64], q: f64) -> f64 {
     let n = xs.len()
     if (n == 0) { return 0.0 }
-    let sorted = sort_f64_asc(xs)
+    let sorted = vagus_core.sort_f64_asc(xs)
     let qc = vagus_core.clamp_f64(q, 0.0, 1.0)
     let pos = qc * (n - 1).to_f64()
     let lo = std.f64.floor(pos).to_u64()

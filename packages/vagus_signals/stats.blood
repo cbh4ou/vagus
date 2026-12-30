@@ -250,3 +250,72 @@ pub fn deflated_sharpe(
     let z = ((observed_sr - sr_star) * std.f64.sqrt((n_obs - 1).to_f64())) / std.f64.sqrt(v_clamped)
     vagus_core.clamp_f64(normal_cdf(z), 0.0, 1.0)
 }
+
+// Bailey & Lopez de Prado (2012) Probabilistic Sharpe Ratio in [0, 1].
+// observed_sr and sr_benchmark are per-bar Sharpe ratios (not annualized).
+pub fn probabilistic_sharpe(
+    observed_sr: f64,
+    sr_benchmark: f64,
+    n_obs: u64,
+    skew: f64,
+    excess_kurt: f64,
+) -> f64 {
+    if (n_obs < 3 || !vagus_core.is_finite(observed_sr) || !vagus_core.is_finite(sr_benchmark)) {
+        return 0.5
+    }
+    let kurt = excess_kurt + 3.0
+    let v_term = 1.0 - skew * observed_sr + ((kurt - 1.0) / 4.0) * observed_sr * observed_sr
+    let v_clamped = if (v_term < 1e-8) { 1e-8 } else { v_term }
+    let z = ((observed_sr - sr_benchmark) * std.f64.sqrt((n_obs - 1).to_f64())) / std.f64.sqrt(v_clamped)
+    vagus_core.clamp_f64(normal_cdf(z), 0.0, 1.0)
+}
+
+// Minimum Track Record Length (MinTRL, in bars) needed for PSR >= confidence.
+// Returns 0.0 when observed_sr <= sr_benchmark or inputs are non-finite.
+pub fn min_track_record_length(
+    observed_sr: f64,
+    sr_benchmark: f64,
+    skew: f64,
+    excess_kurt: f64,
+    confidence: f64,
+) -> f64 {
+    if (!vagus_core.is_finite(observed_sr) || !vagus_core.is_finite(sr_benchmark)) {
+        return 0.0
+    }
+    let diff = observed_sr - sr_benchmark
+    if (diff <= 1e-12) { return 0.0 }
+    let kurt = excess_kurt + 3.0
+    let v_term = 1.0 - skew * observed_sr + ((kurt - 1.0) / 4.0) * observed_sr * observed_sr
+    let v_clamped = if (v_term < 1e-8) { 1e-8 } else { v_term }
+    let z_a = inv_normal_cdf(vagus_core.clamp_f64(confidence, 0.5, 0.999999))
+    let ratio = z_a / diff
+    1.0 + v_clamped * ratio * ratio
+}
+
+// Deflated Sharpe Ratio using explicit n_trials and optional empirical variance
+// of trial per-bar Sharpes (trial_sr_var <= 0 falls back to 1 / (n_obs - 1)).
+pub fn deflated_sharpe_empirical(
+    observed_sr: f64,
+    n_trials: u64,
+    trial_sr_var: f64,
+    n_obs: u64,
+    skew: f64,
+    excess_kurt: f64,
+) -> f64 {
+    if (n_obs < 3 || !vagus_core.is_finite(observed_sr)) { return 0.5 }
+    let trials = if (n_trials < 1) { 1 } else { n_trials }
+    let sr_star = if (trials <= 1) {
+        0.0
+    } else {
+        let nf = trials.to_f64()
+        let z1 = inv_normal_cdf(1.0 - 1.0 / nf)
+        let z2 = inv_normal_cdf(1.0 - 1.0 / (nf * std.f64.E))
+        let sr_sd = if (vagus_core.is_finite(trial_sr_var) && trial_sr_var > 0.0) {
+            std.f64.sqrt(trial_sr_var)
+        } else {
+            std.f64.sqrt(1.0 / (n_obs - 1).to_f64())
+        }
+        ((1.0 - EULER_GAMMA) * z1 + EULER_GAMMA * z2) * sr_sd
+    }
+    probabilistic_sharpe(observed_sr, sr_star, n_obs, skew, excess_kurt)
+}

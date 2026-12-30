@@ -19,18 +19,12 @@
  *   so dates stay exact via BigInt.
  */
 
+import { nsToIsoDate, toBigIntNs } from "./vagus-ui/tokens.js";
+
+export { nsToIsoDate };
+
 export const DEFAULT_API_BASE = resolveDefaultApiBase();
 export const DEFAULT_WS_URL = resolveDefaultWsUrl(DEFAULT_API_BASE);
-
-const NS_PER_MS = 1_000_000n;
-const TS_FIELDS = new Set([
-  "ts_ns",
-  "open_ts_ns",
-  "close_ts_ns",
-  "as_of_ts_ns",
-  "start_ts_ns",
-  "end_ts_ns",
-]);
 
 function resolveDefaultApiBase() {
   if (typeof window === "undefined") return "http://127.0.0.1:8787";
@@ -69,21 +63,6 @@ export function parseJsonLossless(text) {
 }
 
 /**
- * Convert a nanosecond timestamp (string | BigInt | number) to "YYYY-MM-DD".
- */
-export function nsToIsoDate(ts) {
-  if (ts === null || ts === undefined || ts === "") return "—";
-  try {
-    const ns = typeof ts === "bigint" ? ts : BigInt(String(ts));
-    const ms = Number(ns / NS_PER_MS);
-    if (!Number.isFinite(ms)) return "—";
-    return new Date(ms).toISOString().slice(0, 10);
-  } catch {
-    return "—";
-  }
-}
-
-/**
  * Serialize JSON while converting BigInt values and quoted 16–19 digit integer
  * timestamp fields (`*_ts_ns`) back into unquoted JSON `i64` integers so Blood
  * decoders parse timestamps losslessly.
@@ -93,10 +72,15 @@ export function stringifyBigIntFields(obj) {
     if (typeof value === "bigint") return value.toString();
     return value;
   });
-  return raw.replace(
-    /"(ts_ns|open_ts_ns|close_ts_ns|as_of_ts_ns|start_ts_ns|end_ts_ns)"\s*:\s*"(-?\d+)"/g,
-    '"$1":$2'
-  );
+  return raw
+    .replace(
+      /"(ts_ns|open_ts_ns|close_ts_ns|as_of_ts_ns|start_ts_ns|end_ts_ns)"\s*:\s*"(-?\d+)"/g,
+      '"$1":$2'
+    )
+    .replace(
+      /"timestamps"\s*:\s*\[([^\]]*)\]/g,
+      (_m, inner) => `"timestamps":[${inner.replace(/"(-?\d{10,})"/g, "$1")}]`
+    );
 }
 
 async function fetchWithTimeout(url, options = {}, timeoutMs = 2500) {
@@ -111,11 +95,6 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 2500) {
 
 export const VGBN_VERSION = 1;
 export const VGBN_HEADER_BYTES = 28;
-
-function toBigIntTs(ts) {
-  if (typeof ts === "bigint") return ts;
-  return BigInt(String(ts));
-}
 
 /**
  * Encode `BarSeries[]` (+ optional `ExternalSeries[]`) into an exact little-endian,
@@ -134,7 +113,7 @@ export function encodeMarketVgbn(seriesList, extList = []) {
   const tsSet = new Set();
   for (const s of validSeries) {
     for (const b of s.bars) {
-      tsSet.add(toBigIntTs(b.close_ts_ns).toString());
+      tsSet.add(toBigIntNs(b.close_ts_ns).toString());
     }
   }
   const tsList = Array.from(tsSet, (x) => BigInt(x)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
@@ -211,12 +190,12 @@ export function encodeMarketVgbn(seriesList, extList = []) {
     let listed = false;
     for (let t = 0; t < nBars; t += 1) {
       const targetTs = tsList[t];
-      while (bi < bars.length && toBigIntTs(bars[bi].close_ts_ns) < targetTs) {
+      while (bi < bars.length && toBigIntNs(bars[bi].close_ts_ns) < targetTs) {
         lastClose = Number(bars[bi].close || lastClose);
         listed = lastClose > 0;
         bi += 1;
       }
-      if (bi < bars.length && toBigIntTs(bars[bi].close_ts_ns) === targetTs) {
+      if (bi < bars.length && toBigIntNs(bars[bi].close_ts_ns) === targetTs) {
         const b = bars[bi];
         const o = Number(b.open);
         const h = Number(b.high);
@@ -256,7 +235,7 @@ export function encodeMarketVgbn(seriesList, extList = []) {
       let lastVal = Number.NaN;
       for (let t = 0; t < nBars; t += 1) {
         const targetTs = tsList[t];
-        while (ei < eTs.length && toBigIntTs(eTs[ei]) <= targetTs) {
+        while (ei < eTs.length && toBigIntNs(eTs[ei]) <= targetTs) {
           const v = Number(eVal[ei]);
           if (Number.isFinite(v)) lastVal = v;
           ei += 1;
@@ -316,6 +295,7 @@ export class VagusEngineClient {
     this.wsConnected = false;
     this.wasmInstance = null;
     this.wasmExports = null;
+    this.wasmVersion = "";
     this.onEvent = typeof opts.onEvent === "function" ? opts.onEvent : () => {};
     this._decoder = new TextDecoder();
     this._encoder = new TextEncoder();
@@ -411,11 +391,13 @@ export class VagusEngineClient {
           this.wasmInstance = instance;
           this.wasmExports = instance.exports;
           this.mode = "wasm";
+          this.wasmVersion = this._readWasmVersion();
           const exportNames = Object.keys(instance.exports).filter((k) => k !== "memory");
-          this.modeDetail = `Blood Wasm · client-side (${exportNames.length} exports)`;
+          this.modeDetail = `Wasm32 · ${this.wasmVersion || "v0.3.0"} (${exportNames.length} exports)`;
           return {
             mode: this.mode,
             detail: this.modeDetail,
+            version: this.wasmVersion,
             wasmExports: exportNames,
           };
         }
@@ -471,7 +453,7 @@ export class VagusEngineClient {
   }
 
   /**
-   * Load the three canonical preset JSON specs (from `vagus serve` or local files).
+   * Load canonical preset JSON specs (from `vagus serve` or local files).
    */
   async loadPresets(cachedPayload = null) {
     if (cachedPayload && Array.isArray(cachedPayload)) {
@@ -491,17 +473,39 @@ export class VagusEngineClient {
         // Fallback to local static files
       }
     }
-    const files = [
+    let files = [
       "crypto_binary_trend_rotation.json",
+      "crypto_market_neutral_ls.json",
+      "crypto_vol_target_trend.json",
+      "crypto_risk_scaled_ast.json",
       "tradfi_dual_momentum.json",
+      "tradfi_all_weather_risk_parity.json",
+      "tradfi_macro_regime_barbell.json",
       "crypto_unfiltered_chase_fail.json",
       "crypto_naive_rsi_fail.json",
     ];
+    let manifestMeta = new Map();
+    try {
+      const mCandidates = makeRelativeRoots().map((r) => `${r}/presets/manifest.json`);
+      const { text: mText } = await fetchFirstOk(mCandidates, 2000);
+      const manifest = parseJsonLossless(mText);
+      if (Array.isArray(manifest?.presets) && manifest.presets.length) {
+        files = manifest.presets.map((item) => item.file).filter(Boolean);
+        for (const item of manifest.presets) {
+          if (item?.id) manifestMeta.set(item.id, item);
+        }
+      }
+    } catch {
+      // Fallback to hardcoded ordered list
+    }
     const presets = [];
     for (const file of files) {
       const candidates = makeRelativeRoots().map((r) => `${r}/presets/${file}`);
       const { text } = await fetchFirstOk(candidates);
-      presets.push(parseJsonLossless(text));
+      const parsed = parseJsonLossless(text);
+      const meta = manifestMeta.get(parsed.id);
+      if (meta) parsed._meta = meta;
+      presets.push(parsed);
     }
     return presets;
   }
@@ -586,12 +590,34 @@ export class VagusEngineClient {
     };
   }
 
-  supportsBinaryRun() {
-    return this.mode === "wasm" && typeof this.wasmExports?.vagus_run_bin === "function";
+  async _callEndpoint(httpPath, wasmFn, payload, timeoutMs = 30_000) {
+    if (this.mode === "http_ws") {
+      try {
+        const res = await fetchWithTimeout(
+          `${this.apiBase}${httpPath}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: stringifyBigIntFields(payload),
+          },
+          timeoutMs
+        );
+        const text = await res.text();
+        if (!res.ok) return { source: "http_ws", data: null, error: `HTTP ${res.status}: ${text}` };
+        return { source: "http_ws", data: parseJsonLossless(text) };
+      } catch (err) {
+        return { source: "http_ws", data: null, error: String(err) };
+      }
+    }
+    if (this.mode === "wasm") {
+      const out = this._invokeWasmJson(wasmFn, payload);
+      return { source: out.source, data: out.result, error: out.error };
+    }
+    return { source: "unavailable", data: null, error: "Disconnected from Blood engine." };
   }
 
   /**
-   * Call POST /api/plan on `vagus serve` or invoke Wasm export if available.
+   * Call POST /api/plan on `vagus serve` or invoke `vagus_plan_json` on Wasm.
    */
   async planRebalance({ strategy, account, dataset, prices, target_weights, venues, kill_switch }) {
     const bodyObj = { strategy, account };
@@ -600,38 +626,103 @@ export class VagusEngineClient {
     if (target_weights) bodyObj.target_weights = target_weights;
     if (venues) bodyObj.venues = venues;
     if (typeof kill_switch === "boolean") bodyObj.kill_switch = kill_switch;
+    const out = await this._callEndpoint("/api/plan", "vagus_plan_json", bodyObj, 10_000);
+    return { source: out.source, plan: out.data, error: out.error };
+  }
 
+  runMcptCurves(payload) {
+    return this._callEndpoint("/api/mcpt_curves", "vagus_mcpt_curves_json", payload, 60_000);
+  }
+
+  runSplitEval(payload) {
+    return this._callEndpoint("/api/split_eval", "vagus_split_eval_json", payload, 30_000);
+  }
+
+  runAnalytics(payload) {
+    return this._callEndpoint("/api/analytics", "vagus_analytics_json", payload, 15_000);
+  }
+
+  runLobReplay(payload) {
+    return this._callEndpoint("/api/lob_replay", "vagus_lob_replay_json", payload, 15_000);
+  }
+
+  runAudit(payload) {
+    return this._callEndpoint("/api/audit", "vagus_audit_json", payload, 60_000);
+  }
+
+  runCscvPbo(payload) {
+    return this._callEndpoint("/api/cscv_pbo", "vagus_cscv_pbo_json", payload, 30_000);
+  }
+
+  runSweep(payload) {
+    return this._callEndpoint("/api/sweep", "vagus_sweep_json", payload, 60_000);
+  }
+
+  evalExpr(payload) {
+    return this._callEndpoint("/api/eval_expr", "vagus_eval_expr_json", payload, 15_000);
+  }
+
+  runWfo(payload) {
+    return this._callEndpoint("/api/wfo", "vagus_wfo_json", payload, 60_000);
+  }
+
+  evalWeights(payload) {
+    return this._callEndpoint("/api/eval_weights", "vagus_eval_weights_json", payload, 30_000);
+  }
+
+  runSignals(payload) {
+    return this._callEndpoint("/api/run_signals", "vagus_run_signals_json", payload, 20_000);
+  }
+
+  permuteBars(payload) {
+    return this._callEndpoint("/api/permute_bars", "vagus_permute_bars_json", payload, 20_000);
+  }
+
+  async runTearsheetMd(payload) {
     if (this.mode === "http_ws") {
       try {
         const res = await fetchWithTimeout(
-          `${this.apiBase}/api/plan`,
+          `${this.apiBase}/api/tearsheet_md`,
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: stringifyBigIntFields(bodyObj),
+            body: stringifyBigIntFields(payload),
           },
-          10_000
+          20_000
         );
         const text = await res.text();
-        if (!res.ok) {
-          return { source: "http_ws", plan: null, error: `HTTP ${res.status}: ${text}` };
-        }
-        return { source: "http_ws", plan: parseJsonLossless(text) };
+        if (!res.ok) return { source: "http_ws", text: null, error: `HTTP ${res.status}: ${text}` };
+        return { source: "http_ws", text };
       } catch (err) {
-        return { source: "http_ws", plan: null, error: String(err) };
+        return { source: "http_ws", text: null, error: String(err) };
       }
     }
-
     if (this.mode === "wasm") {
-      const out = this._invokeWasmJson("vagus_plan_json", bodyObj);
-      return { source: out.source, plan: out.result, error: out.error };
+      return this._invokeWasmText("vagus_tearsheet_md_json", payload);
     }
+    return { source: "unavailable", text: null, error: "Disconnected from Blood engine." };
+  }
 
-    return {
-      source: "unavailable",
-      plan: null,
-      error: "Disconnected from Blood engine.",
-    };
+  _readWasmVersion() {
+    const exp = this.wasmExports;
+    if (!exp || typeof exp.vagus_version !== "function" || !exp.memory) return "";
+    const alloc = exp.blood_alloc || exp.malloc;
+    const free = exp.blood_free || exp.free;
+    if (typeof alloc !== "function") return "";
+    const cap = 64;
+    const ptr = (typeof exp.blood_alloc === "function" ? alloc(cap, 16) : alloc(cap)) >>> 0;
+    if (!ptr) return "";
+    try {
+      const n = Number(exp.vagus_version(ptr, cap));
+      if (n <= 0 || n > cap) return "";
+      return this._decoder.decode(new Uint8Array(exp.memory.buffer, ptr, n));
+    } catch {
+      return "";
+    } finally {
+      if (typeof free === "function") {
+        try { free(ptr, cap); } catch { /* ignore */ }
+      }
+    }
   }
 
   /**
@@ -804,11 +895,4 @@ export class VagusEngineClient {
       return { source: out.source, result: null, error: `Invalid JSON from ${fnName}: ${String(err)}` };
     }
   }
-}
-
-function readCStringLen(memory, ptr) {
-  const view = new Uint8Array(memory.buffer, ptr);
-  let i = 0;
-  while (i < view.length && view[i] !== 0) i += 1;
-  return i;
 }

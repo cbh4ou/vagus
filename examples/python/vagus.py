@@ -1,10 +1,9 @@
-"""Zero-dependency Python ctypes bridge for Vagus v0.2.0 (dist/libvagus.so).
+"""Zero-dependency Python ctypes bridge for Vagus v0.3.0 (dist/libvagus.so).
 
 Follows the generated C11 ABI in dist/vagus.h and docs/binary_abi.md (VGBN v1):
   - Registers foreign threads via blood_thread_enter() / blood_thread_leave().
   - Uses caller-owned byte buffers with the two-call sizing protocol.
-  - Supports both canonical JSON (`vagus_run_json`) and zero-parse binary
-    columnar (`vagus_run_bin`) entry points plus native CSV parsing.
+  - Exposes all 24 C-ABI exports (JSON + VGBN binary columnar) plus CSV parsing.
 """
 
 from __future__ import annotations
@@ -23,6 +22,31 @@ _DEFAULT_LIB_CANDIDATES = (
     Path(__file__).resolve().parents[2] / "dist" / "libvagus.so",
     Path(__file__).resolve().parents[2] / "dist" / "libvagus.dylib",
     Path.cwd() / "dist" / "libvagus.so",
+)
+
+# All 21 `(in_ptr, in_len, out_ptr, out_len) -> u64` exports.
+_BYTE_EXPORTS = (
+    "vagus_validate_json",
+    "vagus_run_json",
+    "vagus_plan_json",
+    "vagus_dashboard_svg_json",
+    "vagus_tearsheet_md_json",
+    "vagus_parse_csv_json",
+    "vagus_csv_to_bin",
+    "vagus_sweep_json",
+    "vagus_eval_expr_json",
+    "vagus_run_signals_json",
+    "vagus_run_orders_json",
+    "vagus_resample_json",
+    "vagus_analytics_json",
+    "vagus_eval_weights_json",
+    "vagus_lob_replay_json",
+    "vagus_mcpt_curves_json",
+    "vagus_wfo_json",
+    "vagus_split_eval_json",
+    "vagus_permute_bars_json",
+    "vagus_cscv_pbo_json",
+    "vagus_audit_json",
 )
 
 
@@ -154,17 +178,7 @@ class VagusClient:
         self._lib.vagus_version.argtypes = [u8_p, ctypes.c_size_t]
         self._lib.vagus_version.restype = ctypes.c_uint64
 
-        for fn_name in (
-            "vagus_validate_json",
-            "vagus_run_json",
-            "vagus_plan_json",
-            "vagus_dashboard_svg_json",
-            "vagus_tearsheet_md_json",
-            "vagus_parse_csv_json",
-            "vagus_csv_to_bin",
-            "vagus_sweep_json",
-            "vagus_permute_bars_json",
-        ):
+        for fn_name in _BYTE_EXPORTS:
             if hasattr(self._lib, fn_name):
                 fn = getattr(self._lib, fn_name)
                 fn.argtypes = [u8_p, ctypes.c_size_t, u8_p, ctypes.c_size_t]
@@ -234,6 +248,10 @@ class VagusClient:
             cap = needed + 64
         raise VagusAbiError(f"{fn_name} output exceeded buffer growth retries (needed={needed})")
 
+    def _json_call(self, fn_name: str, payload: Any, initial_cap: int = 262_144) -> Any:
+        raw = json.dumps(payload).encode("utf-8")
+        return json.loads(self._call_bytes(fn_name, raw, initial_cap).decode("utf-8"))
+
     def _call_bin(self, req_payload: bytes, bin_payload: bytes, initial_cap: int = 1_048_576) -> bytes:
         req_len = len(req_payload)
         req_buf = (ctypes.c_uint8 * max(1, req_len))()
@@ -271,16 +289,13 @@ class VagusClient:
         return bytes(out_buf[: min(n, 128)]).decode("utf-8")
 
     def validate_strategy(self, spec: dict[str, Any]) -> dict[str, Any]:
-        raw = json.dumps(spec).encode("utf-8")
-        return json.loads(self._call_bytes("vagus_validate_json", raw, 4096).decode("utf-8"))
+        return self._json_call("vagus_validate_json", spec, 4096)
 
     def parse_csv(self, csv_text: str) -> list[dict[str, Any]]:
-        raw = csv_text.encode("utf-8")
-        return json.loads(self._call_bytes("vagus_parse_csv_json", raw, 1_048_576).decode("utf-8"))
+        return json.loads(self._call_bytes("vagus_parse_csv_json", csv_text.encode("utf-8"), 1_048_576).decode("utf-8"))
 
     def csv_to_bin(self, csv_text: str) -> bytes:
-        raw = csv_text.encode("utf-8")
-        return self._call_bytes("vagus_csv_to_bin", raw, 1_048_576)
+        return self._call_bytes("vagus_csv_to_bin", csv_text.encode("utf-8"), 1_048_576)
 
     def run_backtest(
         self,
@@ -289,14 +304,16 @@ class VagusClient:
         account: dict[str, Any] | None = None,
         mcpt: dict[str, Any] | None = None,
         kill_switch: bool = False,
+        external_series: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         req: dict[str, Any] = {"strategy": spec, "dataset": bars, "kill_switch": kill_switch}
         if account is not None:
             req["account"] = account
         if mcpt is not None:
             req["mcpt"] = mcpt
-        raw = json.dumps(req).encode("utf-8")
-        return json.loads(self._call_bytes("vagus_run_json", raw, 2_097_152).decode("utf-8"))
+        if external_series is not None:
+            req["external_series"] = external_series
+        return self._json_call("vagus_run_json", req, 2_097_152)
 
     def run_backtest_bin(
         self,
@@ -305,12 +322,15 @@ class VagusClient:
         account: dict[str, Any] | None = None,
         mcpt: dict[str, Any] | None = None,
         kill_switch: bool = False,
+        external_series: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         req: dict[str, Any] = {"strategy": spec, "kill_switch": kill_switch}
         if account is not None:
             req["account"] = account
         if mcpt is not None:
             req["mcpt"] = mcpt
+        if external_series is not None:
+            req["external_series"] = external_series
         raw = json.dumps(req).encode("utf-8")
         return json.loads(self._call_bin(raw, vgbn_bytes, 2_097_152).decode("utf-8"))
 
@@ -321,17 +341,236 @@ class VagusClient:
         param_key: str,
         values: list[float],
         metric: str = "sharpe",
+        external_series: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        raw = json.dumps(
-            {
-                "strategy": spec,
-                "dataset": bars,
-                "param_key": param_key,
-                "values": values,
-                "metric": metric,
-            }
-        ).encode("utf-8")
-        return json.loads(self._call_bytes("vagus_sweep_json", raw, 131_072).decode("utf-8"))
+        req: dict[str, Any] = {
+            "strategy": spec,
+            "dataset": bars,
+            "param_key": param_key,
+            "values": values,
+            "metric": metric,
+        }
+        if external_series is not None:
+            req["external_series"] = external_series
+        return self._json_call("vagus_sweep_json", req, 131_072)
+
+    def eval_expr(
+        self,
+        dataset: list[dict[str, Any]],
+        expressions: list[dict[str, Any]],
+        external_series: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        req: dict[str, Any] = {"dataset": dataset, "expressions": expressions}
+        if external_series is not None:
+            req["external_series"] = external_series
+        return self._json_call("vagus_eval_expr_json", req, 1_048_576)
+
+    def run_signals(
+        self,
+        dataset: list[dict[str, Any]],
+        config: dict[str, Any],
+        entries: dict[str, Any] | None = None,
+        exits: dict[str, Any] | None = None,
+        short_entries: dict[str, Any] | None = None,
+        short_exits: dict[str, Any] | None = None,
+        external_series: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        req: dict[str, Any] = {"dataset": dataset, "config": config}
+        if entries is not None:
+            req["entries"] = entries
+        if exits is not None:
+            req["exits"] = exits
+        if short_entries is not None:
+            req["short_entries"] = short_entries
+        if short_exits is not None:
+            req["short_exits"] = short_exits
+        if external_series is not None:
+            req["external_series"] = external_series
+        return self._json_call("vagus_run_signals_json", req, 1_048_576)
+
+    def run_orders(
+        self,
+        dataset: list[dict[str, Any]],
+        orders: list[dict[str, Any]],
+        symbol: str | None = None,
+        initial_cash: float = 100_000.0,
+        fees_frac: float = 0.0,
+        slippage_frac: float = 0.0,
+        exec_price_mode: str = "close",
+        annualization_bars: float = 365.0,
+    ) -> dict[str, Any]:
+        req: dict[str, Any] = {
+            "dataset": dataset,
+            "orders": orders,
+            "initial_cash": initial_cash,
+            "fees_frac": fees_frac,
+            "slippage_frac": slippage_frac,
+            "exec_price_mode": exec_price_mode,
+            "annualization_bars": annualization_bars,
+        }
+        if symbol is not None:
+            req["symbol"] = symbol
+        return self._json_call("vagus_run_orders_json", req, 1_048_576)
+
+    def resample(
+        self,
+        dataset: list[dict[str, Any]],
+        target_tf: str = "1w",
+        align_to_base: bool = False,
+        expressions: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        req: dict[str, Any] = {
+            "dataset": dataset,
+            "target_tf": target_tf,
+            "align_to_base": align_to_base,
+        }
+        if expressions is not None:
+            req["expressions"] = expressions
+        return self._json_call("vagus_resample_json", req, 1_048_576)
+
+    def analytics(
+        self,
+        returns: list[float],
+        timestamps: list[int] | None = None,
+        benchmark: list[float] | None = None,
+        annualization_bars: float = 252.0,
+        rolling_window: int = 126,
+    ) -> dict[str, Any]:
+        req: dict[str, Any] = {
+            "returns": returns,
+            "annualization_bars": annualization_bars,
+            "rolling_window": rolling_window,
+        }
+        if timestamps is not None:
+            req["timestamps"] = timestamps
+        if benchmark is not None:
+            req["benchmark"] = benchmark
+        return self._json_call("vagus_analytics_json", req, 262_144)
+
+    def eval_weights(
+        self,
+        dataset: list[dict[str, Any]],
+        spec: dict[str, Any] | None = None,
+        root: dict[str, Any] | None = None,
+        external_series: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        req: dict[str, Any] = {"dataset": dataset}
+        if spec is not None:
+            req["strategy"] = spec
+        if root is not None:
+            req["root"] = root
+        if external_series is not None:
+            req["external_series"] = external_series
+        return self._json_call("vagus_eval_weights_json", req, 1_048_576)
+
+    def lob_replay(
+        self,
+        config: dict[str, Any],
+        events: list[dict[str, Any]],
+        actions: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        req: dict[str, Any] = {"config": config, "events": events, "actions": actions or []}
+        return self._json_call("vagus_lob_replay_json", req, 1_048_576)
+
+    def mcpt_curves(
+        self,
+        spec: dict[str, Any],
+        bars: list[dict[str, Any]],
+        method: str = "is_mcpt",
+        permutations: int = 100,
+        seed: int = 20260101,
+        block_size: int = 5,
+        metric: str = "sharpe",
+        alpha: float = 0.05,
+        max_sample_curves: int = 50,
+        train_bars: int = 500,
+        test_bars: int = 180,
+        step_bars: int = 180,
+        external_series: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        req: dict[str, Any] = {
+            "strategy": spec,
+            "dataset": bars,
+            "method": method,
+            "permutations": permutations,
+            "seed": seed,
+            "block_size": block_size,
+            "metric": metric,
+            "alpha": alpha,
+            "max_sample_curves": max_sample_curves,
+            "train_bars": train_bars,
+            "test_bars": test_bars,
+            "step_bars": step_bars,
+        }
+        if external_series is not None:
+            req["external_series"] = external_series
+        return self._json_call("vagus_mcpt_curves_json", req, 2_097_152)
+
+    def wfo(
+        self,
+        spec: dict[str, Any],
+        bars: list[dict[str, Any]],
+        param_key: str,
+        values: list[float],
+        train_bars: int = 500,
+        test_bars: int = 180,
+        step_bars: int = 180,
+        metric: str = "sharpe",
+        external_series: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        req: dict[str, Any] = {
+            "strategy": spec,
+            "dataset": bars,
+            "param_key": param_key,
+            "values": values,
+            "train_bars": train_bars,
+            "test_bars": test_bars,
+            "step_bars": step_bars,
+            "metric": metric,
+        }
+        if external_series is not None:
+            req["external_series"] = external_series
+        return self._json_call("vagus_wfo_json", req, 1_048_576)
+
+    def split_eval(
+        self,
+        spec: dict[str, Any],
+        bars: list[dict[str, Any]],
+        splitter: str = "is_oos",
+        train_bars: int | None = None,
+        test_bars: int | None = None,
+        step_bars: int | None = None,
+        min_train_bars: int | None = None,
+        folds: int | None = None,
+        purge_bars: int | None = None,
+        embargo_bars: int | None = None,
+        param1: int = 0,
+        param2: int = 0,
+        param3: int = 0,
+        external_series: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        req: dict[str, Any] = {
+            "strategy": spec,
+            "dataset": bars,
+            "splitter": splitter,
+            "param1": param1,
+            "param2": param2,
+            "param3": param3,
+        }
+        for key, val in (
+            ("train_bars", train_bars),
+            ("test_bars", test_bars),
+            ("step_bars", step_bars),
+            ("min_train_bars", min_train_bars),
+            ("folds", folds),
+            ("purge_bars", purge_bars),
+            ("embargo_bars", embargo_bars),
+        ):
+            if val is not None:
+                req[key] = val
+        if external_series is not None:
+            req["external_series"] = external_series
+        return self._json_call("vagus_split_eval_json", req, 1_048_576)
 
     def permute_bars(
         self,
@@ -341,16 +580,45 @@ class VagusClient:
         block_size: int = 5,
         mean_block_len: float = 10.0,
     ) -> dict[str, Any]:
-        raw = json.dumps(
+        return self._json_call(
+            "vagus_permute_bars_json",
             {
                 "dataset": dataset,
                 "method": method,
                 "seed": seed,
                 "block_size": block_size,
                 "mean_block_len": mean_block_len,
-            }
-        ).encode("utf-8")
-        return json.loads(self._call_bytes("vagus_permute_bars_json", raw, 2_097_152).decode("utf-8"))
+            },
+            2_097_152,
+        )
+
+    def cscv_pbo(
+        self,
+        trial_returns: list[list[float]],
+        n_blocks: int = 8,
+        annualization_bars: float = 252.0,
+    ) -> dict[str, Any]:
+        return self._json_call(
+            "vagus_cscv_pbo_json",
+            {
+                "trial_returns": trial_returns,
+                "n_blocks": n_blocks,
+                "annualization_bars": annualization_bars,
+            },
+            262_144,
+        )
+
+    def audit(
+        self,
+        spec: dict[str, Any],
+        bars: list[dict[str, Any]],
+        checks: list[dict[str, Any]],
+        external_series: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        req: dict[str, Any] = {"strategy": spec, "dataset": bars, "checks": checks}
+        if external_series is not None:
+            req["external_series"] = external_series
+        return self._json_call("vagus_audit_json", req, 262_144)
 
     def plan_rebalance(
         self,
@@ -375,8 +643,7 @@ class VagusClient:
             req["prices"] = prices
         if target_weights is not None:
             req["target_weights"] = target_weights
-        raw = json.dumps(req).encode("utf-8")
-        return json.loads(self._call_bytes("vagus_plan_json", raw, 131_072).decode("utf-8"))
+        return self._json_call("vagus_plan_json", req, 131_072)
 
     def render_dashboard_svg(
         self,
@@ -415,10 +682,18 @@ def run_backtest(
     account: dict[str, Any] | None = None,
     mcpt: dict[str, Any] | None = None,
     kill_switch: bool = False,
+    external_series: list[dict[str, Any]] | None = None,
     lib_path: str | Path | None = None,
 ) -> dict[str, Any]:
     with VagusClient(lib_path) as client:
-        return client.run_backtest(spec, bars, account=account, mcpt=mcpt, kill_switch=kill_switch)
+        return client.run_backtest(
+            spec,
+            bars,
+            account=account,
+            mcpt=mcpt,
+            kill_switch=kill_switch,
+            external_series=external_series,
+        )
 
 
 def run_backtest_bin(
@@ -427,10 +702,18 @@ def run_backtest_bin(
     account: dict[str, Any] | None = None,
     mcpt: dict[str, Any] | None = None,
     kill_switch: bool = False,
+    external_series: list[dict[str, Any]] | None = None,
     lib_path: str | Path | None = None,
 ) -> dict[str, Any]:
     with VagusClient(lib_path) as client:
-        return client.run_backtest_bin(spec, vgbn_bytes, account=account, mcpt=mcpt, kill_switch=kill_switch)
+        return client.run_backtest_bin(
+            spec,
+            vgbn_bytes,
+            account=account,
+            mcpt=mcpt,
+            kill_switch=kill_switch,
+            external_series=external_series,
+        )
 
 
 def parse_csv(csv_text: str, lib_path: str | Path | None = None) -> list[dict[str, Any]]:

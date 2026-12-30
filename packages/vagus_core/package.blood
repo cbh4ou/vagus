@@ -1,6 +1,6 @@
 Package {
     name: "vagus_core"
-    version: "0.1.0"
+    version: "0.3.0"
     caps: []
     deps: [Dep { name: "csv", source: .Blood }]
 }

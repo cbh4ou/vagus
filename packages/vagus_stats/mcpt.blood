@@ -58,47 +58,7 @@ fn score_from_returns(rets: [f64], annualization_bars: f64, metric: str) -> f64 
     vagus_signals.sharpe(rets, annualization_bars, 0.0)
 }
 
-// O(N log N) heapsort (worst-case guaranteed, zero extra allocations beyond output).
-fn sift_down(mut a: Vec<f64>, start: u64, end: u64) {
-    let root = start
-    loop () {
-        let left = root * 2 + 1
-        if (left > end) { break }
-        let swap_idx = root
-        if (a[swap_idx] < a[left]) { swap_idx = left }
-        let right = left + 1
-        if (right <= end && a[swap_idx] < a[right]) { swap_idx = right }
-        if (swap_idx == root) { break }
-        let tmp = a[root]
-        a[root] = a[swap_idx]
-        a[swap_idx] = tmp
-        root = swap_idx
-    }
-}
-
-fn sort_f64_asc(xs: [f64]) -> Vec<f64> {
-    let out: Vec<f64> = Vec.with_capacity(xs.len())
-    for x in xs {
-        out.push(vagus_core.finite_or(x, 0.0))
-    }
-    let n = out.len()
-    if (n <= 1) { return out }
-    let start: u64 = (n - 2) / 2
-    loop () {
-        sift_down(mut out, start, n - 1)
-        if (start == 0) { break }
-        start -= 1
-    }
-    let end: u64 = n - 1
-    while (end > 0) {
-        let tmp = out[end]
-        out[end] = out[0]
-        out[0] = tmp
-        end -= 1
-        sift_down(mut out, 0, end)
-    }
-    out
-}
+// Shared sorting helper delegated to vagus_core.sort_f64_asc.
 
 pub fn percentile_sorted(sorted: [f64], p: f64) -> f64 {
     let n = sorted.len()
@@ -145,132 +105,31 @@ pub fn build_histogram(scores: [f64], num_bins: u64) -> Vec<vagus_core.Histogram
     out
 }
 
-// Synchronized multi-asset bar permutation preserving cross-asset correlations
-// at every time step while destroying serial dependence (Masters MCPT).
-pub fn permute_series_synchronized(
-    series_list: [vagus_core.BarSeries],
-    seed: u64,
-    block_size: u64,
-) -> Vec<vagus_core.BarSeries> {
-    let n_syms = series_list.len()
-    if (n_syms == 0) { return [] }
-    let min_len = series_list[0].bars.len()
-    for i in 1u64..n_syms {
-        if (series_list[i].bars.len() < min_len) {
-            min_len = series_list[i].bars.len()
-        }
+fn copy_series_list(series_list: [vagus_core.BarSeries]) -> Vec<vagus_core.BarSeries> {
+    let copy: Vec<vagus_core.BarSeries> = []
+    for s in series_list {
+        copy.push(s.clone())
     }
-    if (min_len <= 2) {
-        let copy: Vec<vagus_core.BarSeries> = []
-        for s in series_list {
-            copy.push(s.clone())
-        }
-        return copy
-    }
-
-    // Build block permutation over relative return indices [0 .. n_steps) representing bars [1 .. min_len).
-    let n_steps = min_len - 1
-    let bs = if (block_size < 1) { 1 } else if (block_size > n_steps) { n_steps } else { block_size }
-    let n_blocks = (n_steps + bs - 1) / bs
-    let rng = vagus_core.rng_seeded(seed)
-    let block_order = rng.shuffle_indices(n_blocks)
-    let perm: Vec<u64> = Vec.with_capacity(n_steps)
-    for bi in block_order {
-        let start = bi * bs
-        let end = start + bs
-        if (end > n_steps) { end = n_steps }
-        for k in start..end {
-            perm.push(k)
-        }
-    }
-
-    let out: Vec<vagus_core.BarSeries> = Vec.with_capacity(n_syms)
-    for si in 0u64..n_syms {
-        let src = series_list[si]
-        let bars: Vec<vagus_core.Bar> = Vec.with_capacity(min_len)
-        // Bar 0 anchors the price level and timestamp.
-        bars.push(src.bars[0])
-        let prev_close = src.bars[0].close
-
-        for step in 0u64..n_steps {
-            let src_idx = perm[step] + 1
-            let orig_prev = src.bars[src_idx - 1]
-            let orig = src.bars[src_idx]
-            let ts_bar = src.bars[step + 1]
-
-            let r_oc = if (orig_prev.close > 0.0) { orig.open / orig_prev.close } else { 1.0 }
-            let r_cc = if (orig_prev.close > 0.0) { orig.close / orig_prev.close } else { 1.0 }
-            let r_hi = if (orig.close > 0.0) { orig.high / orig.close } else { 1.0 }
-            let r_lo = if (orig.close > 0.0) { orig.low / orig.close } else { 1.0 }
-
-            let new_open = vagus_core.max_f64(prev_close * r_oc, 1e-6)
-            let new_close = vagus_core.max_f64(prev_close * r_cc, 1e-6)
-            let hi_cand = new_close * r_hi
-            let lo_cand = new_close * r_lo
-            let new_high = vagus_core.max_f64(hi_cand, vagus_core.max_f64(new_open, new_close))
-            let new_low = vagus_core.max_f64(vagus_core.min_f64(lo_cand, vagus_core.min_f64(new_open, new_close)), 1e-6)
-
-            bars.push(vagus_core.Bar {
-                open_ts_ns: ts_bar.open_ts_ns,
-                close_ts_ns: ts_bar.close_ts_ns,
-                open: new_open,
-                high: new_high,
-                low: new_low,
-                close: new_close,
-                volume: orig.volume,
-                funding_rate_bps: orig.funding_rate_bps,
-            })
-            prev_close = new_close
-        }
-
-        out.push(vagus_core.BarSeries {
-            symbol: src.symbol.clone(),
-            asset_class: src.asset_class.clone(),
-            timeframe: src.timeframe.clone(),
-            bars: bars,
-        })
-    }
-    out
+    copy
 }
 
-// Synchronized multi-asset Politis-Romano (1994) stationary bootstrap.
-// Preserves both contemporaneous cross-asset correlations and volatility
-// clustering / serial dependence via geometric block lengths (mean = mean_block_len).
-pub fn stationary_bootstrap_series(
-    series_list: [vagus_core.BarSeries],
-    seed: u64,
-    mean_block_len: f64,
-) -> Vec<vagus_core.BarSeries> {
-    let n_syms = series_list.len()
-    if (n_syms == 0) { return [] }
+fn min_series_len(series_list: [vagus_core.BarSeries]) -> u64 {
     let min_len = series_list[0].bars.len()
-    for i in 1u64..n_syms {
+    for i in 1u64..series_list.len() {
         if (series_list[i].bars.len() < min_len) {
             min_len = series_list[i].bars.len()
         }
     }
-    if (min_len <= 2) {
-        let copy: Vec<vagus_core.BarSeries> = []
-        for s in series_list {
-            copy.push(s.clone())
-        }
-        return copy
-    }
+    min_len
+}
 
+fn apply_index_map_series(
+    series_list: [vagus_core.BarSeries],
+    idx_seq: [u64],
+    min_len: u64,
+) -> Vec<vagus_core.BarSeries> {
+    let n_syms = series_list.len()
     let n_steps = min_len - 1
-    let p = vagus_core.clamp_f64(1.0 / vagus_core.max_f64(mean_block_len, 1.0), 1e-6, 1.0)
-    let rng = vagus_core.rng_seeded(seed)
-    let idx_seq: Vec<u64> = Vec.with_capacity(n_steps)
-    let cur = rng.below(n_steps)
-    for _step in 0u64..n_steps {
-        idx_seq.push(cur)
-        if (rng.next_f64() < p) {
-            cur = rng.below(n_steps)
-        } else {
-            cur = (cur + 1) % n_steps
-        }
-    }
-
     let out: Vec<vagus_core.BarSeries> = Vec.with_capacity(n_syms)
     for si in 0u64..n_syms {
         let src = series_list[si]
@@ -319,23 +178,60 @@ pub fn stationary_bootstrap_series(
     out
 }
 
-fn slice_series_range(series_list: [vagus_core.BarSeries], start_idx: u64, end_idx: u64) -> Vec<vagus_core.BarSeries> {
-    let out: Vec<vagus_core.BarSeries> = Vec.with_capacity(series_list.len())
-    for s in series_list {
-        let hi = if (end_idx < s.bars.len()) { end_idx } else { s.bars.len() }
-        let lo = if (start_idx < hi) { start_idx } else { hi }
-        let bars: Vec<vagus_core.Bar> = Vec.with_capacity(hi - lo)
-        for i in lo..hi {
-            bars.push(s.bars[i])
+// Synchronized multi-asset bar permutation preserving cross-asset correlations
+// at every time step while destroying serial dependence (Masters MCPT).
+pub fn permute_series_synchronized(
+    series_list: [vagus_core.BarSeries],
+    seed: u64,
+    block_size: u64,
+) -> Vec<vagus_core.BarSeries> {
+    if (series_list.is_empty()) { return [] }
+    let min_len = min_series_len(series_list)
+    if (min_len <= 2) { return copy_series_list(series_list) }
+
+    let n_steps = min_len - 1
+    let bs = if (block_size < 1) { 1 } else if (block_size > n_steps) { n_steps } else { block_size }
+    let n_blocks = (n_steps + bs - 1) / bs
+    let rng = vagus_core.rng_seeded(seed)
+    let block_order = rng.shuffle_indices(n_blocks)
+    let perm: Vec<u64> = Vec.with_capacity(n_steps)
+    for bi in block_order {
+        let start = bi * bs
+        let end = start + bs
+        if (end > n_steps) { end = n_steps }
+        for k in start..end {
+            perm.push(k)
         }
-        out.push(vagus_core.BarSeries {
-            symbol: s.symbol.clone(),
-            asset_class: s.asset_class.clone(),
-            timeframe: s.timeframe.clone(),
-            bars: bars,
-        })
     }
-    out
+    apply_index_map_series(series_list, perm.view_of(), min_len)
+}
+
+// Synchronized multi-asset Politis-Romano (1994) stationary bootstrap.
+// Preserves both contemporaneous cross-asset correlations and volatility
+// clustering / serial dependence via geometric block lengths (mean = mean_block_len).
+pub fn stationary_bootstrap_series(
+    series_list: [vagus_core.BarSeries],
+    seed: u64,
+    mean_block_len: f64,
+) -> Vec<vagus_core.BarSeries> {
+    if (series_list.is_empty()) { return [] }
+    let min_len = min_series_len(series_list)
+    if (min_len <= 2) { return copy_series_list(series_list) }
+
+    let n_steps = min_len - 1
+    let p = vagus_core.clamp_f64(1.0 / vagus_core.max_f64(mean_block_len, 1.0), 1e-6, 1.0)
+    let rng = vagus_core.rng_seeded(seed)
+    let idx_seq: Vec<u64> = Vec.with_capacity(n_steps)
+    let cur = rng.below(n_steps)
+    for _step in 0u64..n_steps {
+        idx_seq.push(cur)
+        if (rng.next_f64() < p) {
+            cur = rng.below(n_steps)
+        } else {
+            cur = (cur + 1) % n_steps
+        }
+    }
+    apply_index_map_series(series_list, idx_seq.view_of(), min_len)
 }
 
 pub fn compute_bootstrap_ci(
@@ -357,7 +253,7 @@ pub fn compute_bootstrap_ci(
         }
         draws.push(score_from_returns(sample.view_of(), annualization_bars, metric))
     }
-    let sorted = sort_f64_asc(draws.view_of())
+    let sorted = vagus_core.sort_f64_asc(draws.view_of())
     (percentile_sorted(sorted.view_of(), 0.025), percentile_sorted(sorted.view_of(), 0.975))
 }
 
@@ -389,18 +285,18 @@ pub fn compute_block_bootstrap_ci(
         }
         draws.push(score_from_returns(sample.view_of(), annualization_bars, metric))
     }
-    let sorted = sort_f64_asc(draws.view_of())
+    let sorted = vagus_core.sort_f64_asc(draws.view_of())
     (percentile_sorted(sorted.view_of(), 0.025), percentile_sorted(sorted.view_of(), 0.975))
 }
 
-pub fn compute_walk_forward(
+pub fn compute_walk_forward_mv(
     spec: vagus_core.StrategySpec,
-    series_list: [vagus_core.BarSeries],
+    src_m: vagus_engine.MarketView,
     train_bars: u64,
     test_bars: u64,
     step_bars: u64,
 ) -> vagus_core.WalkForwardSummary {
-    if (series_list.is_empty() || test_bars < 2) {
+    if (src_m.n_syms == 0 || src_m.n_bars == 0 || test_bars < 2) {
         return vagus_core.WalkForwardSummary {
             fold_count: 0,
             mean_oos_return_frac: 0.0,
@@ -409,10 +305,8 @@ pub fn compute_walk_forward(
             folds: [],
         }
     }
-    let min_len = series_list[0].bars.len()
-    for i in 1u64..series_list.len() {
-        if (series_list[i].bars.len() < min_len) { min_len = series_list[i].bars.len() }
-    }
+    let root = vagus_engine.compile_strategy_spec(spec)
+    let min_len = src_m.n_bars
     let step = if (step_bars < 1) { test_bars } else { step_bars }
     let folds: Vec<vagus_core.WalkForwardFold> = []
     let sum_ret = 0.0
@@ -426,8 +320,8 @@ pub fn compute_walk_forward(
         let tr_end = cursor + train_bars
         let te_start = tr_end
         let te_end = te_start + test_bars
-        let oos_slice = slice_series_range(series_list, te_start, te_end)
-        let oos_res = vagus_engine.run_backtest(spec, oos_slice.view_of())
+        let oos_m = vagus_engine.slice_market_view(src_m, te_start, te_end)
+        let oos_res = vagus_engine.run_backtest_ast_mv(spec, root, oos_m)
         let r = oos_res.metrics.total_return_frac
         let sr = oos_res.metrics.sharpe
         if (r > 0.0) { pos_folds += 1 }
@@ -466,10 +360,18 @@ pub fn compute_walk_forward(
     }
 }
 
-@overflow(wrap)
-fn mix_trial_seed(seed: u64, idx: u64) -> u64 {
-    seed + (idx + 1) * 0x9e3779b97f4a7c15
+pub fn compute_walk_forward(
+    spec: vagus_core.StrategySpec,
+    series_list: [vagus_core.BarSeries],
+    train_bars: u64,
+    test_bars: u64,
+    step_bars: u64,
+) -> vagus_core.WalkForwardSummary {
+    let m = vagus_engine.build_market_view(series_list)
+    compute_walk_forward_mv(spec, m, train_bars, test_bars, step_bars)
 }
+
+// Trial seed mixer delegated to vagus_core.mix_seed.
 
 pub fn run_is_mcpt(
     spec: vagus_core.StrategySpec,
@@ -480,65 +382,9 @@ pub fn run_is_mcpt(
     metric: str,
     alpha: f64,
 ) -> vagus_core.McptResult {
-    let n_perms = if (permutations < 1) { 1 } else { permutations }
-    let bs = if (block_size < 1) { 1 } else { block_size }
-    let a = if (alpha > 0.0 && alpha < 1.0) { alpha } else { 0.05 }
-
     let root = vagus_engine.compile_strategy_spec(spec)
     let src_m = vagus_engine.build_market_view(series_list)
-    let dst_m = vagus_engine.market_view_clone_shape(src_m)
-    let obs_res = vagus_engine.run_backtest_ast(spec, root, series_list)
-    let observed = extract_metric(obs_res, metric)
-    let obs_rets = bar_returns_from_result(obs_res)
-    let obs_sr_per_bar = if (spec.annualization_bars > 0.0) {
-        obs_res.metrics.sharpe / std.f64.sqrt(spec.annualization_bars)
-    } else {
-        0.0
-    }
-    let sk = vagus_signals.skewness(obs_rets.view_of())
-    let ek = vagus_signals.excess_kurtosis(obs_rets.view_of())
-    let dsr = vagus_signals.deflated_sharpe(obs_sr_per_bar, n_perms + 1, obs_rets.len(), sk, ek)
-    let (ci_lo, ci_hi) = compute_bootstrap_ci(obs_rets.view_of(), spec.annualization_bars, 200, seed ^ 0x5bd1e995, metric)
-
-    let null_scores: Vec<f64> = Vec.with_capacity(n_perms)
-    let exceed: u64 = 0
-    for i in 0u64..n_perms {
-        let trial_seed = mix_trial_seed(seed, i)
-        vagus_engine.permute_market_view_into(src_m, mut dst_m, trial_seed, bs)
-        let sc = vagus_engine.run_backtest_score_only(spec, root, dst_m, metric)
-        null_scores.push(sc)
-        if (sc >= observed) { exceed += 1 }
-    }
-
-    let sorted = sort_f64_asc(null_scores.view_of())
-    let p_val = (exceed + 1).to_f64() / (n_perms + 1).to_f64()
-    let hist = build_histogram(null_scores.view_of(), 12)
-
-    vagus_core.McptResult {
-        schema_version: vagus_core.SCHEMA_VERSION,
-        strategy_id: spec.id.clone(),
-        method: if (bs > 1) { "block_bootstrap" } else { "bar_return_perm" },
-        metric: metric.clone(),
-        seed: seed,
-        permutations: n_perms,
-        block_size: bs,
-        observed_score: observed,
-        null_mean: vagus_signals.mean(null_scores.view_of()),
-        null_std: vagus_signals.stddev(null_scores.view_of(), true),
-        null_p50: percentile_sorted(sorted.view_of(), 0.50),
-        null_p95: percentile_sorted(sorted.view_of(), 0.95),
-        null_p99: percentile_sorted(sorted.view_of(), 0.99),
-        exceed_count: exceed,
-        p_value: p_val,
-        deflated_sharpe: dsr,
-        ci_lower_95: ci_lo,
-        ci_upper_95: ci_hi,
-        passed: p_val < a,
-        alpha: a,
-        null_scores_sample: null_scores,
-        histogram: hist,
-        wf_summary: .None,
-    }
+    run_is_mcpt_mv(spec, root, src_m, permutations, seed, block_size, metric, alpha)
 }
 
 @derive(std.Json)
@@ -556,9 +402,9 @@ pub struct McptCurveBands {
 
 // Runs the exact same deterministic permutations as run_is_mcpt while capturing
 // per-bar percentile fan bands (p05/p25/p50/p75/p95) and up to max_sample_curves paths.
-pub fn run_is_mcpt_with_curves(
+pub fn run_is_mcpt_with_curves_mv(
     spec: vagus_core.StrategySpec,
-    series_list: [vagus_core.BarSeries],
+    src_m: vagus_engine.MarketView,
     permutations: u64,
     seed: u64,
     block_size: u64,
@@ -571,7 +417,6 @@ pub fn run_is_mcpt_with_curves(
     let a = if (alpha > 0.0 && alpha < 1.0) { alpha } else { 0.05 }
 
     let root = vagus_engine.compile_strategy_spec(spec)
-    let src_m = vagus_engine.build_market_view(series_list)
     let n_bars = src_m.n_bars
     let dst_m = vagus_engine.market_view_clone_shape(src_m)
     let obs_res = vagus_engine.run_backtest_ast_mv(spec, root, src_m)
@@ -582,27 +427,15 @@ pub fn run_is_mcpt_with_curves(
         obs_curve.push(pt.equity)
     }
 
-    let obs_sr_per_bar = if (spec.annualization_bars > 0.0) {
-        obs_res.metrics.sharpe / std.f64.sqrt(spec.annualization_bars)
-    } else {
-        0.0
-    }
-    let sk = vagus_signals.skewness(obs_rets.view_of())
-    let ek = vagus_signals.excess_kurtosis(obs_rets.view_of())
-    let dsr = vagus_signals.deflated_sharpe(obs_sr_per_bar, n_perms + 1, obs_rets.len(), sk, ek)
-    let (ci_lo, ci_hi) = compute_bootstrap_ci(obs_rets.view_of(), spec.annualization_bars, 200, seed ^ 0x5bd1e995, metric)
-
     let null_scores: Vec<f64> = Vec.with_capacity(n_perms)
-    let exceed: u64 = 0
     // Flat matrix [perm_idx * n_bars + t] for cache-friendly fan-band extraction.
     let all_curves: Vec<f64> = Vec.filled(n_perms * n_bars, 0.0)
     let tmp_curve: Vec<f64> = Vec.filled(n_bars, 0.0)
     for i in 0u64..n_perms {
-        let trial_seed = mix_trial_seed(seed, i)
+        let trial_seed = vagus_core.mix_seed(seed, i)
         vagus_engine.permute_market_view_into(src_m, mut dst_m, trial_seed, bs)
         let sc = vagus_engine.run_backtest_score_and_curve(spec, root, dst_m, metric, mut tmp_curve)
         null_scores.push(sc)
-        if (sc >= observed) { exceed += 1 }
         let base = i * n_bars
         for t in 0u64..n_bars {
             all_curves[base + t] = tmp_curve[t]
@@ -619,7 +452,7 @@ pub fn run_is_mcpt_with_curves(
         for i in 0u64..n_perms {
             col[i] = all_curves[i * n_bars + t]
         }
-        let s_col = sort_f64_asc(col.view_of())
+        let s_col = vagus_core.sort_f64_asc(col.view_of())
         p05.push(percentile_sorted(s_col.view_of(), 0.05))
         p25.push(percentile_sorted(s_col.view_of(), 0.25))
         p50.push(percentile_sorted(s_col.view_of(), 0.50))
@@ -641,35 +474,11 @@ pub fn run_is_mcpt_with_curves(
         }
     }
 
-    let sorted = sort_f64_asc(null_scores.view_of())
-    let p_val = (exceed + 1).to_f64() / (n_perms + 1).to_f64()
-    let hist = build_histogram(null_scores.view_of(), 12)
-
-    let mcpt_res = vagus_core.McptResult {
-        schema_version: vagus_core.SCHEMA_VERSION,
-        strategy_id: spec.id.clone(),
-        method: if (bs > 1) { "block_bootstrap" } else { "bar_return_perm" },
-        metric: metric.clone(),
-        seed: seed,
-        permutations: n_perms,
-        block_size: bs,
-        observed_score: observed,
-        null_mean: vagus_signals.mean(null_scores.view_of()),
-        null_std: vagus_signals.stddev(null_scores.view_of(), true),
-        null_p50: percentile_sorted(sorted.view_of(), 0.50),
-        null_p95: percentile_sorted(sorted.view_of(), 0.95),
-        null_p99: percentile_sorted(sorted.view_of(), 0.99),
-        exceed_count: exceed,
-        p_value: p_val,
-        deflated_sharpe: dsr,
-        ci_lower_95: ci_lo,
-        ci_upper_95: ci_hi,
-        passed: p_val < a,
-        alpha: a,
-        null_scores_sample: null_scores,
-        histogram: hist,
-        wf_summary: .None,
-    }
+    let mcpt_res = finalize_is_mcpt(
+        spec.id, observed, obs_rets.view_of(), spec.annualization_bars,
+        obs_res.metrics.sharpe, move null_scores, n_perms, seed, bs,
+        metric, a, .None,
+    )
     let bands = McptCurveBands {
         n_bars: n_bars,
         timestamps: src_m.timestamps.clone(),
@@ -684,9 +493,23 @@ pub fn run_is_mcpt_with_curves(
     (mcpt_res, bands)
 }
 
-pub fn run_wf_mcpt(
+pub fn run_is_mcpt_with_curves(
     spec: vagus_core.StrategySpec,
     series_list: [vagus_core.BarSeries],
+    permutations: u64,
+    seed: u64,
+    block_size: u64,
+    metric: str,
+    alpha: f64,
+    max_sample_curves: u64,
+) -> (vagus_core.McptResult, McptCurveBands) {
+    let src_m = vagus_engine.build_market_view(series_list)
+    run_is_mcpt_with_curves_mv(spec, src_m, permutations, seed, block_size, metric, alpha, max_sample_curves)
+}
+
+pub fn run_wf_mcpt_mv(
+    spec: vagus_core.StrategySpec,
+    src_m: vagus_engine.MarketView,
     permutations: u64,
     seed: u64,
     train_bars: u64,
@@ -698,61 +521,43 @@ pub fn run_wf_mcpt(
     let n_perms = if (permutations < 1) { 1 } else { permutations }
     let a = if (alpha > 0.0 && alpha < 1.0) { alpha } else { 0.05 }
 
-    let obs_wf = compute_walk_forward(spec, series_list, train_bars, test_bars, step_bars)
+    let root = vagus_engine.compile_strategy_spec(spec)
+    let obs_wf = compute_walk_forward_mv(spec, src_m, train_bars, test_bars, step_bars)
     let observed = if (metric == "total_return_frac") { obs_wf.mean_oos_return_frac } else { obs_wf.mean_oos_sharpe }
 
-    let obs_res = vagus_engine.run_backtest(spec, series_list)
+    let obs_res = vagus_engine.run_backtest_ast_mv(spec, root, src_m)
     let obs_rets = bar_returns_from_result(obs_res)
-    let obs_sr_per_bar = if (spec.annualization_bars > 0.0) {
-        obs_wf.mean_oos_sharpe / std.f64.sqrt(spec.annualization_bars)
-    } else {
-        0.0
-    }
-    let sk = vagus_signals.skewness(obs_rets.view_of())
-    let ek = vagus_signals.excess_kurtosis(obs_rets.view_of())
-    let dsr = vagus_signals.deflated_sharpe(obs_sr_per_bar, n_perms + 1, obs_rets.len(), sk, ek)
-    let (ci_lo, ci_hi) = compute_bootstrap_ci(obs_rets.view_of(), spec.annualization_bars, 200, seed ^ 0x27d4eb2d, metric)
 
+    let dst_m = vagus_engine.market_view_clone_shape(src_m)
     let null_scores: Vec<f64> = Vec.with_capacity(n_perms)
-    let exceed: u64 = 0
     for i in 0u64..n_perms {
-        let trial_seed = mix_trial_seed(seed, i)
-        let perm_series = permute_series_synchronized(series_list, trial_seed, 1)
-        let wf = compute_walk_forward(spec, perm_series.view_of(), train_bars, test_bars, step_bars)
+        let trial_seed = vagus_core.mix_seed(seed, i)
+        vagus_engine.permute_market_view_into(src_m, mut dst_m, trial_seed, 1)
+        let wf = compute_walk_forward_mv(spec, dst_m, train_bars, test_bars, step_bars)
         let sc = if (metric == "total_return_frac") { wf.mean_oos_return_frac } else { wf.mean_oos_sharpe }
         null_scores.push(sc)
-        if (sc >= observed) { exceed += 1 }
     }
 
-    let sorted = sort_f64_asc(null_scores.view_of())
-    let p_val = (exceed + 1).to_f64() / (n_perms + 1).to_f64()
-    let hist = build_histogram(null_scores.view_of(), 12)
+    finalize_is_mcpt(
+        spec.id, observed, obs_rets.view_of(), spec.annualization_bars,
+        obs_wf.mean_oos_sharpe, move null_scores, n_perms, seed, 1,
+        metric, a, .Some(obs_wf),
+    )
+}
 
-    vagus_core.McptResult {
-        schema_version: vagus_core.SCHEMA_VERSION,
-        strategy_id: spec.id.clone(),
-        method: "bar_return_perm",
-        metric: metric.clone(),
-        seed: seed,
-        permutations: n_perms,
-        block_size: 1,
-        observed_score: observed,
-        null_mean: vagus_signals.mean(null_scores.view_of()),
-        null_std: vagus_signals.stddev(null_scores.view_of(), true),
-        null_p50: percentile_sorted(sorted.view_of(), 0.50),
-        null_p95: percentile_sorted(sorted.view_of(), 0.95),
-        null_p99: percentile_sorted(sorted.view_of(), 0.99),
-        exceed_count: exceed,
-        p_value: p_val,
-        deflated_sharpe: dsr,
-        ci_lower_95: ci_lo,
-        ci_upper_95: ci_hi,
-        passed: p_val < a,
-        alpha: a,
-        null_scores_sample: null_scores,
-        histogram: hist,
-        wf_summary: .Some(obs_wf),
-    }
+pub fn run_wf_mcpt(
+    spec: vagus_core.StrategySpec,
+    series_list: [vagus_core.BarSeries],
+    permutations: u64,
+    seed: u64,
+    train_bars: u64,
+    test_bars: u64,
+    step_bars: u64,
+    metric: str,
+    alpha: f64,
+) -> vagus_core.McptResult {
+    let src_m = vagus_engine.build_market_view(series_list)
+    run_wf_mcpt_mv(spec, src_m, permutations, seed, train_bars, test_bars, step_bars, metric, alpha)
 }
 
 pub fn rollup_attribution(res: vagus_core.BacktestResult) -> vagus_core.Attribution {

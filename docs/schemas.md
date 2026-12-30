@@ -1,442 +1,182 @@
-# Vagus Canonical JSON Contract Schemas (`v1`)
+# Vagus Canonical JSON Contract Schemas (`v1`, Vagus `0.3.0`)
 
-All packages (`vagus_core`, `vagus_signals`, `vagus_risk`, `vagus_engine`, `vagus_stats`, `vagus_report`, `vagus_abi`, `vagus_cli`, `vagus_server`, `vagus_mcp`) serialize and deserialize the **exact** field names, units, and types defined here using `@derive(std.Json)`.
+Single canonical wire contract serialized via `@derive(std.Json)` across all 13 Blood packages (`vagus_{core,signals,risk,engine,stats,report,lob,audit,rpc,abi,cli,server,mcp}`).
 
 ## Global Conventions
 
 - **Schema version:** `"schema_version": "1.0"` on top-level specs and results.
-- **Field naming:** `snake_case`.
-- **Timestamps:** `i64` UTC epoch nanoseconds (`ts_ns`, `open_ts_ns`, `close_ts_ns`, `as_of_ts_ns`).
-  - *JS/Wasm note:* 2026 nanosecond timestamps (`~1.79e18`) exceed `Number.MAX_SAFE_INTEGER`. Use `BigInt` or lossless JSON parsers in JavaScript clients.
-- **Ratios & percentages:**
-  - `*_frac`: dimensionless fraction (e.g., `0.15` = 15%, `1.0` = 100%).
-  - `*_bps`: basis points (e.g., `5.0` = 0.05% = 5 bps).
-- **Money & prices:** `f64` denominated in `quote_currency` (default `"USD"`). All floats must be finite (`!is_nan && !is_infinite`).
-- **Signed positions / deltas:** Positive = long/buy, negative = short/sell, `0.0` = flat.
-- **Canonical enum wire strings:** `snake_case` (or documented explicitly per enum).
+- **Field naming:** `snake_case`. Floats (`f64`) must be finite; `*_frac` are dimensionless ratios (`0.15` = 15%); `*_bps` are basis points (`5.0` = 0.05%).
+- **Timestamps:** `i64` UTC epoch nanoseconds (`~1.79e18` exceeds JS `Number.MAX_SAFE_INTEGER` — parse with `BigInt` in JS/Wasm clients).
+- **Signed quantities:** Positive = long/buy, negative = short/sell, `0.0` = flat.
+- **Optional fields:** Default-valued `@derive(std.Json)` fields remain backward-compatible with minimal v1.0 payloads.
 
 ---
 
-## 1. `StrategySpec`
+## 1. `StrategySpec` & `SleeveSpec`
 
-Defines a multi-sleeve strategy configuration.
+Full runnable examples live in [`examples/presets/`](../examples/presets/README.md) (e.g., [`tradfi_dual_momentum.json`](../examples/presets/tradfi_dual_momentum.json)).
 
-| Field | Type | Required | Description / Invariant |
+| Field | Type | Req | Notes / Invariant |
 | --- | --- | --- | --- |
 | `schema_version` | `str` | yes | `"1.0"` |
-| `id` | `str` | yes | Stable identifier (`[a-z0-9_-]+`) |
-| `name` | `str` | yes | Human-readable display name |
-| `timeframe` | `str` | yes | Bar cadence (e.g. `"1m"`, `"5m"`, `"15m"`, `"1h"`, `"4h"`, `"1d"`) |
-| `annualization_bars` | `f64` | yes | Bars per year (`365*24=8760` for crypto `1h`, `252` for TradFi `1d`, etc.) |
-| `initial_equity` | `f64` | yes | Starting capital in quote currency (`> 0`) |
+| `id`, `name` | `str` | yes | Stable `[a-z0-9_-]+` ID and display name |
+| `timeframe` | `str` | yes | `"1m"`, `"5m"`, `"15m"`, `"1h"`, `"4h"`, `"1d"`, `"1w"` |
+| `annualization_bars` | `f64` | yes | e.g. `365.0` (crypto `1d`), `252.0` (ETF `1d`) |
+| `initial_equity` | `f64` | yes | Starting capital (`> 0`) |
 | `quote_currency` | `str` | yes | e.g. `"USD"`, `"USDC"` |
-| `rebalance_every_bars` | `u64` | yes | Minimum bar interval between rebalances (`>= 1`) |
+| `rebalance_every_bars` | `u64` | yes | Minimum bars between rebalances (`>= 1`) |
 | `fill_timing` | `str` | yes | `"next_open"` \| `"next_close"` |
 | `slippage_bps` | `f64` | yes | One-way slippage penalty in bps (`>= 0`) |
-| `sleeves` | `Vec<SleeveSpec>` | yes | Non-empty list of independent strategy sleeves |
-| `risk` | `RiskConfig` | yes | Portfolio-level risk governor config |
-| `venues` | `Vec<VenueRules>` | yes | Execution & fee rules keyed by `symbol` (or `default` fallback) |
+| `sleeves` | `Vec<SleeveSpec>` | yes | Non-empty sleeve list |
+| `risk` | `RiskConfig` | yes | Portfolio risk governor configuration |
+| `venues` | `Vec<VenueRules>` | yes | Per-symbol rules (with `"*"` fallback) |
+| `root` | raw JSON `str` | no | Optional nested `StrategyNode` AST override (`omit_empty`) |
 
-### `SleeveSpec`
-
-| Field | Type | Required | Description / Invariant |
-| --- | --- | --- | --- |
-| `id` | `str` | yes | Unique sleeve ID within strategy |
-| `name` | `str` | yes | Display name |
-| `kind` | `str` | yes | `"trend_ema"` \| `"breakout_donchian"` \| `"mean_rev_rsi"` \| `"vol_carry"` \| `"buy_and_hold"` \| `"custom"` |
-| `asset_class` | `str` | yes | `"crypto_perp"` \| `"crypto_spot"` \| `"equity"` \| `"etf"` \| `"fx"` \| `"commodity"` |
-| `symbols` | `Vec<str>` | yes | Non-empty list of traded symbols |
-| `weight_frac` | `f64` | yes | Target capital allocation (`>= 0`, sum across enabled sleeves `<= max_gross_leverage` or normalized) |
-| `enabled` | `bool` | yes | Toggle without removing config |
-| `params` | `Vec<ParamKV>` | yes | Ordered key/value parameters (`key: str`, `value: f64`) to avoid unseeded maps |
-
-```json
-{
-  "schema_version": "1.0",
-  "id": "vagus_demo_balanced",
-  "name": "Balanced TradFi + Crypto Demo",
-  "timeframe": "1d",
-  "annualization_bars": 252.0,
-  "initial_equity": 100000.0,
-  "quote_currency": "USD",
-  "rebalance_every_bars": 1,
-  "fill_timing": "next_open",
-  "slippage_bps": 4.0,
-  "sleeves": [
-    {
-      "id": "crypto_trend",
-      "name": "Crypto EMA Trend",
-      "kind": "trend_ema",
-      "asset_class": "crypto_perp",
-      "symbols": ["BTC-PERP", "ETH-PERP"],
-      "weight_frac": 0.4,
-      "enabled": true,
-      "params": [
-        { "key": "fast_len", "value": 12.0 },
-        { "key": "slow_len", "value": 48.0 }
-      ]
-    },
-    {
-      "id": "equity_breakout",
-      "name": "ETF Donchian Breakout",
-      "kind": "breakout_donchian",
-      "asset_class": "etf",
-      "symbols": ["SPY", "GLD"],
-      "weight_frac": 0.6,
-      "enabled": true,
-      "params": [
-        { "key": "entry_len", "value": 20.0 },
-        { "key": "exit_len", "value": 10.0 }
-      ]
-    }
-  ],
-  "risk": {
-    "max_gross_leverage": 1.5,
-    "max_net_leverage": 1.0,
-    "max_symbol_weight_frac": 0.35,
-    "max_sleeve_weight_frac": 0.65,
-    "target_annual_vol_frac": 0.15,
-    "vol_lookback_bars": 20,
-    "max_drawdown_halt_frac": 0.2,
-    "drawdown_throttle_start_frac": 0.1,
-    "drawdown_throttle_min_scale": 0.25,
-    "max_turnover_frac_per_bar": 0.5,
-    "min_trade_notional": 100.0
-  },
-  "venues": [
-    {
-      "symbol": "BTC-PERP",
-      "venue": "perp_sim",
-      "asset_class": "crypto_perp",
-      "allow_short": true,
-      "tick_size": 0.1,
-      "lot_size": 0.001,
-      "min_qty": 0.001,
-      "min_notional": 10.0,
-      "maker_fee_bps": 2.0,
-      "taker_fee_bps": 5.0,
-      "max_leverage": 5.0,
-      "funding_interval_hours": 8
-    }
-  ]
-}
-```
+**`SleeveSpec`:** `id: str`, `name: str`, `kind: str` (`"trend_ema"` \| `"breakout_donchian"` \| `"mean_rev_rsi"` \| `"vol_carry"` \| `"buy_and_hold"` \| `"custom"`), `asset_class: str` (`"crypto_perp"` \| `"crypto_spot"` \| `"equity"` \| `"etf"` \| `"fx"` \| `"commodity"`), `symbols: Vec<str>`, `weight_frac: f64`, `enabled: bool`, `params: Vec<{ key: str, value: f64 }>`.
 
 ---
 
-## 2. `BarSeries`
+## 2. `BarSeries`, `Bar` & `ExternalSeries`
 
-Strictly ascending OHLCV(+funding) bar history for one symbol.
+**`BarSeries`:** `symbol: str`, `asset_class: str`, `timeframe: str`, `bars: Vec<Bar>` (strictly ascending `open_ts_ns`/`close_ts_ns`).
 
-| Field | Type | Required | Description / Invariant |
-| --- | --- | --- | --- |
-| `symbol` | `str` | yes | Instrument symbol (e.g. `"BTC-PERP"`, `"SPY"`) |
-| `asset_class` | `str` | yes | Matches `VenueRules.asset_class` |
-| `timeframe` | `str` | yes | Bar cadence (e.g. `"1h"`, `"1d"`) |
-| `bars` | `Vec<Bar>` | yes | Strictly ascending by `open_ts_ns` and `close_ts_ns` |
+| `Bar` Field | Type | Invariant |
+| --- | --- | --- |
+| `open_ts_ns`, `close_ts_ns` | `i64` | UTC epoch ns, `open_ts_ns < close_ts_ns` |
+| `open`, `high`, `low`, `close` | `f64` | `0 < low <= open, close <= high` |
+| `volume` | `f64` | `>= 0` (base asset units) |
+| `funding_rate_bps` | `f64` | Charged to longs per bar (`0.0` for spot/TradFi) |
 
-### `Bar`
+**`ExternalSeries`** (aligned macro/cycle/on-chain series co-permuted in MCPT & audits):
 
-| Field | Type | Required | Description / Invariant |
-| --- | --- | --- | --- |
-| `open_ts_ns` | `i64` | yes | Bar open UTC epoch ns (`< close_ts_ns`) |
-| `close_ts_ns` | `i64` | yes | Bar close UTC epoch ns (decision timestamp) |
-| `open` | `f64` | yes | `> 0`, finite |
-| `high` | `f64` | yes | `>= max(open, close)` and `>= low` |
-| `low` | `f64` | yes | `> 0`, `<= min(open, close)` |
-| `close` | `f64` | yes | `> 0`, finite |
-| `volume` | `f64` | yes | `>= 0`, finite (base asset units) |
-| `funding_rate_bps` | `f64` | yes | Funding charged to longs in bps for this bar (`0.0` for spot/TradFi) |
+| Field | Type | Notes |
+| --- | --- | --- |
+| `name` | `str` | Feature identifier (e.g. `"DXY"`, `"VIX"`, `"FED_RATE"`) |
+| `timestamps` | `Vec<i64>` | UTC epoch ns (aligned causally to bar close `<= ts`) |
+| `values` | `Vec<f64>` | Feature values (`NaN` for missing/pre-start) |
 
-```json
-{
-  "symbol": "BTC-PERP",
-  "asset_class": "crypto_perp",
-  "timeframe": "1d",
-  "bars": [
-    {
-      "open_ts_ns": 1735689600000000000,
-      "close_ts_ns": 1735776000000000000,
-      "open": 93500.0,
-      "high": 95200.0,
-      "low": 92900.0,
-      "close": 94650.0,
-      "volume": 12450.5,
-      "funding_rate_bps": 1.0
-    }
-  ]
-}
-```
+Mixed JSONL files may interleave `BarSeries` and `ExternalSeries` records; RPC/MCP/CLI callers may also supply `external_series` / `external_path` / `--external` separately.
 
 ---
 
-## 3. `AccountState`
+## 3. `AccountState` & `PositionState`
 
-Point-in-time portfolio snapshot fed into the risk governor and execution planner.
+**`AccountState`:** `as_of_ts_ns: i64`, `cash: f64`, `equity: f64`, `peak_equity: f64`, `drawdown_frac: f64`, `realized_pnl: f64`, `unrealized_pnl: f64`, `fees_paid: f64`, `funding_paid: f64`, `halted: bool`, `positions: Vec<PositionState>`.
 
-| Field | Type | Required | Description / Invariant |
-| --- | --- | --- | --- |
-| `as_of_ts_ns` | `i64` | yes | Snapshot timestamp (UTC epoch ns) |
-| `cash` | `f64` | yes | Free/settled quote currency cash |
-| `equity` | `f64` | yes | Mark-to-market total equity (`cash + unrealized_pnl`) |
-| `peak_equity` | `f64` | yes | Historical high-water mark (`>= equity`) |
-| `drawdown_frac` | `f64` | yes | `(peak_equity - equity) / peak_equity` in `[0, 1]` |
-| `realized_pnl` | `f64` | yes | Cumulative realized PnL (after fees & funding) |
-| `unrealized_pnl` | `f64` | yes | Current open mark-to-market PnL |
-| `fees_paid` | `f64` | yes | Cumulative trading fees paid (positive cost) |
-| `funding_paid` | `f64` | yes | Cumulative funding paid (positive = cost, negative = received) |
-| `halted` | `bool` | yes | `true` if drawdown halt / kill-switch is active |
-| `positions` | `Vec<PositionState>` | yes | Open positions (empty or non-zero `qty`) |
-
-### `PositionState`
-
-| Field | Type | Required | Description / Invariant |
-| --- | --- | --- | --- |
-| `symbol` | `str` | yes | Instrument symbol |
-| `sleeve_id` | `str` | yes | Owning sleeve ID (or `"aggregate"`) |
-| `qty` | `f64` | yes | Signed base quantity (`+` long, `-` short) |
-| `avg_entry_price` | `f64` | yes | Volume-weighted average entry price (`> 0` when `qty != 0`) |
-| `mark_price` | `f64` | yes | Current mark price (`> 0`) |
-| `notional` | `f64` | yes | `qty * mark_price` (signed) |
-| `unrealized_pnl` | `f64` | yes | `(mark_price - avg_entry_price) * qty` |
+**`PositionState`:** `symbol: str`, `sleeve_id: str`, `qty: f64` (signed), `avg_entry_price: f64`, `mark_price: f64`, `notional: f64`, `unrealized_pnl: f64`.
 
 ---
 
 ## 4. `VenueRules`
 
-Per-symbol execution, sizing, fee, and leverage constraints.
-
-| Field | Type | Required | Description / Invariant |
+| Field | Type | Req | Notes / `@std.Json(alias)` |
 | --- | --- | --- | --- |
-| `symbol` | `str` | yes | Instrument symbol (or `"*"` for fallback rule) |
-| `venue` | `str` | yes | Venue identifier (e.g. `"perp_sim"`, `"equity_sim"`) |
-| `asset_class` | `str` | yes | `"crypto_perp"` \| `"crypto_spot"` \| `"equity"` \| `"etf"` \| `"fx"` \| `"commodity"` |
-| `allow_short` | `bool` | yes | Whether negative target quantities are permitted |
-| `tick_size` | `f64` | yes | Price increment (`> 0`) |
-| `lot_size` | `f64` | yes | Quantity increment (`> 0`) |
-| `min_qty` | `f64` | yes | Minimum order quantity (`>= 0`) |
-| `min_notional` | `f64` | yes | Minimum absolute order notional in quote currency (`>= 0`) |
-| `maker_fee_bps` | `f64` | yes | Maker fee rate in bps (`>= 0`) |
-| `taker_fee_bps` | `f64` | yes | Taker fee rate in bps (`>= 0`) |
-| `max_leverage` | `f64` | yes | Symbol-level max abs notional / equity (`> 0`) |
-| `funding_interval_hours` | `u64` | yes | `0` for spot/TradFi, e.g. `8` or `1` for perpetuals |
-| `maint_margin_rate` | `f64` | no | Maintenance margin rate (default `0.05`) |
-| `lot_step` | `f64` | no | Optional lot step alias overriding `lot_size` when `> 0` |
-| `min_notional_usd` | `f64` | no | Optional min notional override when `> min_notional` |
-| `default_order_type` | `str` | no | Default order type for normal rebalance intents (default `"market"`) |
-| `default_time_in_force` | `str` | no | Default TIF for normal rebalance intents (default `"GTC"`) |
-| `default_post_only` | `bool` | no | Default maker-only flag for normal rebalance intents (default `false`) |
-| `default_max_slippage_bps` | `f64` | no | Default max slippage guard in bps (default `0.0`) |
-| `default_exec_algo` | `str` | no | Optional default slicing hint (`"TWAP"`, `"VWAP"`, `"ICEBERG"`, default `""`) |
+| `symbol`, `venue`, `asset_class` | `str` | yes | Symbol (`"*"` fallback), venue tag, asset class |
+| `allow_short` | `bool` | yes | Permits negative target qty |
+| `tick_size`, `lot_size` | `f64` | yes | Price & qty increments (`> 0`) |
+| `min_qty`, `min_notional` | `f64` | yes | Minimum order qty and quote notional |
+| `maker_fee_bps`, `taker_fee_bps` | `f64` | yes | Fee rates in bps (`>= 0`) |
+| `max_leverage` | `f64` | yes | Symbol abs notional / equity cap (`> 0`) |
+| `funding_interval_hours` | `u64` | yes | `0` for spot/TradFi; e.g. `1` or `8` for perps |
+| `maint_margin_rate` | `f64` | no | Alias: `maintenance_margin_rate` (default `0.05`) |
+| `lot_step`, `min_notional_usd` | `f64` | no | Optional overrides when `> 0` / `> min_notional` |
+| `default_order_type` | `str` | no | Default `"market"` |
+| `default_time_in_force` | `str` | no | Default `"GTC"` |
+| `default_post_only` | `bool` | no | Default `false` |
+| `default_max_slippage_bps` | `f64` | no | Default `0.0` |
+| `default_exec_algo` | `str` | no | `"TWAP"`, `"VWAP"`, `"ICEBERG"`, or `""` |
 
 ---
 
 ## 5. `RiskConfig`
 
-Portfolio-level risk governor parameters.
-
-| Field | Type | Required | Description / Invariant |
+| Field | Type | Req | Notes / `@std.Json(alias)` |
 | --- | --- | --- | --- |
-| `max_gross_leverage` | `f64` | yes | Sum of `|weight_i|` across symbols (`> 0`) |
-| `max_net_leverage` | `f64` | yes | `|sum(weight_i)|` cap (`>= 0`) |
-| `max_symbol_weight_frac` | `f64` | yes | Max `|weight|` per symbol (`> 0`) |
-| `max_sleeve_weight_frac` | `f64` | yes | Max gross weight per sleeve (`> 0`) |
-| `target_annual_vol_frac` | `f64` | yes | Portfolio vol target (`0.0` disables vol-scaling) |
-| `vol_lookback_bars` | `u64` | yes | Trailing realized-vol window (`>= 2` when vol target active) |
+| `max_gross_leverage`, `max_net_leverage` | `f64` | yes | Gross `sum(|w|)` and net `|sum(w)|` caps |
+| `max_symbol_weight_frac`, `max_sleeve_weight_frac` | `f64` | yes | Per-symbol and per-sleeve abs weight caps |
+| `target_annual_vol_frac`, `vol_lookback_bars` | `f64`, `u64` | yes | `0.0` disables vol scaling |
 | `max_drawdown_halt_frac` | `f64` | yes | Hard halt / flatten threshold in `(0, 1]` |
-| `drawdown_throttle_start_frac` | `f64` | yes | Drawdown fraction where linear risk scaling begins |
-| `drawdown_throttle_min_scale` | `f64` | yes | Floor multiplier applied before halt in `[0, 1]` |
-| `max_turnover_frac_per_bar` | `f64` | yes | Max one-way turnover (`sum(|delta_w|)`) per rebalance bar |
-| `min_trade_notional` | `f64` | yes | Suppress trades smaller than this quote value |
-| `margin_ratio_floor` | `f64` | no | Optional perp margin-ratio floor (`0.0` disables; e.g. `0.50`) |
-| `min_liq_buffer_pct` | `f64` | no | Optional perp liquidation-buffer floor (`0.0` disables) |
-| `max_drawdown_halt_pct` | `f64` | no | Optional drawdown halt alias (`0.0` disables) |
-| `kill_switch` | `bool` | no | Forces Phase 1 `reduce_only` market `IOC` flatten intents only |
-| `drift_deadband_pct` | `f64` | no | Suppress rebalances smaller than this weight drift |
-| `min_notional_usd` | `f64` | no | Optional min notional floor override (`0.0` disables) |
-| `max_order_notional_usd` | `f64` | no | Optional Phase 3 per-order notional cap (`0.0` disables; never clips Phase 1 flattens) |
-| `daily_loss_limit_frac` | `f64` | no | Optional session loss halt fraction (`0.0` disables; triggers `reduce_only` flatten) |
+| `drawdown_throttle_start_frac`, `drawdown_throttle_min_scale` | `f64` | yes | Linear throttle ramp and floor before halt |
+| `max_turnover_frac_per_bar`, `min_trade_notional` | `f64` | yes | One-way turnover cap & min trade size |
+| `margin_ratio_floor` | `f64` | no | Optional perp MR floor (`0.0` disables) |
+| `min_liq_buffer_pct` | `f64` | no | Alias: `min_liq_buffer_frac` |
+| `drift_deadband_pct` | `f64` | no | Alias: `drift_deadband_frac` |
+| `max_drawdown_halt_pct`, `min_notional_usd` | `f64` | no | Optional overrides (`0.0` disables) |
+| `max_order_notional_usd` | `f64` | no | Phase 3 per-order cap (never clips Phase 1 flattens) |
+| `daily_loss_limit_frac` | `f64` | no | Session loss halt threshold (`reduce_only` flatten) |
+| `kill_switch` | `bool` | no | Forces Phase 1 `reduce_only` market `IOC` flattens only |
 
 ---
 
 ## 6. `ExecutionPlan` & `TradeIntent`
 
-Output of `vagus_risk`: validated, rounded, venue-legal order intents ready for simulation or an external execution adapter.
+**`ExecutionPlan`:** `schema_version: str`, `strategy_id: str`, `as_of_ts_ns: i64`, `equity: f64`, `scale_applied: f64`, `gross_target_weight: f64`, `net_target_weight: f64`, `halted: bool`, `governor_notes: Vec<str>`, `intents: Vec<TradeIntent>`, `rejected: Vec<RejectedIntent>`, `kill_switch: bool = false`, `risk_gauges: Option<RiskGauges>`.
 
-### `ExecutionPlan`
+**`RiskGauges`:** `margin_ratio: f64`, `liq_buffer_pct: f64`, `drawdown_vs_hwm_pct: f64`, `gross_leverage: f64`, `net_exposure: f64`, `health_status: HealthStatus` (`"HEALTHY"` \| `"THROTTLED"` \| `"HALTED"` \| `"KILL_SWITCH"`).
 
-| Field | Type | Required | Description / Invariant |
+| `TradeIntent` Field | Type | Default | Description |
 | --- | --- | --- | --- |
-| `schema_version` | `str` | yes | `"1.0"` |
-| `strategy_id` | `str` | yes | Source `StrategySpec.id` |
-| `as_of_ts_ns` | `i64` | yes | Decision timestamp (strictly closed bar) |
-| `equity` | `f64` | yes | Account equity used for sizing |
-| `scale_applied` | `f64` | yes | Combined vol/drawdown/leverage scaling factor in `[0, 1+]` |
-| `gross_target_weight` | `f64` | yes | Post-governor sum of `|target_weight|` |
-| `net_target_weight` | `f64` | yes | Post-governor sum of `target_weight` |
-| `halted` | `bool` | yes | `true` when drawdown circuit-breaker triggered |
-| `governor_notes` | `Vec<str>` | yes | Human-readable explanations of every cap/clamp applied |
-| `intents` | `Vec<TradeIntent>` | yes | Rounded, venue-legal order intents |
-| `rejected` | `Vec<RejectedIntent>` | yes | Intents suppressed (`symbol`, `reason`, `raw_notional`) |
-
-### `TradeIntent`
-
-| Field | Type | Required | Description / Invariant |
-| --- | --- | --- | --- |
-| `symbol` | `str` | yes | Target instrument |
-| `venue` | `str` | yes | Target venue from `VenueRules` |
-| `side` | `str` | yes | `"buy"` \| `"sell"` |
-| `order_type` | `str` | yes | `"market"` \| `"limit"` |
-| `qty` | `f64` | yes | Strictly positive, quantized to `lot_size` (`>= min_qty`) |
-| `limit_price` | `f64` | yes | Quantized to `tick_size` (`0.0` for market orders) |
-| `estimated_notional` | `f64` | yes | `qty * ref_price` (`>= min_notional`) |
-| `target_weight_frac` | `f64` | yes | Post-governor signed target weight |
-| `current_weight_frac` | `f64` | yes | Pre-trade signed weight |
-| `reduce_only` | `bool` | yes | `true` when strictly reducing existing exposure |
-| `reason` | `str` | yes | e.g. `"rebalance"`, `"drawdown_halt"`, `"daily_loss_limit_halt"`, `"kill_switch_flatten"` |
-| `phase` | `u64` | no | Execution stage (`1` = `reduce_only` trims/closes strictly before `3` = opens/resizes; default `3`) |
-| `client_order_id` | `str` | no | Deterministic idempotency key (`vg_<hex16>`, default `""`) |
-| `time_in_force` | `str` | no | `"GTC"`, `"IOC"`, `"FOK"`, `"DAY"`, `"GTD"` (default `"GTC"`; `"IOC"` on emergency halts) |
-| `post_only` | `bool` | no | Maker-only flag (default `false`; forced `false` on emergency halts) |
-| `stop_price` | `f64` | no | Trigger price for stop/stop-limit intents (default `0.0`) |
-| `contingency` | `str` | no | Optional order relation (`"OCO"`, `"OTO"`, or `""`) |
-| `contingency_group` | `str` | no | Optional group ID linking contingent orders (default `""`) |
-| `max_slippage_bps` | `f64` | no | Optional slippage guard in bps (default `0.0`) |
-| `exec_algo` | `str` | no | Optional slicing hint (`"TWAP"`, `"VWAP"`, `"ICEBERG"`, or `""`) |
-| `position_side` | `str` | no | `"BOTH"` (one-way netting), `"LONG"`, or `"SHORT"` (default `"BOTH"`) |
+| `symbol`, `venue`, `side` | `str` | — | Instrument, venue, `"buy"` \| `"sell"` |
+| `order_type` | `str` | `"market"` | `"market"`, `"limit"`, `"stop"` (`"market"` on halts) |
+| `qty`, `estimated_notional` | `f64` | — | Quantized to `lot_size` (`>= min_qty`, `>= min_notional`) |
+| `limit_price`, `stop_price` | `f64` | `0.0` | Tick-rounded limit/trigger prices |
+| `target_weight_frac`, `current_weight_frac` | `f64` | — | Post- and pre-trade signed weights |
+| `reduce_only` | `bool` | `false` | `true` for all Phase 1 and halt/kill-switch intents |
+| `reason` | `str` | — | Audit tag (e.g. `kill_switch_flatten`, `phase3_open`) |
+| `phase` | `u64` | `3` | `1` (reduces/closes) strictly before `3` (opens/resizes) |
+| `client_order_id` | `str` | `""` | Deterministic idempotency key (`vg_<hex16>`) |
+| `time_in_force` | `str` | `"GTC"` | `"GTC"`, `"IOC"`, `"FOK"`, `"DAY"`, `"GTD"` (`"IOC"` on halts) |
+| `post_only` | `bool` | `false` | Maker-only (`false` on halts) |
+| `contingency`, `contingency_group` | `str` | `""` | `"OCO"`, `"OTO"`, or `""` + link ID |
+| `max_slippage_bps` | `f64` | `0.0` | Slippage guard in bps |
+| `exec_algo` | `str` | `""` | `"TWAP"`, `"VWAP"`, `"ICEBERG"`, or `""` (cleared on halts) |
+| `position_side` | `str` | `"BOTH"` | `"BOTH"`, `"LONG"`, or `"SHORT"` |
 
 ---
 
-## 7. `BacktestResult` & `McptResult`
+## 7. `BacktestResult`, `EquityPoint` & `Attribution`
 
-### `BacktestResult`
+**`BacktestResult`:**
+- Core: `schema_version`, `strategy_id`, `start_ts_ns`, `end_ts_ns`, `bars_evaluated`, `initial_equity`, `final_equity`, `metrics: PerfMetrics`, `equity_curve: Vec<EquityPoint>`, `trades: Vec<TradeFill>`, `sleeve_metrics: Vec<SleeveAttribution>`, `final_account: AccountState`, `warnings: Vec<str>`.
+- Extensions (defaults included): `attribution: Option<Attribution>`, `benchmark_return_frac: f64`, `benchmark_sharpe: f64`, `benchmark_ew_curve: Vec<f64>`, `benchmark_primary_symbol: str`, `benchmark_primary_curve: Vec<f64>`, `benchmark_exp_matched_return_frac: f64`, `benchmark_vol_matched_return_frac: f64`, `after_tax_return_frac: f64`, `est_short_term_tax_paid: f64`, `top_drawdowns: Vec<DrawdownEpisode>`, `risk_gauges: Option<RiskGauges>`, `round_trip_trades: Vec<TradeRecord>`.
 
-| Field | Type | Required | Description / Invariant |
-| --- | --- | --- | --- |
-| `schema_version` | `str` | yes | `"1.0"` |
-| `strategy_id` | `str` | yes | Source `StrategySpec.id` |
-| `start_ts_ns` | `i64` | yes | First evaluated bar timestamp |
-| `end_ts_ns` | `i64` | yes | Final evaluated bar timestamp |
-| `bars_evaluated` | `u64` | yes | Number of simulated bars |
-| `initial_equity` | `f64` | yes | Starting capital |
-| `final_equity` | `f64` | yes | Ending capital |
-| `metrics` | `PerfMetrics` | yes | Summary performance statistics |
-| `equity_curve` | `Vec<EquityPoint>` | yes | Per-bar equity/drawdown/exposure series |
-| `trades` | `Vec<TradeFill>` | yes | Executed fills in chronological order |
-| `sleeve_metrics` | `Vec<SleeveAttribution>` | yes | Per-sleeve PnL & return attribution |
-| `final_account` | `AccountState` | yes | Terminal account state |
-| `warnings` | `Vec<str>` | yes | Non-fatal alignment, data, or risk warnings |
+**`PerfMetrics`:** `total_return_frac`, `cagr_frac`, `annual_vol_frac`, `sharpe`, `sortino`, `calmar`, `max_drawdown_frac`, `max_drawdown_bars: u64`, `win_rate_frac`, `profit_factor`, `avg_trade_return_bps`, `total_turnover_frac`, `total_fees`, `total_funding`, `total_slippage`, `trade_count: u64`.
 
-### `PerfMetrics`
+**`EquityPoint`:** `ts_ns: i64`, `equity`, `cash`, `drawdown_frac`, `gross_leverage`, `net_leverage`, `bar_return_frac`, plus telemetry defaults: `regime: str = ""`, `spot_frac: f64 = 0.0`, `cash_frac: f64 = 0.0`, `long_perp_frac: f64 = 0.0`, `short_perp_frac: f64 = 0.0`, `margin_ratio: f64 = 1.0`, `liq_buffer_pct: f64 = 1.0`.
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `total_return_frac` | `f64` | yes | `(final_equity / initial_equity) - 1.0` |
-| `cagr_frac` | `f64` | yes | Annualized geometric return |
-| `annual_vol_frac` | `f64` | yes | Annualized return volatility |
-| `sharpe` | `f64` | yes | Annualized Sharpe ratio (0% risk-free baseline) |
-| `sortino` | `f64` | yes | Annualized Sortino ratio |
-| `calmar` | `f64` | yes | `cagr_frac / max_drawdown_frac` (`0.0` if drawdown is 0) |
-| `max_drawdown_frac` | `f64` | yes | Peak-to-trough max drawdown in `[0, 1]` |
-| `max_drawdown_bars` | `u64` | yes | Longest underwater duration in bars |
-| `win_rate_frac` | `f64` | yes | Fraction of winning trades |
-| `profit_factor` | `f64` | yes | Gross profit / gross loss (`0.0` if no losses) |
-| `avg_trade_return_bps` | `f64` | yes | Mean trade return in bps |
-| `total_turnover_frac` | `f64` | yes | Cumulative one-way turnover |
-| `total_fees` | `f64` | yes | Total trading fees paid |
-| `total_funding` | `f64` | yes | Total funding paid (positive = cost) |
-| `total_slippage` | `f64` | yes | Total estimated slippage cost |
-| `trade_count` | `u64` | yes | Total executed fills |
+**`TradeFill`:** `ts_ns: i64`, `symbol`, `sleeve_id`, `side`, `qty`, `fill_price`, `notional`, `fee`, `slippage_cost`, `realized_pnl`.
 
-### `EquityPoint`
+**`TradeRecord`:** `symbol`, `side`, `entry_ts_ns`, `exit_ts_ns`, `entry_bar`, `exit_bar`, `qty`, `entry_price`, `exit_price`, `gross_pnl`, `fees`, `funding`, `net_pnl`, `return_frac`, `hold_bars`, `mae_frac`, `mfe_frac`, `exit_reason`, `is_open`.
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `ts_ns` | `i64` | yes | Bar close UTC epoch ns |
-| `equity` | `f64` | yes | Total mark-to-market equity |
-| `cash` | `f64` | yes | Cash balance |
-| `drawdown_frac` | `f64` | yes | Drawdown at bar close in `[0, 1]` |
-| `gross_leverage` | `f64` | yes | Gross exposure / equity |
-| `net_leverage` | `f64` | yes | Net exposure / equity |
-| `bar_return_frac` | `f64` | yes | Single-bar portfolio return |
+**`Attribution`:** `by_sleeve: Vec<SleeveAttribution>`, `by_asset: Vec<AssetAttribution>`, `by_regime: Vec<RegimeAttribution>`, `friction: FrictionAttribution`.
 
-### `TradeFill`
-
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `ts_ns` | `i64` | yes | Execution bar timestamp |
-| `symbol` | `str` | yes | Instrument symbol |
-| `sleeve_id` | `str` | yes | Source sleeve ID (or `"aggregate"`) |
-| `side` | `str` | yes | `"buy"` \| `"sell"` |
-| `qty` | `f64` | yes | Executed positive quantity |
-| `fill_price` | `f64` | yes | Slippage-adjusted fill price |
-| `notional` | `f64` | yes | `qty * fill_price` |
-| `fee` | `f64` | yes | Trading fee paid |
-| `slippage_cost` | `f64` | yes | Estimated slippage cost |
-| `realized_pnl` | `f64` | yes | Realized PnL from closing portion (before fee) |
-
-### `SleeveAttribution`
-
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `sleeve_id` | `str` | yes | Sleeve identifier |
-| `realized_pnl` | `f64` | yes | Cumulative realized PnL attributed |
-| `fees_paid` | `f64` | yes | Cumulative fees attributed |
-| `turnover_frac` | `f64` | yes | Cumulative sleeve turnover |
-| `trade_count` | `u64` | yes | Number of fills attributed |
-
-### `McptResult`
-
-Statistical anti-overfitting verification result from `vagus_stats`.
-
-| Field | Type | Required | Description / Invariant |
-| --- | --- | --- | --- |
-| `schema_version` | `str` | yes | `"1.0"` |
-| `strategy_id` | `str` | yes | Source `StrategySpec.id` |
-| `method` | `str` | yes | `"bar_return_perm"` \| `"sign_flip"` \| `"block_bootstrap"` |
-| `metric` | `str` | yes | Objective evaluated (e.g. `"sharpe"`, `"profit_factor"`, `"total_return_frac"`) |
-| `seed` | `u64` | yes | Deterministic RNG seed |
-| `permutations` | `u64` | yes | Number of permutation trials (`N >= 1`) |
-| `block_size` | `u64` | yes | Block length for block methods (`1` for IID) |
-| `observed_score` | `f64` | yes | Unpermuted strategy score |
-| `null_mean` | `f64` | yes | Mean of permuted distribution |
-| `null_std` | `f64` | yes | Stddev of permuted distribution |
-| `null_p50` | `f64` | yes | Median of permuted scores |
-| `null_p95` | `f64` | yes | 95th percentile of permuted scores |
-| `null_p99` | `f64` | yes | 99th percentile of permuted scores |
-| `exceed_count` | `u64` | yes | Count of null trials with `score >= observed_score` |
-| `p_value` | `f64` | yes | `(exceed_count + 1) / (permutations + 1)` (Phipson-Smyth exact correction) |
-| `deflated_sharpe` | `f64` | yes | Deflated Sharpe Ratio probability in `[0, 1]` |
-| `ci_lower_95` | `f64` | yes | Bootstrap 2.5% lower bound on objective metric |
-| `ci_upper_95` | `f64` | yes | Bootstrap 97.5% upper bound on objective metric |
-| `passed` | `bool` | yes | `p_value < alpha` (default `alpha = 0.05`) |
-| `alpha` | `f64` | yes | Significance threshold used |
-| `null_scores_sample` | `Vec<f64>` | yes | Optional sample/full null distribution for histogram rendering |
+**`DrawdownEpisode`:** `peak_ts_ns`, `trough_ts_ns`, `recovery_ts_ns`, `depth_frac`, `duration_bars`.
 
 ---
 
-## 8. Composable Validation Primitive: `vagus_permute_bars_json`
+## 8. Statistical Validation, Audit & Microstructure Contracts
 
-Generates synchronized multi-asset resampled bar paths directly from `vagus_stats` so researchers can compose custom null-hypothesis tests, Monte Carlo pipelines, or block-bootstrap checks outside Vagus's one-call MCPT wrappers.
+### `McptResult` & `McptCurveBands` (`vagus_stats`)
+- **`McptResult`:** `schema_version`, `strategy_id`, `method` (`"bar_return_perm"` \| `"sign_flip"` \| `"block_bootstrap"`), `metric`, `seed: u64`, `permutations: u64`, `block_size: u64`, `observed_score`, `null_mean`, `null_std`, `null_p50`, `null_p95`, `null_p99`, `exceed_count: u64`, `p_value` (`(exceed_count + 1) / (permutations + 1)`), `deflated_sharpe`, `ci_lower_95`, `ci_upper_95`, `passed: bool`, `alpha: f64`, `histogram: Vec<HistogramBin>`, `null_scores_sample: Vec<f64>`, `wf_summary: Option<WalkForwardSummary>`.
+- **`McptCurveBands`:** `n_bars: u64`, `timestamps: Vec<i64>`, `observed_curve: Vec<f64>`, `p05`/`p25`/`p50`/`p75`/`p95: Vec<f64>`, `sample_curves: Vec<Vec<f64>>`.
 
-Request JSON:
-```json
-{
-  "dataset": [ /* BarSeries[] */ ],
-  "method": "stationary_bootstrap",
-  "seed": 20260101,
-  "block_size": 5,
-  "mean_block_len": 10.0
-}
-```
-- `method`: `"bar_perm"` (default, i.i.d. synchronized bar return permutation), `"block_perm"` (fixed block permutation of length `block_size`), or `"stationary_bootstrap"` (Politis–Romano geometric block bootstrap with mean length `mean_block_len`).
+### `SplitEvalResult` (`vagus_stats`)
+- Request params: `splitter` (`"is_oos"` \| `"rolling"` \| `"expanding"` \| `"purged_embargo"`), plus named fields `train_bars`, `test_bars`, `step_bars`, `min_train_bars`, `folds`, `purge_bars`, `embargo_bars` (legacy `param1`, `param2`, `param3` remain accepted as deprecated fallbacks).
+- Response: `schema_version`, `strategy_id`, `splitter`, `fold_count`, `mean_train_sharpe`, `mean_test_sharpe`, `positive_test_fold_frac`, `stitched_oos_timestamps: Vec<i64>`, `stitched_oos_equity: Vec<f64>`, `stitched_oos_return_frac`, `stitched_oos_sharpe`, `stitched_oos_max_dd_frac`, `folds: Vec<SplitEvalFold>`.
 
-Response JSON:
-```json
-{
-  "ok": true,
-  "method": "stationary_bootstrap",
-  "seed": 20260101,
-  "series": [ /* BarSeries[] */ ]
-}
-```
+### `AnalyticsReport` (`vagus_stats`)
+`n_obs`, `annualization_bars`, `total_return`, `cagr`, `annual_vol`, `sharpe`, `sortino`, `calmar`, `max_drawdown`, `omega`, `ulcer_index`, `ulcer_performance_index`, `tail_ratio`, `kelly_criterion`, `var_95`, `cvar_95`, `recovery_factor`, `skew`, `kurtosis`, `has_benchmark`, `alpha`, `beta`, `monthly_returns: Vec<{ year, months, has_month, eoy }>`, `rolling_sharpe: Vec<f64>`, `rolling_sharpe_valid: Vec<bool>`.
+
+### `CscvResult` (`vagus_stats`)
+`n_trials`, `n_bars`, `n_blocks`, `combinations`, `pbo`, `prob_oos_loss`, `mean_is_sharpe`, `mean_oos_sharpe`, `median_logit`, `logits: Vec<f64>`.
+
+### `AuditCheckSpec` & `AuditReport` (`vagus_audit`)
+- **`AuditCheckSpec`:** `kind` (`"prefix_invariance"` \| `"min_trades"` \| `"min_bars"` \| `"psr"` \| `"min_trl"` \| `"dsr"` \| `"permutation"` \| `"split_eval"` \| `"friction_stress"` \| `"tail_concentration"` \| `"param_sensitivity"`), `label`, `cuts`, `tol`, `min_value`, `max_value`, `sr_benchmark_annual`, `confidence`, `n_trials`, `trial_sr_var`, `method`, `permutations`, `block_size`, `mean_block_len`, `seed`, `metric`, `splitter`, `param1..3`, `min_pos_fold_frac`, `fee_mult`, `slip_mult`, `drop_top_frac`, `param_key`, `base_value`, `delta_frac`.
+- **`AuditReport`:** `schema_version`, `strategy_id`, `checks_run`, `passed_count`, `failed_count`, `all_passed`, `results: Vec<{ kind, label, passed, observed, threshold, detail }>`.
+
+### `LobReplayResult` (`vagus_lob`)
+`symbol`, `events_processed`, `final_snapshot: LobSnapshot`, `fills: Vec<LobFill>`, `orders: Vec<LobOrder>`, `top_bids: Vec<BookLevel>`, `top_asks: Vec<BookLevel>`.
+
+### `vagus_permute_bars_json`
+Request: `{ "dataset": BarSeries[], "method": "bar_perm" | "block_perm" | "stationary_bootstrap", "seed": u64, "block_size": u64, "mean_block_len": f64 }`.
+Response: `{ "ok": true, "method": str, "seed": u64, "series": BarSeries[] }`.
