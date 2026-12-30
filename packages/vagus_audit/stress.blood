@@ -12,24 +12,6 @@ pub struct PrefixInvarianceResult {
     pub tol: f64,
 }
 
-fn truncate_series_list(series_list: [vagus_core.BarSeries], cut: u64) -> Vec<vagus_core.BarSeries> {
-    let out: Vec<vagus_core.BarSeries> = []
-    for s in series_list {
-        let take = if (cut < s.bars.len()) { cut } else { s.bars.len() }
-        let bars: Vec<vagus_core.Bar> = Vec.with_capacity(take)
-        for i in 0u64..take {
-            bars.push(s.bars[i])
-        }
-        out.push(vagus_core.BarSeries {
-            symbol: s.symbol.clone(),
-            asset_class: s.asset_class.clone(),
-            timeframe: s.timeframe.clone(),
-            bars: bars,
-        })
-    }
-    out
-}
-
 pub fn check_prefix_invariance_mv(
     spec: vagus_core.StrategySpec,
     m: vagus_engine.MarketView,
@@ -168,47 +150,6 @@ pub struct TailConcentrationResult {
     pub points: Vec<TailDropPoint>,
 }
 
-fn sift_down_desc(mut a: Vec<f64>, start: u64, end: u64) {
-    let root = start
-    loop () {
-        let left = root * 2 + 1
-        if (left > end) { break }
-        let swap_idx = root
-        if (a[swap_idx] > a[left]) { swap_idx = left }
-        let right = left + 1
-        if (right <= end && a[swap_idx] > a[right]) { swap_idx = right }
-        if (swap_idx == root) { break }
-        let tmp = a[root]
-        a[root] = a[swap_idx]
-        a[swap_idx] = tmp
-        root = swap_idx
-    }
-}
-
-fn sort_f64_desc(xs: [f64]) -> Vec<f64> {
-    let out: Vec<f64> = Vec.with_capacity(xs.len())
-    for x in xs {
-        out.push(vagus_core.finite_or(x, 0.0))
-    }
-    let n = out.len()
-    if (n <= 1) { return out }
-    let start: u64 = (n - 2) / 2
-    loop () {
-        sift_down_desc(mut out, start, n - 1)
-        if (start == 0) { break }
-        start -= 1
-    }
-    let end: u64 = n - 1
-    while (end > 0) {
-        let tmp = out[end]
-        out[end] = out[0]
-        out[0] = tmp
-        end -= 1
-        sift_down_desc(mut out, 0, end)
-    }
-    out
-}
-
 fn comp_return(rets: [f64]) -> f64 {
     let eq = 1.0
     for r in rets {
@@ -226,7 +167,7 @@ pub fn run_tail_concentration(
     let n = bar_returns.len()
     let base_ret = comp_return(bar_returns)
     let base_sr = vagus_signals.sharpe(bar_returns, annualization_bars, 0.0)
-    let sorted_desc = sort_f64_desc(bar_returns)
+    let sorted_desc = vagus_core.sort_f64_desc(bar_returns)
     let points: Vec<TailDropPoint> = []
 
     for frac_raw in drop_top_fracs {

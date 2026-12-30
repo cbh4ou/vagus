@@ -197,12 +197,12 @@ pub fn run_split_eval(
         let tr_ret = 0.0
         let tr_sr = 0.0
         if (best_len >= 2) {
-            let tr_m = slice_market_view(m, tr_start, tr_end)
+            let tr_m = vagus_engine.slice_market_view(m, tr_start, tr_end)
             let tr_res = vagus_engine.run_backtest_ast_mv(spec, root, tr_m)
             tr_ret = tr_res.metrics.total_return_frac
             tr_sr = tr_res.metrics.sharpe
         }
-        let te_m = slice_market_view(m, f.test_start, f.test_end)
+        let te_m = vagus_engine.slice_market_view(m, f.test_start, f.test_end)
         let te_res = vagus_engine.run_backtest_ast_mv(spec, root, te_m)
         let te_ret = te_res.metrics.total_return_frac
         let te_sr = te_res.metrics.sharpe

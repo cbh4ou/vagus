@@ -176,7 +176,7 @@ pub fn compute_cscv_pbo(
         }
     }
 
-    let sorted = sort_f64_asc(logits.view_of())
+    let sorted = vagus_core.sort_f64_asc(logits.view_of())
     let cf = combos.to_f64()
     CscvResult {
         n_trials: n_trials,

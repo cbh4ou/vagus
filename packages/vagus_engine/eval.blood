@@ -266,10 +266,7 @@ pub fn market_view_clone_shape(src: MarketView) -> MarketView {
 }
 
 pub fn market_find_sym(m: MarketView, symbol: str) -> Option<u64> {
-    for i in 0u64..m.n_syms {
-        if (m.symbols[i] == symbol) { return .Some(i) }
-    }
-    .None
+    vagus_core.find_str_idx(m.symbols.view_of(), symbol)
 }
 
 pub fn market_close(m: MarketView, s: u64, t: u64) -> f64 { m.closes[s * m.n_bars + t] }

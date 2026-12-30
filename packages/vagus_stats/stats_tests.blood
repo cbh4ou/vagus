@@ -134,7 +134,7 @@ test "WF-MCPT walk forward summary and attribution rollup" {
 
 test "heapsort handles unsorted and duplicate scores accurately" {
     let xs: Vec<f64> = [3.5, -1.2, 0.0, 2.1, -1.2, 9.9, -4.4, 1.0, 0.5]
-    let s = sort_f64_asc(xs.view_of())
+    let s = vagus_core.sort_f64_asc(xs.view_of())
     assert s.len() == xs.len()
     for i in 1u64..s.len() {
         assert s[i] >= s[i - 1]
