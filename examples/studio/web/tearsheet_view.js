@@ -561,9 +561,15 @@ function buildMonthlyMatrixHtml(monthlyRows) {
 export function renderPresetStrip(state, onSelectPreset) {
   const box = $("ts-preset-strip");
   if (!box || !state.presets?.length) return;
-  const groups = { crypto: [], tradfi: [], fail: [] };
+  const groups = {
+    equity_pod: [],
+    rates_credit: [],
+    macro_cta: [],
+    crypto: [],
+    fail: [],
+  };
   for (const p of state.presets) {
-    const g = p._meta?.group || (p.id.includes("fail") ? "fail" : p.id.includes("tradfi") ? "tradfi" : "crypto");
+    const g = p._meta?.group || (p.id.includes("fail") ? "fail" : p.id.startsWith("eqmn_") ? "equity_pod" : p.id.startsWith("fi_") ? "rates_credit" : (p.id.startsWith("cta_") || p.id.includes("tradfi")) ? "macro_cta" : "crypto");
     (groups[g] || groups.crypto).push(p);
   }
   const renderGrp = (label, arr) => {
@@ -576,7 +582,12 @@ export function renderPresetStrip(state, onSelectPreset) {
     }).join("");
     return `<div class="ts-group"><span class="ts-grp-lbl">${label}</span>${pills}</div>`;
   };
-  box.innerHTML = renderGrp("Crypto", groups.crypto) + renderGrp("TradFi", groups.tradfi) + renderGrp("Fail Cases", groups.fail);
+  box.innerHTML =
+    renderGrp("Equity Pod", groups.equity_pod) +
+    renderGrp("Rates & Credit", groups.rates_credit) +
+    renderGrp("Macro CTA", groups.macro_cta) +
+    renderGrp("Crypto", groups.crypto) +
+    renderGrp("Fail Cases", groups.fail);
   box.querySelectorAll("[data-ts-preset]").forEach((btn) => {
     btn.addEventListener("click", () => onSelectPreset(btn.dataset.tsPreset));
   });

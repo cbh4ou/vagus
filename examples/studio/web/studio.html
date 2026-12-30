@@ -69,6 +69,14 @@
                 <button id="btn-tab-json" class="seg-btn" type="button">JSON</button>
               </div>
             </div>
+            <div id="studio-desk-filters" class="lab-chip-list" style="margin-bottom:8px" aria-label="Filter strategies by desk">
+              <button class="chip-btn ts-pill active mono" type="button" data-studio-desk="all">All</button>
+              <button class="chip-btn ts-pill mono" type="button" data-studio-desk="equity_pod">Equity Pod</button>
+              <button class="chip-btn ts-pill mono" type="button" data-studio-desk="rates_credit">Rates &amp; Credit</button>
+              <button class="chip-btn ts-pill mono" type="button" data-studio-desk="macro_cta">Macro CTA</button>
+              <button class="chip-btn ts-pill mono" type="button" data-studio-desk="crypto">Crypto</button>
+              <button class="chip-btn ts-pill mono" type="button" data-studio-desk="fail">Fail Cases</button>
+            </div>
 
             <div id="visual-builder" class="visual-builder">
               <div class="vb-globals">
@@ -514,7 +522,8 @@
                   <button id="btn-run-dsl" class="btn btn-primary btn-sm" type="button">Evaluate</button>
                 </div>
               </div>
-              <div id="dsl-preset-chips" class="lab-chip-list" style="margin-bottom:10px"></div>
+              <div id="dsl-preset-chips" class="lab-chip-list" style="margin-bottom:8px"></div>
+              <div class="mono muted" style="font-size:10.5px;margin-bottom:8px">FilterRank mode: <code style="color:var(--vagal)">ZScoreNeutral</code> · ops: <code>beta_resid(y, x, n)</code> · <code>spread_zscore(y, x, n)</code> · <code>ou_halflife(x, n)</code> · <code>htf("1w", ...)</code></div>
               <textarea id="dsl-expr-editor" class="json-editor dsl-formula" style="min-height:82px" spellcheck="false" aria-label="Signal DSL expression"></textarea>
               <div id="dsl-stats" class="dsl-stats"></div>
               <div class="dsl-canvas-wrap">

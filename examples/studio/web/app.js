@@ -40,6 +40,14 @@ import { renderTearsheetView, wireTearsheetView } from "./tearsheet_view.js";
 import { renderAttributionLab } from "./attribution_lab.js";
 import { runPermutePreview } from "./research_lab.js";
 
+const DESK_GROUPS = [
+  { id: "equity_pod", label: "Equity Pod" },
+  { id: "rates_credit", label: "Rates & Credit" },
+  { id: "macro_cta", label: "Macro CTA" },
+  { id: "crypto", label: "Crypto" },
+  { id: "fail", label: "Fail Cases" },
+];
+
 const REGIME_META = {
   crypto_spot_real: [
     { start: 0, end: 365, name: "2021_bull", color: "rgba(46, 196, 182, 0.06)" },
@@ -54,6 +62,27 @@ const REGIME_META = {
     { start: 505, end: 757, name: "2021_expansion", color: "rgba(46, 196, 182, 0.06)" },
     { start: 757, end: 1008, name: "2022_rate_bear", color: "rgba(232, 93, 93, 0.09)" },
     { start: 1008, end: 2009, name: "2023_2026_cycle", color: "rgba(91, 155, 213, 0.06)" },
+  ],
+  rates_credit_real: [
+    { start: 0, end: 252, name: "2019_easing", color: "rgba(46, 196, 182, 0.06)" },
+    { start: 252, end: 505, name: "2020_credit_shock", color: "rgba(240, 169, 67, 0.07)" },
+    { start: 505, end: 757, name: "2021_carry", color: "rgba(46, 196, 182, 0.06)" },
+    { start: 757, end: 1008, name: "2022_rate_hike", color: "rgba(232, 93, 93, 0.09)" },
+    { start: 1008, end: 2009, name: "2023_2026_higher_for_longer", color: "rgba(91, 155, 213, 0.06)" },
+  ],
+  equities_sectors_real: [
+    { start: 0, end: 252, name: "2019_bull", color: "rgba(46, 196, 182, 0.06)" },
+    { start: 252, end: 505, name: "2020_dispersion", color: "rgba(240, 169, 67, 0.07)" },
+    { start: 505, end: 757, name: "2021_rotation", color: "rgba(46, 196, 182, 0.06)" },
+    { start: 757, end: 1008, name: "2022_rate_bear", color: "rgba(232, 93, 93, 0.09)" },
+    { start: 1008, end: 2009, name: "2023_2026_cycle", color: "rgba(91, 155, 213, 0.06)" },
+  ],
+  cta_macro_real: [
+    { start: 0, end: 252, name: "2019_goldilocks", color: "rgba(46, 196, 182, 0.06)" },
+    { start: 252, end: 505, name: "2020_macro_shock", color: "rgba(240, 169, 67, 0.07)" },
+    { start: 505, end: 757, name: "2021_reflation", color: "rgba(46, 196, 182, 0.06)" },
+    { start: 757, end: 1008, name: "2022_usd_inflation_trend", color: "rgba(232, 93, 93, 0.09)" },
+    { start: 1008, end: 2009, name: "2023_2026_macro", color: "rgba(91, 155, 213, 0.06)" },
   ],
 };
 
@@ -120,6 +149,7 @@ const state = {
   tsAnalyticsReport: null,
   tsLogScale: true,
   tsExportCache: null,
+  deskFilter: "all",
 };
 
 const el = {};
@@ -158,17 +188,65 @@ function bindElements() {
   for (const id of ELEMENT_IDS) el[id] = document.getElementById(id);
 }
 
+function groupKeyForPreset(preset) {
+  if (!preset) return "crypto";
+  if (preset._meta?.group) return preset._meta.group;
+  const id = String(preset.id || "");
+  if (id.includes("fail")) return "fail";
+  if (id.startsWith("eqmn_")) return "equity_pod";
+  if (id.startsWith("fi_")) return "rates_credit";
+  if (id.startsWith("cta_") || id.includes("tradfi") || id.includes("etf")) return "macro_cta";
+  return "crypto";
+}
+
 function datasetKeyForPreset(presetId) {
+  const preset = state.presets.find((p) => p.id === presetId);
+  if (preset?._meta?.dataset) return String(preset._meta.dataset).replace(/\.jsonl$/i, "");
   const id = String(presetId || "");
+  if (id.startsWith("eqmn_")) return "equities_sectors_real";
+  if (id.startsWith("fi_")) return "rates_credit_real";
+  if (id.startsWith("cta_")) return "cta_macro_real";
   return id.includes("tradfi") || id.includes("etf") ? "tradfi_etfs_real" : "crypto_spot_real";
 }
 
 function activeAccountForPreset() {
   const id = String(state.strategy?.id || "");
-  if (id.includes("tradfi") || id.includes("etf") || id.includes("market_neutral") || id.includes("ls")) {
+  if (
+    id.includes("tradfi") ||
+    id.includes("etf") ||
+    id.startsWith("eqmn_") ||
+    id.startsWith("fi_") ||
+    id.startsWith("cta_") ||
+    id.includes("market_neutral") ||
+    id.includes("ls")
+  ) {
     return null;
   }
   return state.account;
+}
+
+function populatePresetSelect() {
+  if (!el["preset-select"]) return;
+  const filter = state.deskFilter || "all";
+  const visible = state.presets.filter((p) => filter === "all" || groupKeyForPreset(p) === filter);
+  const buckets = new Map();
+  for (const g of DESK_GROUPS) buckets.set(g.id, []);
+  for (const p of visible) {
+    const g = groupKeyForPreset(p);
+    if (!buckets.has(g)) buckets.set(g, []);
+    buckets.get(g).push(p);
+  }
+  const html = [];
+  for (const g of DESK_GROUPS) {
+    const arr = buckets.get(g.id) || [];
+    if (!arr.length) continue;
+    const opts = arr.map((p) => `<option value="${p.id}">${p.name}</option>`).join("");
+    html.push(`<optgroup label="${g.label}">${opts}</optgroup>`);
+  }
+  el["preset-select"].innerHTML = html.join("");
+  if (state.activePresetId && visible.some((p) => p.id === state.activePresetId)) {
+    el["preset-select"].value = state.activePresetId;
+  }
 }
 
 function isSpotOrEtfSymbol(symbol) {
@@ -584,9 +662,14 @@ function renderHeroChart() {
     return;
   }
   const timestamps = seriesList[0].bars.map((b) => b.close_ts_ns);
-  const picks = state.dataset?.name === "tradfi_etfs_real"
-    ? ["SPY", "GLD", "TLT"]
-    : ["BTC-USD", "ETH-USD", "SOL-USD"];
+  const BENCH_BY_DS = {
+    rates_credit_real: ["IEF", "TLT", "HYG"],
+    equities_sectors_real: ["SPY", "XLK", "XLF"],
+    cta_macro_real: ["SPY", "TLT", "GLD", "UUP"],
+    tradfi_etfs_real: ["SPY", "GLD", "TLT"],
+    crypto_spot_real: ["BTC-USD", "ETH-USD", "SOL-USD"],
+  };
+  const picks = BENCH_BY_DS[state.dataset?.name] || ["BTC-USD", "ETH-USD", "SOL-USD"];
   const colors = ["#2ec4b6", "#f0a943", "#6fa8dc"];
   const strategies = [];
   const benchmarks = [];
@@ -1150,6 +1233,17 @@ function attachEvents() {
     btn.addEventListener("click", () => activateTab(btn.dataset.tab));
   });
   el["preset-select"].addEventListener("change", (e) => selectPreset(e.target.value));
+  document.querySelectorAll("[data-studio-desk]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      state.deskFilter = btn.dataset.studioDesk || "all";
+      document.querySelectorAll("[data-studio-desk]").forEach((b) => b.classList.toggle("active", b === btn));
+      populatePresetSelect();
+      const first = el["preset-select"].querySelector("option");
+      if (first && first.value !== state.activePresetId) {
+        await selectPreset(first.value);
+      }
+    });
+  });
   if (el["btn-sim-kill"]) {
     el["btn-sim-kill"].addEventListener("click", () => {
       const next = !el["kill-switch-toggle"].checked;
@@ -1332,7 +1426,7 @@ async function init() {
   updateModeUI(conn.mode, conn.detail);
   try {
     state.presets = await state.client.loadPresets(conn.presetsPayload || null);
-    el["preset-select"].innerHTML = state.presets.map((p) => `<option value="${p.id}">${p.name}</option>`).join("");
+    populatePresetSelect();
     const [acctRes, venueRes] = await Promise.all([
       state.client.loadAccountSnapshot(),
       state.client.loadVenueRules(),

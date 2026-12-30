@@ -48,6 +48,7 @@ pub enum RankMode {
     Top,
     Bottom,
     LongShort,
+    ZScoreNeutral,
 }
 
 @derive(std.Json, Copy)

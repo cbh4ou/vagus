@@ -1,0 +1,392 @@
+{
+  "schema_version": "1.0",
+  "id": "fi_rates_curve_credit_rv",
+  "name": "Rates \u00b7 Curve Slope & Credit RV",
+  "description": "CapitalSplit fixed-income desk combining (55%) credit-spread regime switch on spread_zscore(HYG, IEF, 60) > -1.0 between HRP credit/rates (LQD, HYG, EMB, IEF, TIP) and MinVariance flight-to-quality (SHY, IEI, IEF, TIP), with (45%) ZScoreNeutral Treasury curve RV (SHY..TIP) ranked by 63d ROC / NATR(20).",
+  "timeframe": "1d",
+  "annualization_bars": 252.0,
+  "initial_equity": 100000.0,
+  "quote_currency": "USD",
+  "rebalance_every_bars": 10,
+  "fill_timing": "next_open",
+  "slippage_bps": 1.5,
+  "sleeves": [
+    {
+      "id": "fi_credit_regime",
+      "name": "Credit Spread Regime HRP/MinVar",
+      "kind": "custom",
+      "asset_class": "etf",
+      "symbols": [
+        "SHY",
+        "IEI",
+        "IEF",
+        "TIP",
+        "LQD",
+        "HYG",
+        "EMB"
+      ],
+      "weight_frac": 0.55,
+      "enabled": true,
+      "params": [
+        {
+          "key": "lookback_bars",
+          "value": 60.0
+        }
+      ]
+    },
+    {
+      "id": "fi_curve_rv",
+      "name": "Duration-Balanced Curve RV",
+      "kind": "custom",
+      "asset_class": "etf",
+      "symbols": [
+        "SHY",
+        "IEI",
+        "IEF",
+        "TLT",
+        "TIP"
+      ],
+      "weight_frac": 0.45,
+      "enabled": true,
+      "params": [
+        {
+          "key": "lookback_bars",
+          "value": 63.0
+        }
+      ]
+    }
+  ],
+  "root": {
+    "CapitalSplit": {
+      "sleeves": [
+        {
+          "sleeve_id": "credit_regime_hrp",
+          "weight_frac": 0.55,
+          "node": {
+            "IfElse": {
+              "node_id": "hyg_ief_spread_z60",
+              "lhs": {
+                "Expr": {
+                  "expr": {
+                    "BinaryRolling": {
+                      "func": "spread_zscore",
+                      "lhs": {
+                        "Field": {
+                          "symbol": "HYG",
+                          "field": "close"
+                        }
+                      },
+                      "rhs": {
+                        "Field": {
+                          "symbol": "IEF",
+                          "field": "close"
+                        }
+                      },
+                      "period": 60
+                    }
+                  }
+                }
+              },
+              "op": "Gt",
+              "rhs": {
+                "Constant": {
+                  "value": -1.0
+                }
+              },
+              "hysteresis_pct": 0.0,
+              "true_label": "credit_risk_on",
+              "false_label": "flight_to_quality",
+              "then_branch": [
+                {
+                  "Group": {
+                    "id": "credit_hrp",
+                    "weighting": "Hrp",
+                    "children": [
+                      {
+                        "Asset": {
+                          "symbol": "LQD",
+                          "is_perp": false,
+                          "leverage": 1.0,
+                          "side_sign": 1.0
+                        }
+                      },
+                      {
+                        "Asset": {
+                          "symbol": "HYG",
+                          "is_perp": false,
+                          "leverage": 1.0,
+                          "side_sign": 1.0
+                        }
+                      },
+                      {
+                        "Asset": {
+                          "symbol": "EMB",
+                          "is_perp": false,
+                          "leverage": 1.0,
+                          "side_sign": 1.0
+                        }
+                      },
+                      {
+                        "Asset": {
+                          "symbol": "IEF",
+                          "is_perp": false,
+                          "leverage": 1.0,
+                          "side_sign": 1.0
+                        }
+                      },
+                      {
+                        "Asset": {
+                          "symbol": "TIP",
+                          "is_perp": false,
+                          "leverage": 1.0,
+                          "side_sign": 1.0
+                        }
+                      }
+                    ],
+                    "fixed_weights": [],
+                    "vol_lookback": 60
+                  }
+                }
+              ],
+              "else_branch": [
+                {
+                  "Group": {
+                    "id": "ftq_minvar",
+                    "weighting": "MinVariance",
+                    "children": [
+                      {
+                        "Asset": {
+                          "symbol": "SHY",
+                          "is_perp": false,
+                          "leverage": 1.0,
+                          "side_sign": 1.0
+                        }
+                      },
+                      {
+                        "Asset": {
+                          "symbol": "IEI",
+                          "is_perp": false,
+                          "leverage": 1.0,
+                          "side_sign": 1.0
+                        }
+                      },
+                      {
+                        "Asset": {
+                          "symbol": "IEF",
+                          "is_perp": false,
+                          "leverage": 1.0,
+                          "side_sign": 1.0
+                        }
+                      },
+                      {
+                        "Asset": {
+                          "symbol": "TIP",
+                          "is_perp": false,
+                          "leverage": 1.0,
+                          "side_sign": 1.0
+                        }
+                      }
+                    ],
+                    "fixed_weights": [],
+                    "vol_lookback": 60
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "sleeve_id": "curve_rv_neutral",
+          "weight_frac": 0.45,
+          "node": {
+            "FilterRank": {
+              "node_id": "ust_curve_rv_zn",
+              "universe": [
+                "SHY",
+                "IEI",
+                "IEF",
+                "TLT",
+                "TIP"
+              ],
+              "filter_metric": {
+                "metric": "roc",
+                "period": 63,
+                "enabled": false
+              },
+              "filter_min": 0.0,
+              "rank_metric": "sharpe",
+              "mode": "ZScoreNeutral",
+              "top_k": 2,
+              "rank_buffer_mult": 1.0,
+              "gross_exposure": 1.4,
+              "max_asset_weight": 0.45,
+              "weight_inertia": 0.25,
+              "lookback": 63,
+              "fallback_symbol": "",
+              "bottom_k": 0,
+              "net_bias_frac": 0.0,
+              "inverse_vol": true,
+              "rank_expr": "rocp(close(\"$SYM\"), 63) / natr(\"$SYM\", 20)",
+              "filter_expr": ""
+            }
+          }
+        }
+      ]
+    }
+  },
+  "risk": {
+    "max_gross_leverage": 1.4,
+    "max_net_leverage": 0.9,
+    "max_symbol_weight_frac": 0.5,
+    "max_sleeve_weight_frac": 1.0,
+    "target_annual_vol_frac": 0.0,
+    "vol_lookback_bars": 20,
+    "max_drawdown_halt_frac": 0.2,
+    "drawdown_throttle_start_frac": 0.1,
+    "drawdown_throttle_min_scale": 0.45,
+    "max_turnover_frac_per_bar": 1.2,
+    "min_trade_notional": 100.0,
+    "margin_ratio_floor": 0.2,
+    "min_liq_buffer_frac": 0.2,
+    "drift_deadband_frac": 0.015,
+    "kill_switch": false
+  },
+  "venues": [
+    {
+      "symbol": "SHY",
+      "venue": "us_etf_pb",
+      "asset_class": "etf",
+      "allow_short": true,
+      "tick_size": 0.01,
+      "lot_size": 1.0,
+      "min_qty": 1.0,
+      "min_notional": 10.0,
+      "maker_fee_bps": 0.5,
+      "taker_fee_bps": 1.0,
+      "max_leverage": 2.0,
+      "funding_interval_hours": 0,
+      "maintenance_margin_rate": 0.15,
+      "short_borrow_apr_frac": 0.004
+    },
+    {
+      "symbol": "IEI",
+      "venue": "us_etf_pb",
+      "asset_class": "etf",
+      "allow_short": true,
+      "tick_size": 0.01,
+      "lot_size": 1.0,
+      "min_qty": 1.0,
+      "min_notional": 10.0,
+      "maker_fee_bps": 0.5,
+      "taker_fee_bps": 1.0,
+      "max_leverage": 2.0,
+      "funding_interval_hours": 0,
+      "maintenance_margin_rate": 0.15,
+      "short_borrow_apr_frac": 0.004
+    },
+    {
+      "symbol": "IEF",
+      "venue": "us_etf_pb",
+      "asset_class": "etf",
+      "allow_short": true,
+      "tick_size": 0.01,
+      "lot_size": 1.0,
+      "min_qty": 1.0,
+      "min_notional": 10.0,
+      "maker_fee_bps": 0.5,
+      "taker_fee_bps": 1.0,
+      "max_leverage": 2.0,
+      "funding_interval_hours": 0,
+      "maintenance_margin_rate": 0.15,
+      "short_borrow_apr_frac": 0.004
+    },
+    {
+      "symbol": "TLT",
+      "venue": "us_etf_pb",
+      "asset_class": "etf",
+      "allow_short": true,
+      "tick_size": 0.01,
+      "lot_size": 1.0,
+      "min_qty": 1.0,
+      "min_notional": 10.0,
+      "maker_fee_bps": 0.5,
+      "taker_fee_bps": 1.0,
+      "max_leverage": 2.0,
+      "funding_interval_hours": 0,
+      "maintenance_margin_rate": 0.15,
+      "short_borrow_apr_frac": 0.004
+    },
+    {
+      "symbol": "TIP",
+      "venue": "us_etf_pb",
+      "asset_class": "etf",
+      "allow_short": true,
+      "tick_size": 0.01,
+      "lot_size": 1.0,
+      "min_qty": 1.0,
+      "min_notional": 10.0,
+      "maker_fee_bps": 0.5,
+      "taker_fee_bps": 1.0,
+      "max_leverage": 2.0,
+      "funding_interval_hours": 0,
+      "maintenance_margin_rate": 0.15,
+      "short_borrow_apr_frac": 0.004
+    },
+    {
+      "symbol": "LQD",
+      "venue": "us_etf_pb",
+      "asset_class": "etf",
+      "allow_short": true,
+      "tick_size": 0.01,
+      "lot_size": 1.0,
+      "min_qty": 1.0,
+      "min_notional": 10.0,
+      "maker_fee_bps": 0.5,
+      "taker_fee_bps": 1.0,
+      "max_leverage": 2.0,
+      "funding_interval_hours": 0,
+      "maintenance_margin_rate": 0.15,
+      "short_borrow_apr_frac": 0.004
+    },
+    {
+      "symbol": "HYG",
+      "venue": "us_etf_pb",
+      "asset_class": "etf",
+      "allow_short": true,
+      "tick_size": 0.01,
+      "lot_size": 1.0,
+      "min_qty": 1.0,
+      "min_notional": 10.0,
+      "maker_fee_bps": 0.5,
+      "taker_fee_bps": 1.0,
+      "max_leverage": 2.0,
+      "funding_interval_hours": 0,
+      "maintenance_margin_rate": 0.15,
+      "short_borrow_apr_frac": 0.004
+    },
+    {
+      "symbol": "EMB",
+      "venue": "us_etf_pb",
+      "asset_class": "etf",
+      "allow_short": true,
+      "tick_size": 0.01,
+      "lot_size": 1.0,
+      "min_qty": 1.0,
+      "min_notional": 10.0,
+      "maker_fee_bps": 0.5,
+      "taker_fee_bps": 1.0,
+      "max_leverage": 2.0,
+      "funding_interval_hours": 0,
+      "maintenance_margin_rate": 0.15,
+      "short_borrow_apr_frac": 0.004
+    }
+  ],
+  "mcpt": {
+    "method": "bar_return_perm",
+    "metric": "sharpe",
+    "seed": 20260704,
+    "permutations": 200,
+    "block_size": 5,
+    "alpha": 0.05
+  }
+}

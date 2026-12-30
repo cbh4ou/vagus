@@ -4,19 +4,20 @@
  * executes directly inside freestanding `vagus.wasm`.
  */
 
-import { fmtNum, fmtPct, fmtSignedPct, fmtUsd } from "./vagus-ui/tokens.js";
+import { fmtNum, fmtPct, fmtSignedPct, fmtUsd, nsToIsoDate } from "./vagus-ui/tokens.js";
 import { VagusEngineClient, encodeMarketVgbn } from "./engine_client.js";
 import { BloodFieldCanvas } from "./blood_canvas.js";
 
 const SURFACE_SNIPPETS = {
-  dsl: `# Native higher-timeframe macro gate + rolling pairwise factor
-htf("1w", close("SPY") > sma(close("SPY"), 20))
+  dsl: `# Causal OLS beta-neutralized residual momentum (EQMN)
+sma(beta_resid(rocp(close("$SYM"), 1), rocp(close("SPY"), 1), 60), 63)
 
-# Cross-sectional factor with $SYM placeholder inside FilterRank
-zscore(roc(close("$SYM"), 21), 60) / natr("$SYM", 20)
+# Credit / Treasury spread z-score regime gate
+spread_zscore(close("HYG"), close("IEF"), 60) > -1.0
 
-# Pairwise rolling correlation (52 built-in TA-Lib kernels)
-correl(close("BTC-USD"), close("ETH-USD"), 30)`,
+# Ornstein-Uhlenbeck mean-reversion half-life & weekly HTF gate
+ou_halflife(close("GLD"), 60)
+htf("1w", close("SPY") > sma(close("SPY"), 20))`,
 
   python: `from vagus import VagusClient
 
@@ -64,28 +65,34 @@ const ARCH_DETAILS = {
   router: 'Execution lives strictly outside Vagus. Wire <code class="mono">TradeIntent[]</code> to CCXT, NautilusTrader, Interactive Brokers, or your own venue API adapter — see <code class="mono">examples/routers/</code>.',
 };
 
+const EQ_FORMULAS = {
+  eqmn_residual_momentum: `mode: "ZScoreNeutral" · inverse_vol: true\nrank_expr: sma(beta_resid(rocp(close("$SYM"), 1), rocp(close("SPY"), 1), 60), 63)`,
+  eqmn_short_term_reversal: `mode: "ZScoreNeutral" · rebalance_every_bars: 2\nrank_expr: -zscore(rocp(close("$SYM"), 5), 60) / natr("$SYM", 20)`,
+  eqmn_low_beta_bab: `mode: "ZScoreNeutral" · inverse_vol: true\nrank_expr: -beta(rocp(close("$SYM"), 1), rocp(close("SPY"), 1), 120)`,
+};
+
 const state = {
   client: null,
   presets: [],
   manifestMeta: new Map(),
-  tradfiDs: null,
-  cryptoDs: null,
-  tradfiVgbn: null,
-  cryptoVgbn: null,
+  datasets: new Map(),
+  vgbnByDs: new Map(),
   account: null,
   venues: [],
-  activeDesk: "fixed_income",
+  activeDesk: "rates_credit",
   deskLoaded: new Set(),
   optMethod: "hrp",
+  ctaOptMethod: "hrp",
   killSwitch: false,
   lobQueueModel: "RiskAdverse",
   presetFilter: "all",
   heroCanvas: null,
   heroMode: "mcpt_density",
-  heroMcptSeed: 20260606,
+  heroMcptSeedOffset: 0,
   heroMcptCache: new Map(),
   fiSurfaceCanvas: null,
   miHeatCanvas: null,
+  eqPresetId: "eqmn_residual_momentum",
   eqStrategy: null,
   eqRun: null,
   eqSplit: null,
@@ -200,19 +207,38 @@ function renderCvBarsSvg(svgEl, folds) {
   `;
 }
 
-async function ensureDataset(kind) {
-  if (kind === "tradfi") {
-    if (!state.tradfiDs) {
-      state.tradfiDs = await state.client.loadDataset("tradfi_etfs_real");
-      state.tradfiVgbn = encodeMarketVgbn(state.tradfiDs.series);
-    }
-    return { ds: state.tradfiDs, vgbn: state.tradfiVgbn };
+function groupForPreset(p) {
+  const meta = state.manifestMeta.get(p?.id) || p?._meta || {};
+  if (meta.group) return meta.group;
+  const id = String(p?.id || "");
+  if (id.includes("fail")) return "fail";
+  if (id.startsWith("eqmn_")) return "equity_pod";
+  if (id.startsWith("fi_")) return "rates_credit";
+  if (id.startsWith("cta_") || id.includes("tradfi")) return "macro_cta";
+  return "crypto";
+}
+
+function datasetNameForPreset(preset) {
+  const id = String(preset?.id || "");
+  const meta = state.manifestMeta.get(id) || preset?._meta || {};
+  if (meta.dataset) return String(meta.dataset).replace(/\.jsonl$/i, "");
+  if (id.startsWith("eqmn_")) return "equities_sectors_real";
+  if (id.startsWith("fi_")) return "rates_credit_real";
+  if (id.startsWith("cta_")) return "cta_macro_real";
+  if (id.includes("tradfi") || id.includes("etf")) return "tradfi_etfs_real";
+  return "crypto_spot_real";
+}
+
+async function ensureDataset(name) {
+  const dsKey = name === "tradfi" ? "tradfi_etfs_real"
+    : name === "crypto" ? "crypto_spot_real"
+    : String(name || "crypto_spot_real").replace(/\.jsonl$/i, "");
+  if (!state.datasets.has(dsKey)) {
+    const ds = await state.client.loadDataset(dsKey);
+    state.datasets.set(dsKey, ds);
+    state.vgbnByDs.set(dsKey, encodeMarketVgbn(ds.series));
   }
-  if (!state.cryptoDs) {
-    state.cryptoDs = await state.client.loadDataset("crypto_spot_real");
-    state.cryptoVgbn = encodeMarketVgbn(state.cryptoDs.series);
-  }
-  return { ds: state.cryptoDs, vgbn: state.cryptoVgbn };
+  return { ds: state.datasets.get(dsKey), vgbn: state.vgbnByDs.get(dsKey) };
 }
 
 function getPreset(id) {
@@ -518,16 +544,16 @@ function buildLobSceneFromReplay(req, res) {
 
 // ── Hero Real-Engine Canvas Stage ────────────────────────────────────────
 async function loadHeroMcpt(force = false) {
-  const stratId = $("hero-mcpt-strategy")?.value || "tradfi_hrp_htf_optimizer";
-  const cacheKey = `${stratId}::${state.heroMcptSeed}`;
+  const stratId = $("hero-mcpt-strategy")?.value || "crypto_binary_trend_rotation";
+  const preset = getPreset(stratId);
+  if (!preset || !state.client || state.client.mode !== "wasm") return;
+  const seed = (Number(preset?.mcpt?.seed) || 20260501) + state.heroMcptSeedOffset;
+  const cacheKey = `${stratId}::${seed}`;
   if (!force && state.heroMcptCache.has(cacheKey)) {
     state.heroCanvas?.setSceneData(state.heroMcptCache.get(cacheKey));
     return;
   }
-  const preset = getPreset(stratId);
-  if (!preset || !state.client || state.client.mode !== "wasm") return;
-  const isTradfi = stratId.includes("tradfi");
-  const { ds } = await ensureDataset(isTradfi ? "tradfi" : "crypto");
+  const { ds } = await ensureDataset(datasetNameForPreset(preset));
   const btn = $("hero-mcpt-rerun");
   if (btn) { btn.disabled = true; btn.textContent = "Permuting…"; }
   try {
@@ -535,9 +561,9 @@ async function loadHeroMcpt(force = false) {
       strategy: preset,
       dataset: ds.series,
       method: "is_mcpt",
-      permutations: 40,
-      block_size: 5,
-      seed: state.heroMcptSeed,
+      permutations: 80,
+      block_size: Number(preset?.mcpt?.block_size) || 5,
+      seed,
       max_sample_curves: 36,
       metric: "sharpe",
       alpha: 0.05,
@@ -552,7 +578,7 @@ async function loadHeroMcpt(force = false) {
       }
     }
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = "Permute 40×"; }
+    if (btn) { btn.disabled = false; btn.textContent = "Permute 80×"; }
   }
 }
 
@@ -575,7 +601,7 @@ function setupHeroCanvas() {
 
   state.heroCanvas = new BloodFieldCanvas(canvas, {
     getClient: () => state.client,
-    initialParams: { mode: "vol_surface", skew: -0.18, base_vol: 0.24, metric: "gamma" },
+    initialParams: { mode: "vol_surface", skew: -0.18, smile: 0.65, base_vol: 0.24, metric: "iv" },
   });
 
   async function applyHeroMode(mode) {
@@ -592,6 +618,7 @@ function setupHeroCanvas() {
       state.heroCanvas.setParams({
         mode: "vol_surface",
         skew: Number($("hero-vol-skew").value),
+        smile: Number($("hero-vol-smile").value),
         base_vol: Number($("hero-vol-base").value),
         metric: $("hero-vol-metric").value,
       });
@@ -609,24 +636,28 @@ function setupHeroCanvas() {
   // Mode 1: Real MCPT strategy + Permute button
   $("hero-mcpt-strategy")?.addEventListener("change", () => loadHeroMcpt(false));
   $("hero-mcpt-rerun")?.addEventListener("click", () => {
-    state.heroMcptSeed = (state.heroMcptSeed + 7919) % 99999991;
+    state.heroMcptSeedOffset = (state.heroMcptSeedOffset + 7919) % 99999991;
     loadHeroMcpt(true);
   });
 
   // Mode 2: Real Black-Scholes surface controls
   const updateVol = () => {
     const skew = Number($("hero-vol-skew").value);
+    const smile = Number($("hero-vol-smile").value);
     const baseVol = Number($("hero-vol-base").value);
     $("hero-vol-skew-val").textContent = skew.toFixed(2);
+    $("hero-vol-smile-val").textContent = smile.toFixed(2);
     $("hero-vol-base-val").textContent = `${Math.round(baseVol * 100)}%`;
     state.heroCanvas.setParams({
       mode: "vol_surface",
       skew,
+      smile,
       base_vol: baseVol,
       metric: $("hero-vol-metric").value,
     });
   };
   $("hero-vol-skew")?.addEventListener("input", updateVol);
+  $("hero-vol-smile")?.addEventListener("input", updateVol);
   $("hero-vol-base")?.addEventListener("input", updateVol);
   $("hero-vol-metric")?.addEventListener("change", updateVol);
 
@@ -635,12 +666,12 @@ function setupHeroCanvas() {
   $("hero-lob-lat")?.addEventListener("input", () => loadHeroLob());
 }
 
-// ── Desk A: Fixed Income & Macro ─────────────────────────────────────────
+// ── Desk 1: Fixed Income & Credit ────────────────────────────────────────
 async function runFiOptimizer() {
-  const { ds } = await ensureDataset("tradfi");
+  const { ds } = await ensureDataset("rates_credit_real");
   const res = await state.client.optimizeWeights({
     method: state.optMethod,
-    max_weight: 0.55,
+    max_weight: 0.45,
     lookback: 60,
     dataset: ds.series,
   });
@@ -653,7 +684,7 @@ async function runFiOptimizer() {
   const syms = res.data.symbols || [];
   const ws = res.data.weights || [];
   const rows = syms.map((sym, i) => ({ sym, w: Number(ws[i] || 0) })).sort((a, b) => b.w - a.w);
-  const colors = { TLT: "gold", SHY: "spot", GLD: "gold" };
+  const colors = { TLT: "gold", SHY: "spot", IEI: "spot", IEF: "spot", HYG: "coral", EMB: "coral" };
   box.innerHTML = rows
     .map(
       (r) => `<div class="sc-bar-row mono">
@@ -663,6 +694,22 @@ async function runFiOptimizer() {
       </div>`
     )
     .join("");
+}
+
+async function runFiSpreadZ() {
+  const el = $("fi-spread-z");
+  if (!el) return;
+  const { ds } = await ensureDataset("rates_credit_real");
+  const res = await state.client.evalExpr({
+    dataset: ds.series,
+    expressions: [{ name: "hyg_ief_z", expr: 'spread_zscore(close("HYG"), close("IEF"), 60)' }],
+  });
+  const vals = (res.data?.results?.[0]?.values || []).filter((v) => typeof v === "number" && Number.isFinite(v));
+  if (vals.length) {
+    const last = vals[vals.length - 1];
+    el.textContent = `${last >= 0 ? "+" : ""}${fmtNum(last, 2)}σ`;
+    el.className = `sc-kpi-v mono ${last >= -1.0 ? "pos" : "neg"}`;
+  }
 }
 
 async function runFiOptionPricer() {
@@ -705,9 +752,9 @@ async function runFiOptionPricer() {
   }
 }
 
-async function loadFixedIncomeDesk() {
-  const { ds, vgbn } = await ensureDataset("tradfi");
-  const preset = getPreset("tradfi_hrp_htf_optimizer");
+async function loadRatesCreditDesk() {
+  const { ds, vgbn } = await ensureDataset("rates_credit_real");
+  const preset = getPreset("fi_rates_curve_credit_rv");
   if (preset) {
     const run = await state.client.runStrategy({ strategy: preset, dataset: ds.series, vgbnBytes: vgbn });
     const bt = run.result?.backtest;
@@ -718,7 +765,7 @@ async function loadFixedIncomeDesk() {
       renderEquitySvg($("fi-equity-svg"), bt.equity_curve, "#2ec4b6");
     }
   }
-  await runFiOptimizer();
+  await Promise.all([runFiOptimizer(), runFiSpreadZ()]);
   if (!state.fiSurfaceCanvas) {
     state.fiSurfaceCanvas = new BloodFieldCanvas($("fi-surface-canvas"), {
       getClient: () => state.client,
@@ -813,9 +860,9 @@ async function loadCryptoDesk() {
   await Promise.all([runCryptoDsl(), runCryptoPlan()]);
 }
 
-// ── Desk C: Equities & Multi-Factor ──────────────────────────────────────
-async function runEquitiesAudit() {
-  const { ds } = await ensureDataset("tradfi");
+// ── Desk 2: Equity Stat-Arb Pod ──────────────────────────────────────────
+async function runEquityPodAudit() {
+  const { ds } = await ensureDataset("equities_sectors_real");
   if (!state.eqStrategy) return;
   const minPsr = Number($("eq-min-psr").value);
   $("eq-min-psr-val").textContent = minPsr.toFixed(2);
@@ -849,9 +896,14 @@ async function runEquitiesAudit() {
     .join("");
 }
 
-async function loadEquitiesDesk() {
-  const { ds, vgbn } = await ensureDataset("tradfi");
-  const preset = getPreset("tradfi_dual_momentum");
+async function loadEquityPodDesk(presetId = null) {
+  const pid = presetId || $("eq-preset-select")?.value || state.eqPresetId || "eqmn_residual_momentum";
+  state.eqPresetId = pid;
+  if ($("eq-formula-box") && EQ_FORMULAS[pid]) $("eq-formula-box").textContent = EQ_FORMULAS[pid];
+  if ($("eq-wb-link")) $("eq-wb-link").href = `./studio.html?preset=${encodeURIComponent(pid)}&tab=audit`;
+
+  const { ds, vgbn } = await ensureDataset("equities_sectors_real");
+  const preset = getPreset(pid);
   if (!preset) return;
   state.eqStrategy = preset;
   const [run, split] = await Promise.all([
@@ -872,15 +924,103 @@ async function loadEquitiesDesk() {
   if (bt?.metrics) {
     $("eq-sharpe").textContent = fmtNum(bt.metrics.sharpe, 2);
     $("eq-cagr").textContent = fmtSignedPct(bt.metrics.cagr_frac, 1);
+    $("eq-mdd").textContent = fmtSignedPct(-Math.abs(bt.metrics.max_drawdown_frac), 1);
+    renderEquitySvg($("eq-equity-svg"), bt.equity_curve, "#2ec4b6");
+  }
+  const metaEl = $("eq-desk-meta");
+  if (metaEl) {
+    const baseMeta = '11 GICS sectors + SPY · 2,009 daily bars · exact |Σw| < 1e-9 dollar neutrality';
+    const eqCurve = bt?.equity_curve || [];
+    const haltBar = eqCurve.find((p) => p?.halted || String(p?.regime || "").toLowerCase().includes("halt"));
+    const isHalted = Boolean(
+      bt?.final_account?.halted ||
+      run.result?.plan?.halted ||
+      run.result?.plan?.health === "HALTED" ||
+      haltBar
+    );
+    if (isHalted) {
+      const dateStr = haltBar?.ts_ns != null ? ` (${nsToIsoDate(haltBar.ts_ns)})` : "";
+      metaEl.innerHTML = `${escapeHtml(baseMeta)} · <span style="color:var(--amber)">HWM stop-out${escapeHtml(dateStr)}</span>`;
+    } else {
+      metaEl.textContent = baseMeta;
+    }
   }
   const folds = split.data?.result?.folds || [];
   if (folds.length) {
     const avg = folds.reduce((a, f) => a + Number(f.test_sharpe ?? f.oos_sharpe ?? 0), 0) / folds.length;
     $("eq-oos").textContent = fmtNum(avg, 2);
-    $("eq-folds-n").textContent = String(folds.length);
     renderCvBarsSvg($("eq-cv-svg"), folds);
   }
-  await runEquitiesAudit();
+  await runEquityPodAudit();
+}
+
+// ── Desk 3: Macro CTA ────────────────────────────────────────────────────
+async function runCtaOptimizer() {
+  const { ds } = await ensureDataset("cta_macro_real");
+  const res = await state.client.optimizeWeights({
+    method: state.ctaOptMethod,
+    max_weight: 0.45,
+    lookback: 60,
+    dataset: ds.series,
+  });
+  const box = $("cta-weights");
+  if (!box) return;
+  if (!res.data?.ok) {
+    box.innerHTML = `<div class="mono" style="color:var(--coral)">${escapeHtml(res.error || res.data?.error || "Optimizer error")}</div>`;
+    return;
+  }
+  const syms = res.data.symbols || [];
+  const ws = res.data.weights || [];
+  const rows = syms.map((sym, i) => ({ sym, w: Number(ws[i] || 0) })).sort((a, b) => b.w - a.w);
+  const colors = { SPY: "spot", EFA: "spot", IEF: "gold", TLT: "gold", GLD: "", SLV: "", USO: "coral", DBA: "coral" };
+  box.innerHTML = rows
+    .map(
+      (r) => `<div class="sc-bar-row mono">
+        <span>${escapeHtml(r.sym)}</span>
+        <div class="sc-bar-track"><div class="sc-bar-fill ${colors[r.sym] ?? ""}" style="transform:scaleX(${Math.max(0.01, Math.min(1, r.w)).toFixed(4)})"></div></div>
+        <span style="text-align:right">${fmtPct(r.w, 1)}</span>
+      </div>`
+    )
+    .join("");
+}
+
+async function runCtaDsl() {
+  const { ds } = await ensureDataset("cta_macro_real");
+  const expr = $("cta-dsl-select").value;
+  const t0 = performance.now();
+  const res = await state.client.evalExpr({
+    dataset: ds.series,
+    expressions: [{ name: "cta_factor", expr }],
+  });
+  const ms = Math.round(performance.now() - t0);
+  const out = $("cta-dsl-out");
+  if (!res.data?.ok || !res.data.results?.length) {
+    out.textContent = res.error || res.data?.error || "DSL evaluation failed";
+    return;
+  }
+  const vals = (res.data.results[0].values || []).filter((v) => typeof v === "number" && Number.isFinite(v));
+  const tail = vals.slice(-6).map((v) => v.toFixed(4));
+  const last = vals[vals.length - 1];
+  const min = Math.min(...vals);
+  const max = Math.max(...vals);
+  out.textContent = `expr: ${expr}\neval: ${ms} ms · ${vals.length} valid bars\nrange: [${min.toFixed(4)}, ${max.toFixed(4)}] · latest: ${last.toFixed(4)}\ntail(6): [ ${tail.join(", ")} ]`;
+}
+
+async function loadMacroCtaDesk() {
+  const { ds, vgbn } = await ensureDataset("cta_macro_real");
+  const preset = getPreset("cta_multi_horizon_trend");
+  if (preset) {
+    const run = await state.client.runStrategy({ strategy: preset, dataset: ds.series, vgbnBytes: vgbn });
+    const bt = run.result?.backtest;
+    if (bt?.metrics) {
+      $("cta-sharpe").textContent = fmtNum(bt.metrics.sharpe, 2);
+      $("cta-cagr").textContent = fmtSignedPct(bt.metrics.cagr_frac, 1);
+      $("cta-mdd").textContent = fmtSignedPct(-Math.abs(bt.metrics.max_drawdown_frac), 1);
+      $("cta-final").textContent = fmtUsd(bt.final_equity ?? bt.equity_curve?.at(-1)?.equity, 0);
+      renderEquitySvg($("cta-equity-svg"), bt.equity_curve, "#f0be4a");
+    }
+  }
+  await Promise.all([runCtaOptimizer(), runCtaDsl()]);
 }
 
 // ── Desk D: Microstructure & Execution ───────────────────────────────────
@@ -948,9 +1088,10 @@ async function activateDesk(desk) {
 
   if (state.client?.mode === "wasm" && !state.deskLoaded.has(desk)) {
     state.deskLoaded.add(desk);
-    if (desk === "fixed_income") await loadFixedIncomeDesk();
+    if (desk === "rates_credit") await loadRatesCreditDesk();
+    else if (desk === "equity_pod") await loadEquityPodDesk();
+    else if (desk === "macro_cta") await loadMacroCtaDesk();
     else if (desk === "crypto") await loadCryptoDesk();
-    else if (desk === "equities") await loadEquitiesDesk();
     else if (desk === "micro") await runMicroLob();
   }
 }
@@ -960,14 +1101,13 @@ function renderPresets() {
   const grid = $("preset-grid");
   if (!grid) return;
   const items = state.presets.filter((p) => {
-    const meta = state.manifestMeta.get(p.id) || p._meta || {};
-    const grp = meta.group || (p.id.includes("fail") ? "fail" : p.id.includes("tradfi") ? "tradfi" : "crypto");
+    const grp = groupForPreset(p);
     return state.presetFilter === "all" || grp === state.presetFilter;
   });
   grid.innerHTML = items
     .map((p) => {
       const meta = state.manifestMeta.get(p.id) || p._meta || {};
-      const grp = meta.group || (p.id.includes("fail") ? "fail" : p.id.includes("tradfi") ? "tradfi" : "crypto");
+      const grp = groupForPreset(p);
       const badge = meta.archetype || grp;
       return `<article class="sc-preset-card">
         <div>
@@ -1001,13 +1141,32 @@ function wireStaticControls() {
     });
   });
 
-  // Optimizer buttons
+  // Optimizer buttons (Fixed Income & Credit)
   document.querySelectorAll("[data-opt-method]").forEach((btn) => {
     btn.addEventListener("click", () => {
       document.querySelectorAll("[data-opt-method]").forEach((b) => b.classList.toggle("active", b === btn));
       state.optMethod = btn.dataset.optMethod;
       if (state.client?.mode === "wasm") runFiOptimizer();
     });
+  });
+
+  // Optimizer buttons (Macro CTA)
+  document.querySelectorAll("[data-cta-opt-method]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("[data-cta-opt-method]").forEach((b) => b.classList.toggle("active", b === btn));
+      state.ctaOptMethod = btn.dataset.ctaOptMethod;
+      if (state.client?.mode === "wasm") runCtaOptimizer();
+    });
+  });
+
+  // Macro CTA DSL selector
+  $("cta-dsl-select")?.addEventListener("change", () => {
+    if (state.client?.mode === "wasm") runCtaDsl();
+  });
+
+  // Equity Stat-Arb Pod preset switcher
+  $("eq-preset-select")?.addEventListener("change", (e) => {
+    if (state.client?.mode === "wasm") loadEquityPodDesk(e.target.value);
   });
 
   // Option pricer sliders
@@ -1028,7 +1187,7 @@ function wireStaticControls() {
 
   // Equities audit threshold
   $("eq-min-psr")?.addEventListener("input", () => {
-    if (state.client?.mode === "wasm") runEquitiesAudit();
+    if (state.client?.mode === "wasm") runEquityPodAudit();
   });
 
   // Microstructure controls
@@ -1119,7 +1278,7 @@ async function init() {
   }
 
   if (conn.mode === "wasm") {
-    await Promise.all([activateDesk("fixed_income"), loadHeroMcpt(false)]);
+    await Promise.all([activateDesk("rates_credit"), loadHeroMcpt(false)]);
     state.heroCanvas?.start();
   }
 }

@@ -91,30 +91,37 @@
                 <label class="sc-slider-inline" for="hero-mcpt-strategy">
                   <span>Strategy</span>
                   <select id="hero-mcpt-strategy" class="sc-btn sc-btn-sm mono" aria-label="Strategy for MCPT permutation test">
-                    <option value="tradfi_hrp_htf_optimizer">TradFi · HRP + HTF</option>
-                    <option value="crypto_market_neutral_ls">Perp · Market-Neutral L/S</option>
-                    <option value="tradfi_dual_momentum">TradFi · Dual Momentum</option>
-                    <option value="crypto_unfiltered_chase_fail">Fail Case · Unfiltered Chase</option>
+                    <option value="crypto_binary_trend_rotation">Crypto · Trend Rotation (PASS)</option>
+                    <option value="eqmn_residual_momentum">Equity Pod · Residual Mom</option>
+                    <option value="fi_rates_curve_credit_rv">Rates · Curve &amp; Credit RV</option>
+                    <option value="cta_multi_horizon_trend">Macro CTA · Trend</option>
+                    <option value="crypto_naive_rsi_fail">Fail Case · Naive RSI (FAIL)</option>
                   </select>
                 </label>
-                <button id="hero-mcpt-rerun" class="sc-btn sc-btn-sm" type="button">Permute 40×</button>
+                <button id="hero-mcpt-rerun" class="sc-btn sc-btn-sm" type="button">Permute 80×</button>
               </div>
 
-              <div id="hero-ctrl-vol" hidden style="display:flex; width:100%; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap">
+              <div id="hero-ctrl-vol" hidden style="display:flex; width:100%; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap">
                 <label class="sc-slider-inline" for="hero-vol-skew">
                   <span>Skew</span>
-                  <input id="hero-vol-skew" type="range" min="-0.45" max="0.25" step="0.02" value="-0.18" style="width:82px" />
+                  <input id="hero-vol-skew" type="range" min="-0.46" max="0.24" step="0.02" value="-0.18" style="width:64px" />
                   <span id="hero-vol-skew-val" class="mono">-0.18</span>
+                </label>
+                <label class="sc-slider-inline" for="hero-vol-smile">
+                  <span>Smile</span>
+                  <input id="hero-vol-smile" type="range" min="0.00" max="1.40" step="0.05" value="0.65" style="width:62px" />
+                  <span id="hero-vol-smile-val" class="mono">0.65</span>
                 </label>
                 <label class="sc-slider-inline" for="hero-vol-base">
                   <span>Vol σ</span>
-                  <input id="hero-vol-base" type="range" min="0.10" max="0.60" step="0.02" value="0.24" style="width:76px" />
+                  <input id="hero-vol-base" type="range" min="0.10" max="0.60" step="0.02" value="0.24" style="width:62px" />
                   <span id="hero-vol-base-val" class="mono">24%</span>
                 </label>
                 <select id="hero-vol-metric" class="sc-btn sc-btn-sm mono" aria-label="Surface metric">
+                  <option value="iv" selected>Local IV</option>
                   <option value="gamma">Gamma</option>
                   <option value="vega">Vega</option>
-                  <option value="iv">Local IV</option>
+                  <option value="theta">Theta</option>
                   <option value="delta">Delta</option>
                 </select>
               </div>
@@ -152,38 +159,42 @@
           </div>
 
           <div class="sc-desk-tabs" role="tablist" aria-label="Quant desk workflows">
-            <button class="sc-desk-tab" role="tab" type="button" id="tab-fixed-income" data-desk="fixed_income" aria-selected="true" aria-controls="panel-fixed_income">
-              <div class="sc-desk-tab-title">Fixed Income &amp; Macro</div>
-              <div class="sc-desk-tab-sub">Duration risk budget, HRP, vol surface</div>
+            <button class="sc-desk-tab" role="tab" type="button" id="tab-rates-credit" data-desk="rates_credit" aria-selected="true" aria-controls="panel-rates_credit">
+              <div class="sc-desk-tab-title">Fixed Income &amp; Credit</div>
+              <div class="sc-desk-tab-sub">Curve RV, HRP, Greeks</div>
+            </button>
+            <button class="sc-desk-tab" role="tab" type="button" id="tab-equity-pod" data-desk="equity_pod" aria-selected="false" aria-controls="panel-equity_pod">
+              <div class="sc-desk-tab-title">Equity Stat-Arb Pod</div>
+              <div class="sc-desk-tab-sub">11 GICS, ZScoreNeutral</div>
+            </button>
+            <button class="sc-desk-tab" role="tab" type="button" id="tab-macro-cta" data-desk="macro_cta" aria-selected="false" aria-controls="panel-macro_cta">
+              <div class="sc-desk-tab-title">Macro CTA</div>
+              <div class="sc-desk-tab-sub">Cross-asset trend, HRP</div>
             </button>
             <button class="sc-desk-tab" role="tab" type="button" id="tab-crypto" data-desk="crypto" aria-selected="false" aria-controls="panel-crypto">
-              <div class="sc-desk-tab-title">Crypto Perps &amp; Systematic</div>
-              <div class="sc-desk-tab-sub">L/S funding, margin buffer, kill switch</div>
-            </button>
-            <button class="sc-desk-tab" role="tab" type="button" id="tab-equities" data-desk="equities" aria-selected="false" aria-controls="panel-equities">
-              <div class="sc-desk-tab-title">Equities &amp; Multi-Factor</div>
-              <div class="sc-desk-tab-sub">Purged CV, slippage stress, factor audit</div>
+              <div class="sc-desk-tab-title">Crypto Perps</div>
+              <div class="sc-desk-tab-sub">L/S funding, kill switch</div>
             </button>
             <button class="sc-desk-tab" role="tab" type="button" id="tab-micro" data-desk="micro" aria-selected="false" aria-controls="panel-micro">
-              <div class="sc-desk-tab-title">Microstructure &amp; Execution</div>
-              <div class="sc-desk-tab-sub">L2 queue priority, latency, adverse selection</div>
+              <div class="sc-desk-tab-title">Microstructure</div>
+              <div class="sc-desk-tab-sub">L2 queue &amp; latency</div>
             </button>
           </div>
 
-          <!-- Panel A: Fixed Income & Macro -->
-          <div id="panel-fixed_income" class="sc-desk-panel" role="tabpanel" aria-labelledby="tab-fixed-income">
+          <!-- Panel 1: Fixed Income & Credit -->
+          <div id="panel-rates_credit" class="sc-desk-panel" role="tabpanel" aria-labelledby="tab-rates-credit">
             <div class="sc-desk-grid">
               <div class="sc-subcard">
                 <div class="sc-subcard-head">
-                  <h3 class="sc-subcard-title">Duration Risk Budget &amp; Weekly Regime Gate</h3>
+                  <h3 class="sc-subcard-title">Curve Slope &amp; Credit RV (8 ETFs)</h3>
                 </div>
                 <div class="sc-kpi-row">
                   <div class="sc-kpi"><div class="sc-kpi-k">Sharpe</div><div id="fi-sharpe" class="sc-kpi-v mono pos">—</div></div>
                   <div class="sc-kpi"><div class="sc-kpi-k">CAGR</div><div id="fi-cagr" class="sc-kpi-v mono">—</div></div>
                   <div class="sc-kpi"><div class="sc-kpi-k">Max DD</div><div id="fi-mdd" class="sc-kpi-v mono gold">—</div></div>
-                  <div class="sc-kpi"><div class="sc-kpi-k">Prefix Δ</div><div class="sc-kpi-v mono pos">0.00e+0</div></div>
+                  <div class="sc-kpi"><div class="sc-kpi-k">HYG/IEF Z</div><div id="fi-spread-z" class="sc-kpi-v mono pos">—</div></div>
                 </div>
-                <svg id="fi-equity-svg" class="sc-chart-svg" viewBox="0 0 560 190" role="img" aria-label="Fixed income HRP and HTF equity curve"></svg>
+                <svg id="fi-equity-svg" class="sc-chart-svg" viewBox="0 0 560 190" role="img" aria-label="Fixed income curve slope and credit RV equity curve"></svg>
 
                 <div style="margin-top:14px">
                   <div class="sc-subcard-head" style="margin-bottom:8px">
@@ -234,12 +245,118 @@
               </div>
             </div>
             <div class="sc-desk-footer">
-              <div class="sc-desk-meta mono">Weekly trend gate htf("1w", close("SPY") &gt; sma(close("SPY"), 20)) · Ledoit–Wolf covariance shrinkage · 2,009 daily bars</div>
-              <a class="sc-btn sc-btn-teal sc-btn-sm" href="./studio.html?preset=tradfi_hrp_htf_optimizer&tab=tearsheet">Inspect Tearsheet in Workbench</a>
+              <div class="sc-desk-meta mono">SHY/IEI/IEF/TLT/TIP/LQD/HYG/EMB · spread_zscore(close("HYG"), close("IEF"), 60) · Ledoit–Wolf HRP</div>
+              <a class="sc-btn sc-btn-teal sc-btn-sm" href="./studio.html?preset=fi_rates_curve_credit_rv&tab=tearsheet">Inspect Tearsheet in Workbench</a>
             </div>
           </div>
 
-          <!-- Panel B: Crypto Perps & Systematic -->
+          <!-- Panel 2: Equity Stat-Arb Pod -->
+          <div id="panel-equity_pod" class="sc-desk-panel" role="tabpanel" aria-labelledby="tab-equity-pod" hidden>
+            <div class="sc-desk-grid">
+              <div class="sc-subcard">
+                <div class="sc-subcard-head">
+                  <h3 class="sc-subcard-title">Dollar-Neutral GICS Sector Pod</h3>
+                  <select id="eq-preset-select" class="sc-btn sc-btn-sm mono" aria-label="Select equity stat-arb preset">
+                    <option value="eqmn_residual_momentum">Residual Momentum</option>
+                    <option value="eqmn_short_term_reversal">5d Short-Term Reversal</option>
+                    <option value="eqmn_low_beta_bab">Betting Against Beta</option>
+                  </select>
+                </div>
+                <div class="sc-kpi-row">
+                  <div class="sc-kpi"><div class="sc-kpi-k">Sharpe</div><div id="eq-sharpe" class="sc-kpi-v mono pos">—</div></div>
+                  <div class="sc-kpi"><div class="sc-kpi-k">CAGR</div><div id="eq-cagr" class="sc-kpi-v mono">—</div></div>
+                  <div class="sc-kpi"><div class="sc-kpi-k">Max DD</div><div id="eq-mdd" class="sc-kpi-v mono gold">—</div></div>
+                  <div class="sc-kpi"><div class="sc-kpi-k">Mean OOS Sh</div><div id="eq-oos" class="sc-kpi-v mono pos">—</div></div>
+                </div>
+                <svg id="eq-equity-svg" class="sc-chart-svg" viewBox="0 0 560 165" role="img" aria-label="Dollar-neutral equity stat-arb pod equity curve"></svg>
+                <div style="margin-top:12px">
+                  <div class="sc-subcard-head" style="margin-bottom:6px">
+                    <h4 class="sc-subcard-title">Purged &amp; Embargoed 6-Fold CV</h4>
+                  </div>
+                  <svg id="eq-cv-svg" class="sc-chart-svg" viewBox="0 0 560 165" role="img" aria-label="Purged and embargoed 6-fold OOS Sharpe bars"></svg>
+                </div>
+              </div>
+
+              <div class="sc-subcard">
+                <div class="sc-subcard-head">
+                  <h3 class="sc-subcard-title">Pre-Production Pod Audit</h3>
+                  <label class="sc-slider-inline" for="eq-min-psr" style="font-size:11.5px">
+                    <span>Min PSR</span>
+                    <input id="eq-min-psr" type="range" min="0.50" max="0.99" step="0.01" value="0.90" style="width:76px" />
+                    <span id="eq-min-psr-val" class="mono">0.90</span>
+                  </label>
+                </div>
+                <p style="margin:0 0 10px;font-size:12px;color:var(--ink-secondary)">
+                  11 GICS sector ETFs + SPY benchmark under <code class="mono">ZScoreNeutral</code> dollar neutrality with caller-defined audit thresholds.
+                </p>
+                <div class="sc-table-wrap">
+                  <table class="sc-table">
+                    <thead>
+                      <tr><th>Check</th><th>Status</th><th>Observed</th><th>Threshold</th></tr>
+                    </thead>
+                    <tbody id="eq-audit-tbody">
+                      <tr><td colspan="4" style="color:var(--ink-muted)">Select Equity Pod tab to run audit…</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+                <div id="eq-formula-box" class="sc-code" style="margin-top:12px;white-space:pre-wrap;word-break:break-word;overflow-x:auto">mode: "ZScoreNeutral" · inverse_vol: true
+rank_expr: sma(beta_resid(rocp(close("$SYM"), 1), rocp(close("SPY"), 1), 60), 63)</div>
+              </div>
+            </div>
+            <div class="sc-desk-footer">
+              <div id="eq-desk-meta" class="sc-desk-meta mono">11 GICS sectors + SPY · 2,009 daily bars · exact |Σw| &lt; 1e-9 dollar neutrality</div>
+              <a id="eq-wb-link" class="sc-btn sc-btn-teal sc-btn-sm" href="./studio.html?preset=eqmn_residual_momentum&tab=audit">Open Audit &amp; WFO in Workbench</a>
+            </div>
+          </div>
+
+          <!-- Panel 3: Macro CTA -->
+          <div id="panel-macro_cta" class="sc-desk-panel" role="tabpanel" aria-labelledby="tab-macro-cta" hidden>
+            <div class="sc-desk-grid">
+              <div class="sc-subcard">
+                <div class="sc-subcard-head">
+                  <h3 class="sc-subcard-title">Multi-Horizon Vol-Scaled Trend (11 Futures Proxies)</h3>
+                </div>
+                <div class="sc-kpi-row">
+                  <div class="sc-kpi"><div class="sc-kpi-k">Sharpe</div><div id="cta-sharpe" class="sc-kpi-v mono pos">—</div></div>
+                  <div class="sc-kpi"><div class="sc-kpi-k">CAGR</div><div id="cta-cagr" class="sc-kpi-v mono">—</div></div>
+                  <div class="sc-kpi"><div class="sc-kpi-k">Max DD</div><div id="cta-mdd" class="sc-kpi-v mono gold">—</div></div>
+                  <div class="sc-kpi"><div class="sc-kpi-k">Final Eq</div><div id="cta-final" class="sc-kpi-v mono">—</div></div>
+                </div>
+                <svg id="cta-equity-svg" class="sc-chart-svg" viewBox="0 0 560 190" role="img" aria-label="Macro CTA multi-horizon trend equity curve"></svg>
+
+                <div style="margin-top:14px">
+                  <div class="sc-subcard-head" style="margin-bottom:8px">
+                    <h4 class="sc-subcard-title">Live Cross-Asset DSL Evaluator</h4>
+                    <select id="cta-dsl-select" class="sc-btn sc-btn-sm mono" aria-label="Select Macro CTA DSL expression">
+                      <option value='beta_resid(rocp(close("EFA"), 1), rocp(close("SPY"), 1), 60)'>beta_resid(EFA, SPY, 60)</option>
+                      <option value='spread_zscore(close("TLT"), close("IEF"), 60)'>spread_zscore(TLT, IEF, 60)</option>
+                      <option value='ou_halflife(close("GLD"), 60)'>ou_halflife(GLD, 60)</option>
+                      <option value='linearreg_r2(close("SPY"), 42)'>linearreg_r2(SPY, 42)</option>
+                    </select>
+                  </div>
+                  <div id="cta-dsl-out" class="sc-code">Select Macro CTA tab to evaluate…</div>
+                </div>
+              </div>
+
+              <div class="sc-subcard">
+                <div class="sc-subcard-head">
+                  <h4 class="sc-subcard-title">Asset-Class Risk Allocation</h4>
+                  <div class="sc-seg" role="group" aria-label="Macro CTA covariance optimization method">
+                    <button type="button" class="active" data-cta-opt-method="hrp">HRP</button>
+                    <button type="button" data-cta-opt-method="min_variance">Min-Var</button>
+                    <button type="button" data-cta-opt-method="mean_variance">Mean-Var</button>
+                  </div>
+                </div>
+                <div id="cta-weights" class="sc-bar-list"></div>
+              </div>
+            </div>
+            <div class="sc-desk-footer">
+              <div class="sc-desk-meta mono">Equities (SPY/EFA) · Rates (IEF/TLT) · Commodities (GLD/SLV/USO/DBA) · FX (UUP/FXE/FXY)</div>
+              <a class="sc-btn sc-btn-teal sc-btn-sm" href="./studio.html?preset=cta_multi_horizon_trend&tab=tearsheet">Inspect Tearsheet in Workbench</a>
+            </div>
+          </div>
+
+          <!-- Panel 4: Crypto Perps -->
           <div id="panel-crypto" class="sc-desk-panel" role="tabpanel" aria-labelledby="tab-crypto" hidden>
             <div class="sc-desk-grid">
               <div class="sc-subcard">
@@ -259,9 +376,9 @@
                     <h4 class="sc-subcard-title">Live Factor Expression</h4>
                     <select id="cr-dsl-select" class="sc-btn sc-btn-sm mono" aria-label="Select Formula DSL expression">
                       <option value='zscore(roc(close("BTC-USD"), 21), 60)'>zscore(roc(BTC, 21), 60)</option>
+                      <option value='spread_zscore(close("ETH-USD"), close("BTC-USD"), 60)'>spread_zscore(ETH, BTC, 60)</option>
+                      <option value='ou_halflife(close("BTC-USD"), 60)'>ou_halflife(BTC, 60)</option>
                       <option value='correl(close("BTC-USD"), close("ETH-USD"), 30)'>correl(BTC, ETH, 30)</option>
-                      <option value='htf("1w", close("BTC-USD") > sma(close("BTC-USD"), 20))'>htf("1w", BTC &gt; sma20)</option>
-                      <option value='kama(close("SOL-USD"), 20)'>kama(SOL, 20)</option>
                     </select>
                   </div>
                   <div id="cr-dsl-out" class="sc-code">Loading Formula DSL readout…</div>
@@ -284,63 +401,12 @@
               </div>
             </div>
             <div class="sc-desk-footer">
-              <div class="sc-desk-meta mono">10 liquid perp pairs · 8h funding carry · internal margin floor &amp; liquidation buffer enforced pre-trade</div>
+              <div class="sc-desk-meta mono">10 liquid pairs · 8h funding carry · internal margin floor &amp; liquidation buffer enforced pre-trade</div>
               <a class="sc-btn sc-btn-teal sc-btn-sm" href="./studio.html?preset=crypto_market_neutral_ls&tab=overview">Inspect Book in Workbench</a>
             </div>
           </div>
 
-          <!-- Panel C: Equities & Multi-Factor -->
-          <div id="panel-equities" class="sc-desk-panel" role="tabpanel" aria-labelledby="tab-equities" hidden>
-            <div class="sc-desk-grid">
-              <div class="sc-subcard">
-                <div class="sc-subcard-head">
-                  <h3 class="sc-subcard-title">Purged &amp; Embargoed 6-Fold CV</h3>
-                </div>
-                <div class="sc-kpi-row">
-                  <div class="sc-kpi"><div class="sc-kpi-k">Sharpe</div><div id="eq-sharpe" class="sc-kpi-v mono pos">—</div></div>
-                  <div class="sc-kpi"><div class="sc-kpi-k">CAGR</div><div id="eq-cagr" class="sc-kpi-v mono">—</div></div>
-                  <div class="sc-kpi"><div class="sc-kpi-k">Mean OOS Sh</div><div id="eq-oos" class="sc-kpi-v mono gold">—</div></div>
-                  <div class="sc-kpi"><div class="sc-kpi-k">Folds</div><div id="eq-folds-n" class="sc-kpi-v mono">6</div></div>
-                </div>
-                <svg id="eq-cv-svg" class="sc-chart-svg" viewBox="0 0 560 190" role="img" aria-label="Purged and embargoed 6-fold OOS Sharpe bars"></svg>
-                <div class="sc-code" style="margin-top:12px">filter_rank(
-  rank_expr: "roc(close(\"$SYM\"), 63) / natr(\"$SYM\", 20)",
-  filter_expr: "close(\"$SYM\") &gt; sma(close(\"$SYM\"), 120)",
-  top_k: 2, hysteresis: 1.5
-)</div>
-              </div>
-
-              <div class="sc-subcard">
-                <div class="sc-subcard-head">
-                  <h3 class="sc-subcard-title">Pre-Production Strategy Audit</h3>
-                  <label class="sc-slider-inline" for="eq-min-psr" style="font-size:11.5px">
-                    <span>Min PSR</span>
-                    <input id="eq-min-psr" type="range" min="0.50" max="0.99" step="0.01" value="0.90" style="width:76px" />
-                    <span id="eq-min-psr-val" class="mono">0.90</span>
-                  </label>
-                </div>
-                <p style="margin:0 0 10px;font-size:12px;color:var(--ink-secondary)">
-                  Thresholds are caller-defined per mandate: enforce prefix invariance, slippage stress, PSR, and DSR without hardcoded global policies.
-                </p>
-                <div class="sc-table-wrap">
-                  <table class="sc-table">
-                    <thead>
-                      <tr><th>Check</th><th>Status</th><th>Observed</th><th>Threshold</th></tr>
-                    </thead>
-                    <tbody id="eq-audit-tbody">
-                      <tr><td colspan="4" style="color:var(--ink-muted)">Loading live audit…</td></tr>
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </div>
-            <div class="sc-desk-footer">
-              <div class="sc-desk-meta mono">Cross-sectional rank with hysteresis buffer · routes to OMS/EMS adapters via deterministic TradeIntent[]</div>
-              <a class="sc-btn sc-btn-teal sc-btn-sm" href="./studio.html?preset=tradfi_dual_momentum&tab=audit">Open Audit &amp; WFO in Workbench</a>
-            </div>
-          </div>
-
-          <!-- Panel D: Microstructure & Execution -->
+          <!-- Panel 5: Microstructure -->
           <div id="panel-micro" class="sc-desk-panel" role="tabpanel" aria-labelledby="tab-micro" hidden>
             <div class="sc-desk-grid">
               <div class="sc-subcard">
@@ -502,12 +568,14 @@
         <div class="sc-container">
           <div class="sc-section-head">
             <div>
-              <h2 class="sc-section-title">11 live strategy presets</h2>
-              <p class="sc-section-desc">Jump straight into the full 7-tab Workbench with real datasets — including intentional failure cases for testing audit guardrails.</p>
+              <h2 id="preset-lib-heading" class="sc-section-title">Institutional strategy presets</h2>
+              <p class="sc-section-desc">Jump straight into the full 7-tab Workbench with real daily ETF and crypto datasets — including intentional failure cases for testing audit guardrails.</p>
             </div>
             <div class="sc-seg" role="group" aria-label="Filter presets">
-              <button type="button" class="active" data-preset-filter="all">All (11)</button>
-              <button type="button" data-preset-filter="tradfi">TradFi / Fixed Income</button>
+              <button type="button" class="active" data-preset-filter="all">All</button>
+              <button type="button" data-preset-filter="equity_pod">Equity Pod</button>
+              <button type="button" data-preset-filter="rates_credit">Rates &amp; Credit</button>
+              <button type="button" data-preset-filter="macro_cta">Macro CTA</button>
               <button type="button" data-preset-filter="crypto">Crypto</button>
               <button type="button" data-preset-filter="fail">Fail Cases</button>
             </div>
