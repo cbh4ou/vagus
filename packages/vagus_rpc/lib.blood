@@ -231,14 +231,16 @@ pub fn run_market_response(
         let root = vagus_engine.compile_strategy_spec(spec)
         let bt = vagus_engine.run_backtest_ast_mv(spec, root, market)
 
+        let top_ext_mode = c.str_or("ext_perm_mode", "lockstep")?
         let mcpt_json = "null"
         match c.opt_field("mcpt")? {
             .Some(mc) => {
                 let cfg = vagus_report.parse_mcpt_cursor(mc)
                 if (cfg.permutations > 0) {
+                    let mc_mode = mc.str_or("ext_perm_mode", top_ext_mode)?
                     let perms = if (max_perms > 0 && cfg.permutations > max_perms) { max_perms } else { cfg.permutations }
-                    let mr = vagus_stats.run_is_mcpt_mv(
-                        spec, root, market, perms, cfg.seed, cfg.block_size, cfg.metric, cfg.alpha,
+                    let mr = vagus_stats.run_is_mcpt_mode_mv(
+                        spec, root, market, perms, cfg.seed, cfg.block_size, cfg.metric, cfg.alpha, mc_mode,
                     )
                     mcpt_json = vagus_core.encode_mcpt_result(mr)
                 }
@@ -487,9 +489,21 @@ pub fn handle_sweep_json(req_text: str) -> str {
 fn eval_bool_expr(m: vagus_engine.MarketView, c: std.json.Cursor, key: str) -> Vec<bool> fails { vagus_core.CoreError } {
     let n = m.n_bars
     try {
-        match c.opt_field(key)? {
+        let opt_c: Option<std.json.Cursor> = match c.opt_field(key)? {
+            .Some(ec) => .Some(ec),
+            .None => c.opt_field("${key}_formula")?,
+        }
+        match opt_c {
             .Some(ec) => {
-                let expr = vagus_signals.decode_expr_cursor(ec)?
+                let expr_c = if (ec.kind()? == .Object) {
+                    match ec.opt_field("formula")? {
+                        .Some(fc) => fc,
+                        .None => ec,
+                    }
+                } else {
+                    ec
+                }
+                let expr = vagus_signals.decode_expr_cursor(expr_c)?
                 let ss = vagus_engine.eval_expr(m, expr)
                 let out: Vec<bool> = Vec.filled(n, false)
                 for t in 0u64..n {
@@ -519,7 +533,10 @@ fn parse_expr_list(c: std.json.Cursor, required: bool) -> (Vec<str>, Vec<vagus_s
                             let nm = item.str_or("name", "expr_${names.len()}")?
                             let ex = match item.opt_field("expr")? {
                                 .Some(xc) => vagus_signals.decode_expr_cursor(xc)?,
-                                .None => fail vagus_core.CoreError.BadJson { msg: "expression item missing expr field" },
+                                .None => match item.opt_field("formula")? {
+                                    .Some(fc) => vagus_signals.decode_expr_cursor(fc)?,
+                                    .None => fail vagus_core.CoreError.BadJson { msg: "expression item missing expr or formula field" },
+                                },
                             }
                             names.push(nm)
                             exprs.push(ex)
@@ -819,15 +836,16 @@ pub fn handle_mcpt_curves_capped(req_text: str, max_perms: u64) -> str {
         let block_size = c.u64_or("block_size", 5)?
         let metric = c.str_or("metric", "sharpe")?
         let alpha = c.f64_or("alpha", 0.05)?
+        let ext_mode = c.str_or("ext_perm_mode", "lockstep")?
         if (method == "wf_mcpt") {
             let tr_b = c.u64_or("train_bars", 500)?
             let te_b = c.u64_or("test_bars", 180)?
             let st_b = c.u64_or("step_bars", 180)?
-            let mr = vagus_stats.run_wf_mcpt_mv(spec, m, perms, seed, tr_b, te_b, st_b, metric, alpha)
+            let mr = vagus_stats.run_wf_mcpt_mode_mv(spec, m, perms, seed, tr_b, te_b, st_b, metric, alpha, ext_mode)
             return "{\"ok\":true,\"mcpt\":${vagus_core.encode_mcpt_result(mr)},\"bands\":null}"
         }
         let max_sc = c.u64_or("max_sample_curves", 50)?
-        let (mr, bands) = vagus_stats.run_is_mcpt_with_curves_mv(spec, m, perms, seed, block_size, metric, alpha, max_sc)
+        let (mr, bands) = vagus_stats.run_is_mcpt_with_curves_mode_mv(spec, m, perms, seed, block_size, metric, alpha, max_sc, ext_mode)
         "{\"ok\":true,\"mcpt\":${vagus_core.encode_mcpt_result(mr)},\"bands\":${std.json.encode(bands)}}"
     } catch {
         std.json.Bad { .. } => json_err("invalid mcpt_curves JSON request"),
@@ -933,6 +951,7 @@ pub fn handle_audit_json(req_text: str) -> str {
             .None => fail vagus_core.CoreError.BadJson { msg: "missing strategy field" },
         }
         let (_bars, _exts, m) = parse_market_from_cursor(c)?
+        let top_ext_mode = c.str_or("ext_perm_mode", "lockstep")?
         let checks: Vec<vagus_audit.AuditCheckSpec> = match c.opt_field("checks")? {
             .Some(cc) => {
                 let raw_checks = utf8_from_slice(cc.raw()?)?
@@ -942,10 +961,308 @@ pub fn handle_audit_json(req_text: str) -> str {
             },
             .None => [],
         }
+        if (top_ext_mode != "lockstep") {
+            for i in 0u64..checks.len() {
+                if (checks[i].kind == "permutation" && checks[i].ext_perm_mode == "lockstep") {
+                    checks[i].ext_perm_mode = top_ext_mode.clone()
+                }
+            }
+        }
         let rep = vagus_audit.run_audit_mv(spec, m, checks.view_of())
         "{\"ok\":true,\"report\":${std.json.encode(rep)}}"
     } catch {
         std.json.Bad { .. } => json_err("invalid audit JSON request"),
+        e => json_err(core_err_msg(e)),
+    }
+}
+
+pub fn handle_options_json(req_text: str) -> str {
+    let raw = std.bytes.of_str(req_text)
+    try {
+        let c = std.json.Cursor.new(raw.view_of())
+        let kind_s = c.str_or("kind", "call")?
+        let kind = if (kind_s == "put" || kind_s == "Put" || kind_s == "P") {
+            vagus_signals.OptionKind.Put
+        } else if (kind_s == "call" || kind_s == "Call" || kind_s == "C") {
+            vagus_signals.OptionKind.Call
+        } else {
+            fail vagus_core.CoreError.BadJson { msg: "invalid option kind: ${kind_s}" }
+        }
+        let spot = c.f64_or("spot", 0.0)?
+        let strike = c.f64_or("strike", 0.0)?
+        let t_years = c.f64_or("t_years", 0.0)?
+        let rate = c.f64_or("rate", 0.0)?
+        let vol_in = c.f64_or("vol", 0.0)?
+        let market_price = c.f64_or("market_price", -1.0)?
+        if (spot <= 0.0 || strike <= 0.0 || t_years < 0.0) {
+            fail vagus_core.CoreError.InvalidData { msg: "spot and strike must be > 0 and t_years >= 0" }
+        }
+        let vol = if (vol_in > 0.0) {
+            vol_in
+        } else if (market_price >= 0.0) {
+            vagus_signals.bs_implied_vol(kind, spot, strike, t_years, rate, market_price) catch {
+                vagus_signals.SignalsError.InvalidInput { msg } => fail vagus_core.CoreError.InvalidData { msg: msg },
+                vagus_signals.SignalsError.NoConvergence { msg } => fail vagus_core.CoreError.InvalidData { msg: msg },
+            }
+        } else {
+            fail vagus_core.CoreError.BadJson { msg: "provide positive vol or non-negative market_price" }
+        }
+        let g = vagus_signals.bs_greeks(kind, spot, strike, t_years, rate, vol)
+        let price = if (vol_in > 0.0) { vagus_signals.bs_price(kind, spot, strike, t_years, rate, vol) } else { g.price }
+        "{\"ok\":true,\"price\":${price},\"iv\":${vol},\"delta\":${g.delta},\"gamma\":${g.gamma},\"theta\":${g.theta},\"vega\":${g.vega},\"rho\":${g.rho}}"
+    } catch {
+        std.json.Bad { .. } => json_err("invalid options JSON request"),
+        e => json_err(core_err_msg(e)),
+    }
+}
+
+priv fn parse_returns_matrix(c: std.json.Cursor) -> Vec<Vec<f64>> fails { vagus_core.CoreError } {
+    try {
+        let rows: Vec<Vec<f64>> = []
+        match c.opt_field("returns_matrix")? {
+            .Some(mc) => {
+                let outer = mc
+                loop {
+                    match outer.next_elem()? {
+                        .Some(rc) => {
+                            let inner = rc
+                            let row: Vec<f64> = []
+                            loop {
+                                match inner.next_elem()? {
+                                    .Some(item) => row.push(item.as_f64()?),
+                                    .None => break,
+                                }
+                            }
+                            rows.push(row)
+                        },
+                        .None => break,
+                    }
+                }
+            },
+            .None => {},
+        }
+        rows
+    } catch {
+        std.json.Bad { .. } => fail .BadJson { msg: "invalid returns_matrix field" },
+    }
+}
+
+priv fn parse_str_array(c: std.json.Cursor, key: str) -> Vec<str> fails { vagus_core.CoreError } {
+    try {
+        let out: Vec<str> = []
+        match c.opt_field(key)? {
+            .Some(ac) => {
+                let arr = ac
+                loop {
+                    match arr.next_elem()? {
+                        .Some(item) => out.push(item.as_str()?),
+                        .None => break,
+                    }
+                }
+            },
+            .None => {},
+        }
+        out
+    } catch {
+        std.json.Bad { .. } => fail .BadJson { msg: "invalid ${key} array" },
+    }
+}
+
+pub fn handle_optimize_weights_json(req_text: str) -> str {
+    let raw = std.bytes.of_str(req_text)
+    try {
+        let c = std.json.Cursor.new(raw.view_of())
+        let method = c.str_or("method", "hrp")?
+        let max_weight = c.f64_or("max_weight", 1.0)?
+        let risk_aversion = c.f64_or("risk_aversion", 2.0)?
+        let lookback = c.u64_or("lookback", 60)?
+        let ret_mat = parse_returns_matrix(c)?
+        let syms = parse_str_array(c, "symbols")?
+
+        if (ret_mat.is_empty()) {
+            let (_bars, _exts, m) = parse_market_from_cursor(c)?
+            if (m.n_syms == 0 || m.n_bars < 2) {
+                fail vagus_core.CoreError.InvalidData { msg: "dataset requires >= 1 symbol and >= 2 bars for optimize_weights" }
+            }
+            let avail = m.n_bars - 1
+            let lb = if (lookback >= 2 && lookback < avail) { lookback } else { avail }
+            let start = m.n_bars - lb
+            syms = []
+            for s in 0u64..m.n_syms {
+                syms.push(m.symbols[s].clone())
+                let row: Vec<f64> = Vec.with_capacity(lb)
+                for t in start..m.n_bars {
+                    let prev_c = vagus_engine.market_close(m, s, t - 1)
+                    let cur_c = vagus_engine.market_close(m, s, t)
+                    let r = if (prev_c > 0.0 && cur_c > 0.0) { (cur_c - prev_c) / prev_c } else { 0.0 }
+                    row.push(vagus_core.finite_or(r, 0.0))
+                }
+                ret_mat.push(row)
+            }
+        }
+        let n_assets = ret_mat.len()
+        if (n_assets == 0) {
+            fail vagus_core.CoreError.BadJson { msg: "missing returns_matrix or dataset field" }
+        }
+        if (syms.len() < n_assets) {
+            for i in syms.len()..n_assets {
+                syms.push("asset_${i}")
+            }
+        }
+        let cov = vagus_risk.estimate_shrunk_cov(ret_mat.view_of())
+        let weights: Vec<f64> = if (method == "min_variance") {
+            vagus_risk.optimize_min_variance(cov.view_of(), max_weight)
+        } else if (method == "mean_variance") {
+            let mu = parse_f64_array(c, "mu", false)?
+            if (mu.len() < n_assets) {
+                mu = Vec.with_capacity(n_assets)
+                for i in 0u64..n_assets {
+                    mu.push(vagus_signals.mean(ret_mat[i].view_of()))
+                }
+            }
+            vagus_risk.optimize_mean_variance(mu.view_of(), cov.view_of(), risk_aversion, max_weight)
+        } else if (method == "hrp") {
+            vagus_risk.optimize_hrp(cov.view_of(), max_weight)
+        } else {
+            fail vagus_core.CoreError.BadJson { msg: "unknown optimize method: ${method}" }
+        }
+
+        let out = "{\"ok\":true,\"method\":\"${vagus_report.json_escape(method)}\",\"symbols\":["
+        for i in 0u64..n_assets {
+            if (i > 0) { out.push(",") }
+            out.push("\"${vagus_report.json_escape(syms[i])}\"")
+        }
+        out.push("],\"weights\":[")
+        for i in 0u64..weights.len() {
+            if (i > 0) { out.push(",") }
+            out.push("${vagus_core.finite_or(weights[i], 0.0)}")
+        }
+        out.push("]}")
+        out
+    } catch {
+        std.json.Bad { .. } => json_err("invalid optimize_weights JSON request"),
+        e => json_err(core_err_msg(e)),
+    }
+}
+
+priv fn expr_to_bool_vec(m: vagus_engine.MarketView, expr: vagus_signals.Expr) -> Vec<bool> {
+    let ss = vagus_engine.eval_expr(m, expr)
+    let out: Vec<bool> = Vec.filled(m.n_bars, false)
+    for t in 0u64..m.n_bars {
+        if (t < ss.valid.len() && ss.valid[t] && ss.values[t] != 0.0) {
+            out[t] = true
+        }
+    }
+    out
+}
+
+priv fn subst_for_symbol(base: vagus_signals.Expr, sym: str) -> vagus_signals.Expr {
+    let s1 = vagus_signals.substitute_expr_symbol(base, "$$SYM", sym)
+    vagus_signals.substitute_expr_symbol(s1, "SELF", sym)
+}
+
+priv fn eval_sym_bool_signals(
+    m: vagus_engine.MarketView,
+    c: std.json.Cursor,
+    key: str,
+) -> Vec<Vec<bool>> fails { vagus_core.CoreError } {
+    let n_syms = m.n_syms
+    let n_bars = m.n_bars
+    let out: Vec<Vec<bool>> = Vec.with_capacity(n_syms)
+    try {
+        match c.opt_field(key)? {
+            .None => {
+                for _s in 0u64..n_syms {
+                    out.push(Vec.filled(n_bars, false))
+                }
+            },
+            .Some(sc) => {
+                let kind = sc.kind()?
+                if (kind == .Str) {
+                    let base = vagus_signals.parse_expr_formula(sc.as_str()?)?
+                    for s in 0u64..n_syms {
+                        out.push(expr_to_bool_vec(m, subst_for_symbol(base, m.symbols[s])))
+                    }
+                } else if (kind == .Array) {
+                    let arr = sc
+                    for _s in 0u64..n_syms {
+                        match arr.next_elem()? {
+                            .Some(item) => {
+                                let ex = vagus_signals.decode_expr_cursor(item)?
+                                out.push(expr_to_bool_vec(m, ex))
+                            },
+                            .None => out.push(Vec.filled(n_bars, false)),
+                        }
+                    }
+                } else if (kind == .Object) {
+                    let has_op = match sc.opt_field("op")? { .Some(_) => true, .None => false }
+                    let has_formula = match sc.opt_field("formula")? { .Some(_) => true, .None => false }
+                    let is_single = has_op || has_formula
+                    if (is_single) {
+                        let expr_c = match sc.opt_field("formula")? {
+                            .Some(fc) => fc,
+                            .None => sc,
+                        }
+                        let base = vagus_signals.decode_expr_cursor(expr_c)?
+                        for s in 0u64..n_syms {
+                            out.push(expr_to_bool_vec(m, subst_for_symbol(base, m.symbols[s])))
+                        }
+                    } else {
+                        for s in 0u64..n_syms {
+                            match sc.opt_field(m.symbols[s])? {
+                                .Some(ec) => {
+                                    let ex = vagus_signals.decode_expr_cursor(ec)?
+                                    out.push(expr_to_bool_vec(m, ex))
+                                },
+                                .None => out.push(Vec.filled(n_bars, false)),
+                            }
+                        }
+                    }
+                } else {
+                    for _s in 0u64..n_syms {
+                        out.push(Vec.filled(n_bars, false))
+                    }
+                }
+            },
+        }
+        out
+    } catch {
+        std.json.Bad { .. } => fail .BadJson { msg: "invalid signal expression in ${key}" },
+        vagus_signals.SignalsError.InvalidInput { msg } => fail .BadJson { msg: msg },
+        vagus_signals.SignalsError.NoConvergence { msg } => fail .BadJson { msg: msg },
+    }
+}
+
+pub fn handle_run_portfolio_signals_json(req_text: str) -> str {
+    let raw = std.bytes.of_str(req_text)
+    try {
+        let c = std.json.Cursor.new(raw.view_of())
+        let (_bars, _exts, m) = parse_market_from_cursor(c)?
+        let cfg = match c.opt_field("config")? {
+            .Some(cc) => vagus_engine.PortfolioSignalConfig {
+                initial_cash: cc.f64_or("initial_cash", 100000.0)?,
+                fees_frac: cc.f64_or("fees_frac", 0.0)?,
+                slippage_frac: cc.f64_or("slippage_frac", 0.0)?,
+                max_positions: cc.u64_or("max_positions", 4)?,
+                sl_stop: cc.f64_or("sl_stop", 0.0)?,
+                tp_stop: cc.f64_or("tp_stop", 0.0)?,
+                sl_trail: cc.bool_or("sl_trail", false)?,
+                time_stop_bars: cc.u64_or("time_stop_bars", 0)?,
+                conservative_stop_first: cc.bool_or("conservative_stop_first", true)?,
+                annualization_bars: cc.f64_or("annualization_bars", 365.0)?,
+            },
+            .None => vagus_engine.PortfolioSignalConfig {},
+        }
+        let le = eval_sym_bool_signals(m, c, "entries")?
+        let lx = eval_sym_bool_signals(m, c, "exits")?
+        let se = eval_sym_bool_signals(m, c, "short_entries")?
+        let sx = eval_sym_bool_signals(m, c, "short_exits")?
+        let res = vagus_engine.run_portfolio_signals(
+            cfg, m, le.view_of(), lx.view_of(), se.view_of(), sx.view_of(),
+        )
+        "{\"ok\":true,\"result\":${std.json.encode(res)}}"
+    } catch {
+        std.json.Bad { .. } => json_err("invalid run_portfolio_signals JSON request"),
         e => json_err(core_err_msg(e)),
     }
 }

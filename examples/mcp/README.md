@@ -22,10 +22,11 @@ Cursor (`.cursor/mcp.json`) / OpenCode (`opencode.json`): run `"command": "vagus
 
 - **`preset`:** Optional preset name (without `.json`) resolved from `VAGUS_PRESETS_DIR`.
 - **`external_series` / `external_path`:** Optional aligned `ExternalSeries[]` (co-permuted in MCPT/audit).
+- **`ext_perm_mode`:** Optional `"lockstep"` (default) \| `"circular_shift"` \| `"independent"` on `run_mcpt`, `run_mcpt_curves`, and `run_audit`.
 - **`compact: true` (opt-in):** Trims per-bar curves/trades/sample paths into token-light summary JSON.
 - **`envelope: "v2"` (opt-in):** Wraps replies in `{"ok":true,"tool":"<name>","data":<payload>}` or `{"ok":false,"error":"..."}` on errors.
 
-## Tools (12)
+## Tools (15)
 
 Schemas follow [`docs/schemas.md`](../../docs/schemas.md).
 
@@ -38,11 +39,14 @@ Schemas follow [`docs/schemas.md`](../../docs/schemas.md).
 | `run_mcpt_curves` | IS-MCPT with `p05–p95` fan bands & sample paths, or WF-MCPT. |
 | `run_split_eval` | CV split eval (`is_oos`, `rolling`, `expanding`, `purged_embargo`) with named split params (`train_bars`, `test_bars`, `step_bars`, `min_train_bars`, `folds`, `purge_bars`, `embargo_bars`; deprecated `param1..3` fallback). |
 | `run_analytics` | Return analytics (`Sharpe`, `Sortino`, `Omega`, `UPI`, `Tail Ratio`, `Kelly`, `VaR/CVaR`, `Alpha/Beta`, monthly returns). |
-| `run_audit` | User-configured `AuditCheckSpec[]` (`checks` or `checks_path`; empty fails unless `allow_empty: true`). |
+| `run_audit` | User-configured `AuditCheckSpec[]` (`checks` or `checks_path`, `ext_perm_mode`, empirical DSR `values`; empty fails unless `allow_empty: true`). |
 | `compute_cscv_pbo` | Exact CSCV / Probability of Backtest Overfitting over `trial_returns`. |
 | `permute_bars` | Resampled bars (`bar_perm`, `block_perm`, `stationary_bootstrap`). |
 | `plan_rebalance` | Vagal-Brake-guarded `ExecutionPlan` (`kill_switch` supported). |
 | `render_dashboard_svg` | 4-panel dark-mode `1200×720` Portfolio Dashboard SVG. |
+| `price_option` | Black-Scholes pricing, implied volatility, and Greeks (`spot`, `strike`, `t_years`, `rate`, `kind`, `vol` \| `market_price`). |
+| `optimize_weights` | Ledoit–Wolf shrunk covariance optimizers (`min_variance`, `mean_variance`, `hrp`) from `returns_matrix` or `dataset`. |
+| `run_portfolio_signals` | Multi-asset discrete signal portfolio simulator with formula/JSON entries, exits, and OHLC stops. |
 
 ## Example Prompts
 

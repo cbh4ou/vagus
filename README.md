@@ -5,9 +5,9 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Blood v0.0.26](https://img.shields.io/badge/blood-v0.0.26-8b1e3f.svg)](https://github.com/anomalyco/blood)
 
-Vagus (`v0.3.0`) is a deterministic, capability-isolated (`caps: []`) quantitative backtesting, statistical validation, and risk-planning engine written in [Blood](https://github.com/anomalyco/blood). One pure-math core compiles to a native CLI, C11 shared library (`libvagus.so`), freestanding WebAssembly (`vagus.wasm`), stdio MCP server, and zero-dependency [`@vagus/ui`](packages/vagus-ui/README.md) Web Components.
+Vagus (`v0.6.0`) is a deterministic, capability-isolated (`caps: []`) quantitative backtesting, statistical validation, and risk-planning engine written in [Blood](https://github.com/anomalyco/blood). One pure-math core compiles to a native CLI, C11 shared library (`libvagus.so`), freestanding WebAssembly (`vagus.wasm`), stdio MCP server, and zero-dependency [`@vagus/ui`](packages/vagus-ui/README.md) Web Components.
 
-**Live Browser Studio:** [https://cbh4ou.github.io/vagus/](https://cbh4ou.github.io/vagus/) (client-side Wasm, no server required)
+**Live Browser Showcase & Workbench:** [https://cbh4ou.github.io/vagus/](https://cbh4ou.github.io/vagus/) (interactive product showcase + full 7-tab Wasm32 Workbench at `/studio.html`, no server required)
 
 ## Quick Start
 
@@ -34,7 +34,7 @@ Example output (real Coinbase daily bars, 2021–2026):
 - **Zero-policy stress audits (`vagus_audit`):** Caller-configured checks (`prefix_invariance`, `psr`, `min_trl`, `dsr`, `permutation`, `split_eval`, `friction_stress`, `tail_concentration`, `param_sensitivity`) via `vagus audit` / `run_audit`.
 - **Pre-trade risk governor (`vagus_risk`):** Drawdown throttle/halt, daily loss limit, max order notional, gross/net/symbol caps, perp margin/liq floors, and `kill_switch` emitting 3-phase `ExecutionPlan` JSON (`phase: 1` `reduce_only` closes strictly before `phase: 3` opens).
 - **Optional L2 microstructure (`vagus_lob`):** Integer-tick `L2Book`, dual-clock latency, `RiskAdverse`/`PowerProb` queue models, `Gtc`/`Gtx`/`Ioc`/`Fok`, maker rebates & taker fees.
-- **Every surface shares `vagus_rpc`:** Native CLI, 24-export C11 ABI (`libvagus.so` + `vagus.h` + `VGBN v1`), freestanding `vagus.wasm`, 24-method Python `ctypes` SDK, 12-tool stdio MCP server, HTTP/WS Studio server (`POST /api/lob_replay`), and standalone `@vagus/ui` Web Components.
+- **Every surface shares `vagus_rpc`:** Native CLI, 28-export C11 ABI (`libvagus.so` + `vagus.h` + `VGBN v1`), freestanding `vagus.wasm` (incl. `vagus_render_field_rgba`), Python `ctypes` SDK, 15-tool stdio MCP server, HTTP/WS Studio server, and standalone `@vagus/ui` Web Components.
 
 ### Limitations & Scope
 
@@ -64,7 +64,7 @@ All bundled market data is real public historical OHLCV ([`examples/data/DATA_SO
 ./dist/vagus wfo examples/presets/crypto_binary_trend_rotation.json \
   --data examples/data/crypto_spot_real.jsonl --param gate_sma_len=50,100,150 --train 500 --test 180 --step 180
 
-# 4. C11 shared library + Wasm + Python SDK (all 24 ABI exports wrapped)
+# 4. C11 shared library + Wasm + Python SDK (all 27 ABI exports wrapped)
 blood build vagus_abi --emit cdylib --emit-header dist/vagus.h -o dist/libvagus.so
 blood build vagus_abi --emit cdylib --target wasm32-unknown -o dist/vagus.wasm
 python3 examples/python/demo_executor.py --permutations 10
@@ -92,8 +92,8 @@ For stdio MCP setup (`./dist/vagus mcp`) in Claude Code, Cursor, or OpenCode, se
 | `history` | `vagus history <db>` |
 | `tui` | `vagus tui <spec.json> --data <file> [--external <file>] [--snapshot] [--permutations <N>]` |
 | `serve` | `vagus serve [--host 127.0.0.1] [--port 8787] [--studio <dir>] [--presets <dir>] [--data <dir>]` |
-| `mcp` | `vagus mcp` (newline-delimited JSON-RPC 2.0 over stdio; 12 tools) |
-| `version` / `help` | Print `vagus 0.3.0 (schema 1.0)` or CLI usage |
+| `mcp` | `vagus mcp` (newline-delimited JSON-RPC 2.0 over stdio; 15 tools) |
+| `version` / `help` | Print `vagus 0.6.0 (schema 1.0)` or CLI usage |
 
 Env vars: `PORT` (binds `0.0.0.0:$PORT` for Cloud Run), `VAGUS_STUDIO_DIR`, `VAGUS_PRESETS_DIR`, `VAGUS_DATA_DIR`.
 
@@ -101,8 +101,11 @@ Env vars: `PORT` (binds `0.0.0.0:$PORT` for Cloud Run), `VAGUS_STUDIO_DIR`, `VAG
 
 - [Architecture & Package Graph (14 packages, caps, routes, MCP tools)](docs/ARCHITECTURE.md)
 - [Canonical JSON Schemas (`v1`)](docs/schemas.md)
-- [Binary Columnar ABI (`VGBN v1`) & 24-Export Index](docs/binary_abi.md)
-- [Execution Routers](docs/routers.md)
+- [Binary Columnar ABI (`VGBN v1`) & 27-Export Index](docs/binary_abi.md)
+- [Extending Vagus (DSL, HTF, External Signals, Native Blood)](docs/EXTENDING.md)
+- [Execution Routers](docs/routers.md) & [Reference Adapters (`ccxt`, `nautilus`, `ibkr`)](examples/routers/README.md)
+- [Extending Examples](examples/extending/README.md) & [Benchmark Harness](benchmarks/README.md)
+- [Roadmap (`v0.3.0` → `v1.0.0`)](docs/ROADMAP.md)
 - [Contributing & Branching Rules](AGENTS.md)
 
 ## License

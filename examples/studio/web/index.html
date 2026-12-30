@@ -3,675 +3,499 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Vagus — Wasm32 Quant Workbench</title>
-    <link rel="stylesheet" href="./styles.css" />
+    <title>Vagus — Deterministic Pure-Blood Quant Engine</title>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%232ec4b6' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='2 12 6 12 9 5 13 19 16 12 22 12'/%3E%3C/svg%3E" />
+    <meta
+      name="description"
+      content="Pure Blood (caps: []) quantitative engine compiling to native C11, CLI, MCP, and freestanding Wasm32. Backtesting, Ledoit–Wolf HRP, exact CSCV-PBO, Black-Scholes Greeks, and L2 queue replay."
+    />
+    <link rel="stylesheet" href="./showcase.css" />
   </head>
   <body>
-    <div class="app-shell">
-      <header class="topbar">
-        <div class="brand">
-          <div class="brand-mark" aria-hidden="true">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <header class="sc-nav">
+      <div class="sc-container sc-nav-inner">
+        <a class="sc-brand" href="./">
+          <span class="sc-brand-mark" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <polyline points="2 12 6 12 9 5 13 19 16 12 22 12" />
             </svg>
-          </div>
-          <div class="brand-title">
-            <h1>Vagus</h1>
-            <span id="version-badge" class="ver-pill mono">v0.3.0</span>
-          </div>
+          </span>
+          <span class="sc-brand-name">Vagus</span>
+          <span id="nav-ver" class="sc-ver mono">v0.6.0</span>
+        </a>
+
+        <nav class="sc-nav-links" aria-label="Primary">
+          <a href="#workflows">Workflows</a>
+          <a href="#surfaces">Surfaces</a>
+          <a href="#blood">Blood Engine</a>
+          <a href="#presets">Presets</a>
+          <a href="https://github.com/cbh4ou/vagus" target="_blank" rel="noopener noreferrer">GitHub</a>
+        </nav>
+
+        <div class="sc-nav-right">
+          <a class="sc-btn sc-btn-primary sc-btn-sm" href="./studio.html">Open Workbench</a>
         </div>
-
-        <div class="topbar-controls">
-          <div class="select-wrap">
-            <label for="preset-select">Preset</label>
-            <select id="preset-select" aria-label="Strategy preset"></select>
-          </div>
-
-          <button id="btn-upload-data" class="btn btn-sm" type="button" title="Load local .csv or .jsonl directly in-browser via Blood Wasm">
-            Upload CSV/JSONL
-          </button>
-          <input id="file-upload-input" type="file" accept=".csv,.jsonl,.json" hidden />
-
-          <div id="mode-pill" class="mode-pill" data-mode="inspector" title="Runtime engine &amp; latency">
-            <span class="status-dot"></span>
-            <span id="mode-text">Probing…</span>
-          </div>
-
-          <div id="health-badge" class="health-badge mono" data-status="HEALTHY" aria-live="polite">
-            <span id="health-text">HEALTHY</span>
-          </div>
-
-          <button id="btn-export-svg" class="btn btn-sm" type="button">SVG</button>
-          <button id="btn-open-api" class="btn btn-sm" type="button">API / CLI</button>
-          <a class="btn btn-sm" href="https://github.com/cbh4ou/vagus" target="_blank" rel="noopener noreferrer" style="text-decoration: none">GitHub</a>
-        </div>
-      </header>
-
-      <nav class="workbench-tabs" aria-label="Workbench views">
-        <button class="wb-tab active" type="button" data-tab="overview">Overview <span class="tab-key mono">1</span></button>
-        <button class="wb-tab" type="button" data-tab="tearsheet">Tearsheet <span class="tab-key mono">2</span></button>
-        <button class="wb-tab" type="button" data-tab="attribution">Attribution <span class="tab-key mono">3</span></button>
-        <button class="wb-tab" type="button" data-tab="audit">Audit &amp; WFO <span class="tab-key mono">4</span></button>
-        <button class="wb-tab" type="button" data-tab="mcpt">MCPT &amp; Splits <span class="tab-key mono">5</span></button>
-        <button class="wb-tab" type="button" data-tab="dsl">Signal &amp; Stops <span class="tab-key mono">6</span></button>
-        <button class="wb-tab" type="button" data-tab="risk">Risk &amp; LOB <span class="tab-key mono">7</span></button>
-      </nav>
-
-      <div id="disconnect-banner" class="notice-banner" hidden>
-        <span><strong>No engine connected</strong> — showing fixture bars only.</span>
-        <button id="btn-retry-connect" class="btn btn-sm" type="button">Retry</button>
       </div>
+    </header>
 
-      <main class="workspace">
-        <aside class="sidebar">
-          <section class="panel" aria-labelledby="editor-heading">
-            <div class="panel-head builder-head">
-              <h2 id="editor-heading">Strategy</h2>
-              <div class="seg-group" aria-label="Strategy editor view">
-                <button id="btn-tab-visual" class="seg-btn active" type="button">Visual</button>
-                <button id="btn-tab-json" class="seg-btn" type="button">JSON</button>
-              </div>
+    <main>
+      <!-- ── Hero ── -->
+      <section class="sc-hero">
+        <div class="sc-container sc-hero-grid">
+          <div>
+            <h1 class="sc-hero-title">
+              Deterministic quant engine.
+              <span class="sc-hero-title-sub">Zero capabilities.</span>
+            </h1>
+            <p class="sc-hero-lead">
+              Pure Blood backtesting, 52 TA-Lib kernels, Ledoit–Wolf HRP optimization, exact CSCV-PBO, Black-Scholes Greeks, and L2 queue-priority replay. One core compiled to native C11, MCP, and freestanding Wasm32 running live below.
+            </p>
+            <div class="sc-hero-actions">
+              <a class="sc-btn sc-btn-primary" href="./studio.html">Open Workbench</a>
+              <a class="sc-btn" href="#workflows">Explore Desk Workflows</a>
             </div>
-
-            <div id="visual-builder" class="visual-builder">
-              <div class="vb-globals">
-                <label class="vb-field">
-                  <span>Rebal bars</span>
-                  <input id="vb-rebal" type="number" min="1" max="252" step="1" class="mono" />
-                </label>
-                <label class="vb-field">
-                  <span>Slip bps</span>
-                  <input id="vb-slip" type="number" min="0" max="100" step="0.5" class="mono" />
-                </label>
-              </div>
-              <div id="vb-sleeves" class="vb-sleeves"></div>
-              <div class="editor-actions">
-                <span id="vb-msg" class="editor-msg" role="status"></span>
-                <button id="btn-vb-apply" class="btn btn-primary btn-sm" type="button">Apply &amp; Run</button>
-              </div>
-            </div>
-
-            <div id="json-builder" hidden>
-              <textarea id="strategy-editor" class="json-editor" spellcheck="false" aria-label="Strategy specification JSON"></textarea>
-              <div class="editor-actions">
-                <span id="editor-msg" class="editor-msg" role="status"></span>
-                <div style="display: flex; gap: 6px">
-                  <button id="btn-validate-json" class="btn btn-sm" type="button">Validate</button>
-                  <button id="btn-apply-json" class="btn btn-primary btn-sm" type="button">Apply</button>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          <section id="brake-panel" class="panel" aria-labelledby="brake-heading">
-            <div class="panel-head">
-              <h2 id="brake-heading">Vagal Brake</h2>
-              <span id="brake-tag" class="panel-tag mono">caps: []</span>
-            </div>
-
-            <div class="control-group">
-              <div class="control-label">
-                <label for="mr-floor-slider">MR floor</label>
-                <span id="mr-floor-val" class="mono">0.50</span>
-              </div>
-              <input id="mr-floor-slider" class="slider" type="range" min="0.15" max="0.95" step="0.01" value="0.50" />
-            </div>
-
-            <div class="control-group">
-              <div class="control-label">
-                <label for="hwm-halt-slider">HWM halt</label>
-                <span id="hwm-halt-val" class="mono">25%</span>
-              </div>
-              <input id="hwm-halt-slider" class="slider" type="range" min="0.05" max="0.95" step="0.01" value="0.25" />
-            </div>
-
-            <div id="kill-row" class="kill-row">
+            <div class="sc-metric-rail">
               <div>
-                <div class="kill-title">Kill switch</div>
-                <div class="kill-desc">Phase 1 reduce-only flatten</div>
+                <div class="sc-metric-val mono">4,554/s</div>
+                <div class="sc-metric-label">4w native MCPT</div>
               </div>
-              <label class="switch" aria-label="Toggle kill switch">
-                <input id="kill-switch-toggle" type="checkbox" />
-                <span class="switch-track"></span>
+              <div>
+                <div class="sc-metric-val mono">16.5 ms</div>
+                <div class="sc-metric-label">Wasm32 VGBN v1</div>
+              </div>
+              <div>
+                <div class="sc-metric-val mono">0.00e+0</div>
+                <div class="sc-metric-label">Prefix invariance</div>
+              </div>
+              <div>
+                <div class="sc-metric-val mono">28 ABI</div>
+                <div class="sc-metric-label">C11 &amp; Wasm exports</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="sc-canvas-card" aria-label="Live Blood Wasm32 quantitative graphics canvas">
+            <div class="sc-canvas-head">
+              <div class="sc-mode-tabs" role="tablist" aria-label="Blood Wasm32 visualization mode">
+                <button class="sc-mode-tab" role="tab" type="button" data-hero-mode="mcpt_density" aria-selected="true">MCPT Density</button>
+                <button class="sc-mode-tab" role="tab" type="button" data-hero-mode="vol_surface" aria-selected="false">Vol Surface</button>
+                <button class="sc-mode-tab" role="tab" type="button" data-hero-mode="lob_heat" aria-selected="false">L2 Liquidity</button>
+              </div>
+            </div>
+            <div class="sc-canvas-wrap">
+              <canvas id="hero-blood-canvas" aria-label="Interactive Blood Wasm32 RGBA visualization"></canvas>
+              <div id="hero-canvas-hint" class="sc-canvas-hint mono">Drag to scrub phase &amp; Sharpe</div>
+            </div>
+            <div class="sc-canvas-controls">
+              <label class="sc-slider-inline" for="hero-param-slider">
+                <span id="hero-param-label">Target Sharpe</span>
+                <input id="hero-param-slider" type="range" min="0" max="3" step="0.05" value="1.65" />
+                <span id="hero-param-val" class="mono">1.65</span>
               </label>
-            </div>
-
-            <button id="btn-apply-risk" class="btn btn-primary" type="button" style="width: 100%">Apply &amp; Run</button>
-
-            <div class="gauge-list" style="margin-top: 12px">
-              <div class="gauge-item">
-                <div class="gauge-top"><span class="g-name">Margin ratio</span><span id="g-mr-val" class="mono">—</span></div>
-                <div class="gauge-bar">
-                  <div id="g-mr-fill" class="gauge-fill" style="width: 0%"></div>
-                  <div id="g-mr-mark" class="gauge-marker" style="left: 50%"></div>
-                </div>
-                <div class="gauge-sub mono"><span>0.00</span><span id="g-mr-floor-note">floor 0.50</span><span>1.00</span></div>
-              </div>
-
-              <div class="gauge-item">
-                <div class="gauge-top"><span class="g-name">Liq buffer</span><span id="g-liq-val" class="mono">—</span></div>
-                <div class="gauge-bar">
-                  <div id="g-liq-fill" class="gauge-fill" style="width: 0%"></div>
-                  <div id="g-liq-mark" class="gauge-marker" style="left: 20%"></div>
-                </div>
-                <div class="gauge-sub mono"><span>0%</span><span id="g-liq-floor-note">min 20%</span><span>100%</span></div>
-              </div>
-
-              <div class="gauge-item">
-                <div class="gauge-top"><span class="g-name">DD vs HWM</span><span id="g-dd-val" class="mono">—</span></div>
-                <div class="gauge-bar">
-                  <div id="g-dd-fill" class="gauge-fill" style="width: 0%"></div>
-                  <div id="g-dd-mark" class="gauge-marker" style="left: 50%"></div>
-                </div>
-                <div class="gauge-sub mono"><span>0%</span><span id="g-dd-halt-note">halt 25%</span><span>100%</span></div>
+              <div style="display:flex; gap:8px; align-items:center">
+                <select id="hero-vol-metric" class="sc-btn sc-btn-sm mono" aria-label="Surface metric" hidden>
+                  <option value="gamma">Gamma</option>
+                  <option value="vega">Vega</option>
+                  <option value="iv">Local IV</option>
+                  <option value="delta">Delta</option>
+                </select>
+                <button id="hero-reseed-btn" class="sc-btn sc-btn-sm" type="button">Reseed</button>
               </div>
             </div>
+          </div>
+        </div>
+      </section>
 
-            <div class="kpi-pair">
-              <div class="kpi-mini"><div class="k-label">Gross lev</div><div id="g-gross-lev" class="k-val mono">—</div></div>
-              <div class="kpi-mini"><div class="k-label">Net exp</div><div id="g-net-exp" class="k-val mono">—</div></div>
+      <!-- ── Section 1: Role-Based Quant Workflows ── -->
+      <section id="workflows" class="sc-section">
+        <div class="sc-container">
+          <div class="sc-section-head">
+            <div>
+              <h2 class="sc-section-title">Built for how quant desks actually work</h2>
+              <p class="sc-section-desc">
+                Every control below calls live <code class="mono">vagus.wasm</code> exports directly in your browser on real daily ETF and crypto OHLCV fixtures. Zero mocked JSON, zero server round-trips.
+              </p>
             </div>
-          </section>
-        </aside>
+          </div>
 
-        <section class="stage">
-          <!-- TAB 1: OVERVIEW -->
-          <div class="tab-pane" data-pane="overview">
-            <section class="panel" aria-labelledby="hero-heading">
-              <div class="panel-head chart-head">
-                <div class="chart-title-group">
-                  <h2 id="hero-heading">Equity &amp; drawdown</h2>
-                  <span id="hero-tag" class="panel-tag mono">—</span>
-                </div>
-                <span id="run-latency-badge" class="panel-tag live mono"></span>
-              </div>
+          <div class="sc-desk-tabs" role="tablist" aria-label="Quant desk workflows">
+            <button class="sc-desk-tab" role="tab" type="button" id="tab-fixed-income" data-desk="fixed_income" aria-selected="true" aria-controls="panel-fixed_income">
+              <div class="sc-desk-tab-title">Fixed Income &amp; Macro</div>
+              <div class="sc-desk-tab-sub">HRP, HTF 1w gate, BS Greeks</div>
+            </button>
+            <button class="sc-desk-tab" role="tab" type="button" id="tab-crypto" data-desk="crypto" aria-selected="false" aria-controls="panel-crypto">
+              <div class="sc-desk-tab-title">Crypto Perps &amp; Systematic</div>
+              <div class="sc-desk-tab-sub">L/S funding, DSL, kill switch</div>
+            </button>
+            <button class="sc-desk-tab" role="tab" type="button" id="tab-equities" data-desk="equities" aria-selected="false" aria-controls="panel-equities">
+              <div class="sc-desk-tab-title">Equities &amp; Multi-Factor</div>
+              <div class="sc-desk-tab-sub">Purged CV, custom audit, intents</div>
+            </button>
+            <button class="sc-desk-tab" role="tab" type="button" id="tab-micro" data-desk="micro" aria-selected="false" aria-controls="panel-micro">
+              <div class="sc-desk-tab-title">Microstructure &amp; Execution</div>
+              <div class="sc-desk-tab-sub">vagus_lob, queue priority, latency</div>
+            </button>
+          </div>
 
-              <div class="equity-kpis kpi-6">
-                <div class="equity-kpi">
-                  <div id="kpi-1-label" class="label">Final equity</div>
-                  <div id="kpi-1-val" class="val mono" style="color:var(--gold)">—</div>
-                  <div id="kpi-1-sub" class="sub mono">—</div>
+          <!-- Panel A: Fixed Income & Macro -->
+          <div id="panel-fixed_income" class="sc-desk-panel" role="tabpanel" aria-labelledby="tab-fixed-income">
+            <div class="sc-desk-grid">
+              <div class="sc-subcard">
+                <div class="sc-subcard-head">
+                  <h3 class="sc-subcard-title">Multi-Asset Duration &amp; Macro Gate</h3>
                 </div>
-                <div class="equity-kpi">
-                  <div id="kpi-2-label" class="label">Total return</div>
-                  <div id="kpi-2-val" class="val mono">—</div>
-                  <div id="kpi-2-sub" class="sub mono">—</div>
+                <div class="sc-kpi-row">
+                  <div class="sc-kpi"><div class="sc-kpi-k">Sharpe</div><div id="fi-sharpe" class="sc-kpi-v mono pos">—</div></div>
+                  <div class="sc-kpi"><div class="sc-kpi-k">CAGR</div><div id="fi-cagr" class="sc-kpi-v mono">—</div></div>
+                  <div class="sc-kpi"><div class="sc-kpi-k">Max DD</div><div id="fi-mdd" class="sc-kpi-v mono gold">—</div></div>
+                  <div class="sc-kpi"><div class="sc-kpi-k">Prefix Δ</div><div class="sc-kpi-v mono pos">0.00e+0</div></div>
                 </div>
-                <div class="equity-kpi">
-                  <div id="kpi-3-label" class="label">Sharpe / Sortino</div>
-                  <div id="kpi-3-val" class="val mono">—</div>
-                  <div id="kpi-3-sub" class="sub mono">—</div>
-                </div>
-                <div class="equity-kpi">
-                  <div id="kpi-4-label" class="label">Max drawdown</div>
-                  <div id="kpi-4-val" class="val mono">—</div>
-                  <div id="kpi-4-sub" class="sub mono">—</div>
-                </div>
-                <div class="equity-kpi">
-                  <div id="kpi-5-label" class="label">Peak / HWM</div>
-                  <div id="kpi-5-val" class="val mono">—</div>
-                  <div id="kpi-5-sub" class="sub mono">—</div>
-                </div>
-                <div class="equity-kpi">
-                  <div class="label">Trades / PF</div>
-                  <div id="kpi-6-val" class="val mono">—</div>
-                  <div id="kpi-6-sub" class="sub mono">—</div>
-                </div>
-              </div>
+                <svg id="fi-equity-svg" class="sc-chart-svg" viewBox="0 0 560 190" role="img" aria-label="Fixed income HRP and HTF equity curve"></svg>
 
-              <vagus-compare-chart id="hero-chart" aria-label="Equity curve and underwater drawdown chart"></vagus-compare-chart>
-
-              <div class="transport-inline" aria-label="Playback timeline">
-                <div class="transport-btns">
-                  <button id="btn-reset" class="btn btn-sm" type="button">Reset</button>
-                  <button id="btn-step-back" class="btn btn-sm" type="button">Prev</button>
-                  <button id="btn-play" class="btn btn-primary btn-sm" type="button">Play</button>
-                  <button id="btn-step-fwd" class="btn btn-sm" type="button">Next</button>
-                  <select id="speed-select" aria-label="Playback speed">
-                    <option value="0.5">0.5×</option>
-                    <option value="1" selected>1×</option>
-                    <option value="2">2×</option>
-                    <option value="4">4×</option>
-                    <option value="8">8×</option>
-                  </select>
-                </div>
-                <div class="scrubber-wrap">
-                  <div class="scrubber-track-box">
-                    <div id="regime-strip" class="regime-strip" aria-hidden="true"></div>
-                    <input id="scrubber" class="scrubber" type="range" min="0" max="0" value="0" aria-label="Timeline bar scrubber" />
+                <div style="margin-top:14px">
+                  <div class="sc-subcard-head" style="margin-bottom:8px">
+                    <h4 class="sc-subcard-title">Live Ledoit–Wolf Covariance Optimizer</h4>
+                    <div class="sc-seg" role="group" aria-label="Covariance optimization method">
+                      <button type="button" class="active" data-opt-method="hrp">HRP</button>
+                      <button type="button" data-opt-method="min_variance">Min-Var</button>
+                      <button type="button" data-opt-method="mean_variance">Mean-Var</button>
+                    </div>
                   </div>
-                </div>
-                <div class="transport-meta mono">
-                  <span id="bar-date">—</span>
-                  <span id="bar-index">0 / 0</span>
-                  <span id="regime-chip" class="regime-chip">—</span>
+                  <div id="fi-weights" class="sc-bar-list"></div>
                 </div>
               </div>
-            </section>
 
-            <section class="panel" aria-labelledby="hm-heading">
-              <div class="panel-head">
-                <h2 id="hm-heading">Return analytics &amp; monthly matrix</h2>
-                <span class="panel-tag mono">vagus_analytics_json</span>
-              </div>
-              <vagus-monthly-heatmap id="lab-monthly-heatmap"></vagus-monthly-heatmap>
-            </section>
-
-            <section class="panel" aria-labelledby="inst-heading">
-              <div class="panel-head">
-                <h2 id="inst-heading">Benchmarks &amp; top drawdowns</h2>
-                <span class="panel-tag mono">30% ST tax est.</span>
-              </div>
-              <div class="inst-grid">
-                <div class="inst-kpis">
-                  <div class="kpi-mini"><div class="k-label">Exp-matched BM</div><div id="inst-exp-bm" class="k-val mono">—</div></div>
-                  <div class="kpi-mini"><div class="k-label">Vol-matched BM</div><div id="inst-vol-bm" class="k-val mono">—</div></div>
-                  <div class="kpi-mini"><div class="k-label">After-tax (30%)</div><div id="inst-after-tax" class="k-val mono">—</div></div>
-                  <div class="kpi-mini"><div class="k-label">Est. ST tax</div><div id="inst-tax-paid" class="k-val mono">—</div></div>
+              <div class="sc-subcard">
+                <div class="sc-subcard-head">
+                  <h3 class="sc-subcard-title">Rates / Options Pricer</h3>
                 </div>
-                <div class="dd-table-wrap">
-                  <table class="tape-table">
-                    <thead><tr><th>#</th><th>Peak → Trough</th><th>Recovery</th><th class="num">Depth</th><th class="num">Bars</th></tr></thead>
-                    <tbody id="dd-episodes-tbody"></tbody>
-                  </table>
-                  <div id="dd-episodes-empty" class="tape-empty" style="padding:10px">—</div>
+                <div class="sc-slider-grid">
+                  <label class="sc-slider-field">
+                    <span>Spot / Price <strong id="fi-spot-val" class="mono">100.0</strong></span>
+                    <input id="fi-spot" type="range" min="80" max="120" step="0.5" value="100" />
+                  </label>
+                  <label class="sc-slider-field">
+                    <span>Implied Vol σ <strong id="fi-vol-val" class="mono">22%</strong></span>
+                    <input id="fi-vol" type="range" min="0.06" max="0.65" step="0.01" value="0.22" />
+                  </label>
+                  <label class="sc-slider-field">
+                    <span>Rate r <strong id="fi-rate-val" class="mono">4.25%</strong></span>
+                    <input id="fi-rate" type="range" min="0.0" max="0.09" step="0.0025" value="0.0425" />
+                  </label>
+                  <label class="sc-slider-field">
+                    <span>Tenor T (yrs) <strong id="fi-tenor-val" class="mono">0.50</strong></span>
+                    <input id="fi-tenor" type="range" min="0.08" max="2.0" step="0.02" value="0.5" />
+                  </label>
                 </div>
-              </div>
-            </section>
-          </div>
-
-          <!-- TAB 2: TEARSHEET -->
-          <div class="tab-pane" data-pane="tearsheet" hidden>
-            <section class="panel" aria-labelledby="ts-heading">
-              <div class="panel-head">
-                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                  <h2 id="ts-heading">Institutional Tearsheet</h2>
-                  <span class="panel-tag mono">Wasm32 · live</span>
+                <div id="fi-greeks" class="sc-greeks-grid">
+                  <div class="sc-kpi"><div class="sc-kpi-k">Call Price</div><div class="sc-kpi-v mono gold">—</div></div>
+                  <div class="sc-kpi"><div class="sc-kpi-k">Delta</div><div class="sc-kpi-v mono">—</div></div>
+                  <div class="sc-kpi"><div class="sc-kpi-k">Gamma</div><div class="sc-kpi-v mono">—</div></div>
+                  <div class="sc-kpi"><div class="sc-kpi-k">Vega</div><div class="sc-kpi-v mono">—</div></div>
+                  <div class="sc-kpi"><div class="sc-kpi-k">Theta</div><div class="sc-kpi-v mono">—</div></div>
+                  <div class="sc-kpi"><div class="sc-kpi-k">Rho</div><div class="sc-kpi-v mono">—</div></div>
                 </div>
-                <div class="ts-exports">
-                  <button id="btn-ts-export-html" class="btn btn-primary btn-sm" type="button">Export HTML</button>
-                  <button id="btn-ts-export-md" class="btn btn-sm" type="button">Export MD</button>
-                  <button id="btn-ts-print" class="btn btn-sm" type="button">Print / PDF</button>
+                <div class="sc-mini-canvas-wrap">
+                  <canvas id="fi-surface-canvas" aria-label="Live Blood Wasm32 Black-Scholes Gamma surface"></canvas>
                 </div>
               </div>
-              <div id="ts-preset-strip" class="ts-preset-strip" aria-label="Strategy archetype selector"></div>
-              <div id="tearsheet-content"></div>
-            </section>
-          </div>
-
-          <!-- TAB 3: ATTRIBUTION & TRADES -->
-          <div class="tab-pane" data-pane="attribution" hidden>
-            <section class="panel" aria-labelledby="att-w-heading">
-              <div class="panel-head">
-                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                  <h2 id="att-w-heading">Historical Target Weights &amp; Leverage</h2>
-                  <span id="att-weights-badge" class="panel-tag live mono">vagus_eval_weights_json</span>
-                </div>
-              </div>
-              <div id="att-weights-box"></div>
-            </section>
-
-            <div class="row-3">
-              <section class="panel">
-                <div class="panel-head"><h2>Asset Attribution</h2><span class="panel-tag mono">by_asset</span></div>
-                <div id="att-asset-box"></div>
-              </section>
-              <section class="panel">
-                <div class="panel-head"><h2>Regime Attribution</h2><span class="panel-tag mono">by_regime</span></div>
-                <div id="att-regime-box"></div>
-              </section>
-              <section class="panel">
-                <div class="panel-head"><h2>Friction Drag</h2><span class="panel-tag mono">fees+slip+fund</span></div>
-                <div id="att-friction-box"></div>
-              </section>
             </div>
-
-            <div class="row-2">
-              <section class="panel">
-                <div class="panel-head"><h2>Universe Correlation Matrix</h2><span class="panel-tag mono">Pearson daily</span></div>
-                <div id="att-corr-box" class="ts-hm-wrap"></div>
-              </section>
-              <section class="panel">
-                <div class="panel-head"><h2>MAE vs MFE Excursion</h2><span class="panel-tag mono">round_trip_trades</span></div>
-                <div id="att-maemfe-box"></div>
-              </section>
-            </div>
-
-            <div class="row-2">
-              <section class="panel">
-                <div class="panel-head"><h2>Round-Trip Distribution</h2><span class="panel-tag mono">net return %</span></div>
-                <div id="att-trhist-box"></div>
-              </section>
-              <section class="panel">
-                <div class="panel-head"><h2>Best / Worst Closed Trades</h2><span class="panel-tag mono">top 6 / bottom 6</span></div>
-                <div id="att-trades-box" class="att-tbl-wrap"></div>
-              </section>
+            <div class="sc-desk-footer">
+              <div class="sc-desk-meta mono">Gate: htf("1w", close("SPY") &gt; sma(close("SPY"), 20)) · 2,009 daily bars (2019–2026)</div>
+              <a class="sc-btn sc-btn-teal sc-btn-sm" href="./studio.html?preset=tradfi_hrp_htf_optimizer&tab=tearsheet">Inspect Tearsheet in Workbench</a>
             </div>
           </div>
 
-          <!-- TAB 4: AUDIT & WFO -->
-          <div class="tab-pane" data-pane="audit" hidden>
-            <section class="panel" aria-labelledby="audit-heading">
-              <div class="panel-head">
-                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                  <h2 id="audit-heading">Policy-free audit scorecard</h2>
-                  <span id="audit-summary-badge" class="audit-pill mono">—</span>
-                  <span id="audit-time-badge" class="panel-tag live mono"></span>
+          <!-- Panel B: Crypto Perps & Systematic -->
+          <div id="panel-crypto" class="sc-desk-panel" role="tabpanel" aria-labelledby="tab-crypto" hidden>
+            <div class="sc-desk-grid">
+              <div class="sc-subcard">
+                <div class="sc-subcard-head">
+                  <h3 class="sc-subcard-title">Dollar-Neutral L/S Perp Book</h3>
                 </div>
-                <button id="btn-run-audit" class="btn btn-primary btn-sm" type="button">Re-run audit</button>
-              </div>
-              <div class="audit-table-wrap">
-                <table class="tape-table">
-                  <thead><tr><th>Check</th><th>Status</th><th class="num">Observed</th><th class="num">Threshold</th><th>Detail</th></tr></thead>
-                  <tbody id="audit-tbody"></tbody>
-                </table>
-              </div>
-              <details class="inline-drawer">
-                <summary class="mono">AuditCheckSpec[] JSON</summary>
-                <textarea id="audit-checks-editor" class="json-editor" style="min-height:160px;margin-top:8px" spellcheck="false" aria-label="Audit checks JSON"></textarea>
-              </details>
-            </section>
+                <div class="sc-kpi-row">
+                  <div class="sc-kpi"><div class="sc-kpi-k">Sharpe</div><div id="cr-sharpe" class="sc-kpi-v mono pos">—</div></div>
+                  <div class="sc-kpi"><div class="sc-kpi-k">CAGR</div><div id="cr-cagr" class="sc-kpi-v mono">—</div></div>
+                  <div class="sc-kpi"><div class="sc-kpi-k">Max DD</div><div id="cr-mdd" class="sc-kpi-v mono gold">—</div></div>
+                  <div class="sc-kpi"><div class="sc-kpi-k">Final Eq</div><div id="cr-final" class="sc-kpi-v mono">—</div></div>
+                </div>
+                <svg id="cr-equity-svg" class="sc-chart-svg" viewBox="0 0 560 190" role="img" aria-label="Crypto market-neutral long short equity curve"></svg>
 
-            <div class="row-2">
-              <section class="panel" aria-labelledby="sweep-heading">
-                <div class="panel-head">
-                  <h2 id="sweep-heading">Parameter sweep</h2>
-                  <div style="display:flex;gap:6px;align-items:center">
-                    <select id="sweep-param" class="perms-select mono" aria-label="Sweep parameter">
-                      <option value="rebalance_every_bars" selected>rebalance_every_bars</option>
-                      <option value="lookback_bars">lookback_bars</option>
-                      <option value="fast_len">fast_len</option>
-                      <option value="slow_len">slow_len</option>
-                      <option value="slippage_bps">slippage_bps</option>
+                <div style="margin-top:14px">
+                  <div class="sc-subcard-head" style="margin-bottom:8px">
+                    <h4 class="sc-subcard-title">Live Formula DSL Evaluation</h4>
+                    <select id="cr-dsl-select" class="sc-btn sc-btn-sm mono" aria-label="Select Formula DSL expression">
+                      <option value='zscore(roc(close("BTC-USD"), 21), 60)'>zscore(roc(BTC, 21), 60)</option>
+                      <option value='correl(close("BTC-USD"), close("ETH-USD"), 30)'>correl(BTC, ETH, 30)</option>
+                      <option value='htf("1w", close("BTC-USD") > sma(close("BTC-USD"), 20))'>htf("1w", BTC &gt; sma20)</option>
+                      <option value='kama(close("SOL-USD"), 20)'>kama(SOL, 20)</option>
                     </select>
-                    <button id="btn-run-sweep" class="btn btn-primary btn-sm" type="button">Run</button>
                   </div>
-                </div>
-                <div class="svg-wrap">
-                  <svg id="sweep-svg" viewBox="0 0 460 190" role="img" aria-label="Parameter sweep Sharpe bar chart"></svg>
-                </div>
-              </section>
-
-              <section class="panel" aria-labelledby="pbo-heading">
-                <div class="panel-head">
-                  <h2 id="pbo-heading">Exact CSCV-PBO</h2>
-                  <span id="pbo-time-badge" class="panel-tag live mono"></span>
-                </div>
-                <div class="pbo-kpis">
-                  <div class="kpi-mini"><div class="k-label">PBO</div><div id="pbo-val" class="k-val mono">—</div></div>
-                  <div class="kpi-mini"><div class="k-label">P(OOS &lt; 0)</div><div id="pbo-loss" class="k-val mono">—</div></div>
-                  <div class="kpi-mini"><div class="k-label">Mean IS SR</div><div id="pbo-is-sr" class="k-val mono">—</div></div>
-                  <div class="kpi-mini"><div class="k-label">Mean OOS SR</div><div id="pbo-oos-sr" class="k-val mono">—</div></div>
-                  <div class="kpi-mini"><div class="k-label">Median logit</div><div id="pbo-logit" class="k-val mono">—</div></div>
-                  <div class="kpi-mini"><div class="k-label">Splits</div><div id="pbo-splits" class="k-val mono">—</div></div>
-                </div>
-                <div class="svg-wrap" style="margin-top:8px">
-                  <svg id="pbo-svg" viewBox="0 0 460 160" role="img" aria-label="CSCV-PBO OOS rank logit histogram"></svg>
-                </div>
-              </section>
-            </div>
-
-            <section class="panel" aria-labelledby="wfo-heading">
-              <div class="panel-head">
-                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                  <h2 id="wfo-heading">Walk-Forward Optimization (WFO)</h2>
-                  <span id="wfo-time-badge" class="panel-tag live mono">vagus_wfo_json</span>
-                </div>
-                <div class="lab-actions">
-                  <select id="wfo-param" class="perms-select mono" aria-label="WFO parameter">
-                    <option value="rebalance_every_bars" selected>rebalance_every_bars</option>
-                    <option value="lookback_bars">lookback_bars</option>
-                    <option value="fast_len">fast_len</option>
-                    <option value="slow_len">slow_len</option>
-                  </select>
-                  <label class="lab-inline"><span>Train</span><input id="wfo-train" type="number" min="100" max="1500" step="50" value="500" class="mono" /></label>
-                  <label class="lab-inline"><span>Test</span><input id="wfo-test" type="number" min="60" max="500" step="20" value="180" class="mono" /></label>
-                  <label class="lab-inline"><span>Step</span><input id="wfo-step" type="number" min="60" max="500" step="20" value="180" class="mono" /></label>
-                  <button id="btn-run-wfo" class="btn btn-primary btn-sm" type="button">Run WFO</button>
+                  <div id="cr-dsl-out" class="sc-code">Loading Formula DSL readout…</div>
                 </div>
               </div>
-              <div id="wfo-kpis" class="wfo-kpis"></div>
-              <div class="row-2" style="margin-top:8px">
-                <div class="svg-wrap"><svg id="wfo-svg" viewBox="0 0 520 170" role="img" aria-label="Stitched WFO OOS equity"></svg></div>
-                <div class="att-tbl-wrap">
-                  <table class="tape-table">
-                    <thead><tr><th>Fold</th><th>Train</th><th>Test</th><th class="num">Param</th><th class="num">IS SR</th><th class="num">OOS SR</th></tr></thead>
-                    <tbody id="wfo-tbody"><tr><td colspan="6" class="muted">Click Run WFO.</td></tr></tbody>
+
+              <div class="sc-subcard">
+                <div class="sc-subcard-head">
+                  <h3 class="sc-subcard-title">Vagal Brake &amp; Kill Switch</h3>
+                  <span id="cr-health-pill" class="sc-status-pill mono">HEALTHY</span>
+                </div>
+                <div id="cr-kill-box" class="sc-kill-box">
+                  <div>
+                    <div style="font-size:13px;font-weight:600">Emergency Flatten</div>
+                    <div style="font-size:11.5px;color:var(--ink-muted)">Emits Phase 1 <code class="mono">reduce_only</code> intents before any opens.</div>
+                  </div>
+                  <button id="cr-kill-btn" class="sc-btn sc-btn-sm" type="button" aria-pressed="false">Arm Kill Switch</button>
+                </div>
+                <pre id="cr-plan-json" class="sc-code" style="max-height:290px;overflow:auto">Select Crypto tab to execute live plan…</pre>
+              </div>
+            </div>
+            <div class="sc-desk-footer">
+              <div class="sc-desk-meta mono">10 crypto pairs · 2,182 daily bars · funding &amp; margin-ratio floor enforced inside caps: []</div>
+              <a class="sc-btn sc-btn-teal sc-btn-sm" href="./studio.html?preset=crypto_market_neutral_ls&tab=overview">Inspect Book in Workbench</a>
+            </div>
+          </div>
+
+          <!-- Panel C: Equities & Multi-Factor -->
+          <div id="panel-equities" class="sc-desk-panel" role="tabpanel" aria-labelledby="tab-equities" hidden>
+            <div class="sc-desk-grid">
+              <div class="sc-subcard">
+                <div class="sc-subcard-head">
+                  <h3 class="sc-subcard-title">Purged + Embargo 6-Fold CV</h3>
+                </div>
+                <div class="sc-kpi-row">
+                  <div class="sc-kpi"><div class="sc-kpi-k">Sharpe</div><div id="eq-sharpe" class="sc-kpi-v mono pos">—</div></div>
+                  <div class="sc-kpi"><div class="sc-kpi-k">CAGR</div><div id="eq-cagr" class="sc-kpi-v mono">—</div></div>
+                  <div class="sc-kpi"><div class="sc-kpi-k">Mean OOS Sh</div><div id="eq-oos" class="sc-kpi-v mono gold">—</div></div>
+                  <div class="sc-kpi"><div class="sc-kpi-k">Folds</div><div id="eq-folds-n" class="sc-kpi-v mono">6</div></div>
+                </div>
+                <svg id="eq-cv-svg" class="sc-chart-svg" viewBox="0 0 560 190" role="img" aria-label="Purged and embargoed 6-fold OOS Sharpe bars"></svg>
+                <div class="sc-code" style="margin-top:12px">filter_rank(
+  rank_expr: "roc(close(\"$SYM\"), 63) / natr(\"$SYM\", 20)",
+  filter_expr: "close(\"$SYM\") &gt; sma(close(\"$SYM\"), 120)",
+  top_k: 2, hysteresis: 1.5
+)</div>
+              </div>
+
+              <div class="sc-subcard">
+                <div class="sc-subcard-head">
+                  <h3 class="sc-subcard-title">Configurable Strategy Audit</h3>
+                  <label class="sc-slider-inline" for="eq-min-psr" style="font-size:11.5px">
+                    <span>Min PSR</span>
+                    <input id="eq-min-psr" type="range" min="0.50" max="0.99" step="0.01" value="0.90" style="width:76px" />
+                    <span id="eq-min-psr-val" class="mono">0.90</span>
+                  </label>
+                </div>
+                <p style="margin:0 0 10px;font-size:12px;color:var(--ink-secondary)">
+                  Zero hardcoded policy: every threshold is caller-supplied so momentum, carry, and stat-arb desks define their own bar.
+                </p>
+                <div class="sc-table-wrap">
+                  <table class="sc-table">
+                    <thead>
+                      <tr><th>Check</th><th>Status</th><th>Observed</th><th>Threshold</th></tr>
+                    </thead>
+                    <tbody id="eq-audit-tbody">
+                      <tr><td colspan="4" style="color:var(--ink-muted)">Loading live audit…</td></tr>
+                    </tbody>
                   </table>
                 </div>
               </div>
-            </section>
+            </div>
+            <div class="sc-desk-footer">
+              <div class="sc-desk-meta mono">Output shape routes identically to IBKR, NautilusTrader, or CCXT via external TradeIntent adapters</div>
+              <a class="sc-btn sc-btn-teal sc-btn-sm" href="./studio.html?preset=tradfi_dual_momentum&tab=audit">Open Audit &amp; WFO in Workbench</a>
+            </div>
           </div>
 
-          <!-- TAB 5: MCPT & SPLITS -->
-          <div class="tab-pane" data-pane="mcpt" hidden>
-            <section class="panel" aria-labelledby="lab-compare-heading">
-              <div class="panel-head">
-                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                  <h2 id="lab-compare-heading">N-strategy compare &amp; MCPT fan</h2>
-                  <span id="lab-status" class="panel-tag mono">Ready</span>
+          <!-- Panel D: Microstructure & Execution -->
+          <div id="panel-micro" class="sc-desk-panel" role="tabpanel" aria-labelledby="tab-micro" hidden>
+            <div class="sc-desk-grid">
+              <div class="sc-subcard">
+                <div class="sc-subcard-head">
+                  <h3 class="sc-subcard-title">Integer-Tick L2 Replay</h3>
                 </div>
-                <div class="lab-actions">
-                  <label class="lab-inline"><span>Perms</span><input id="lab-mcpt-perms" type="number" min="10" max="500" step="10" value="60" class="mono" /></label>
-                  <label class="lab-inline"><span>Paths</span><input id="lab-mcpt-paths" type="number" min="5" max="100" step="5" value="30" class="mono" /></label>
-                  <button id="btn-lab-mcpt-fan" class="btn btn-primary btn-sm" type="button">Run fan</button>
+                <div class="sc-kpi-row">
+                  <div class="sc-kpi"><div class="sc-kpi-k">Microprice</div><div id="mi-micro" class="sc-kpi-v mono">—</div></div>
+                  <div class="sc-kpi"><div class="sc-kpi-k">Maker / Taker</div><div id="mi-fills" class="sc-kpi-v mono pos">—</div></div>
+                  <div class="sc-kpi"><div class="sc-kpi-k">Position</div><div id="mi-pos" class="sc-kpi-v mono">—</div></div>
+                  <div class="sc-kpi"><div class="sc-kpi-k">RPnL</div><div id="mi-rpnl" class="sc-kpi-v mono gold">—</div></div>
                 </div>
+                <div id="mi-ladder" class="sc-lob-grid mono"></div>
               </div>
-              <div class="lab-picker-row">
-                <div class="lab-picker-group"><span class="lab-picker-label">Strategies</span><div id="lab-strat-checks" class="lab-chip-list"></div></div>
-                <div class="lab-picker-group"><span class="lab-picker-label">Benchmarks</span><div id="lab-bench-checks" class="lab-chip-list"></div></div>
-              </div>
-              <vagus-compare-chart id="lab-compare-chart"></vagus-compare-chart>
-            </section>
 
-            <div class="row-2">
-              <section class="panel" aria-labelledby="mcpt-heading">
-                <div class="panel-head mcpt-head">
-                  <div style="display:flex;align-items:baseline;gap:8px;flex-wrap:wrap">
-                    <h2 id="mcpt-heading">MCPT null histogram</h2>
-                    <span id="mcpt-time-badge" class="panel-tag live mono"></span>
+              <div class="sc-subcard">
+                <div class="sc-subcard-head">
+                  <h3 class="sc-subcard-title">Queue Priority &amp; Dual-Clock Latency</h3>
+                  <div class="sc-seg" role="group" aria-label="LOB queue model">
+                    <button type="button" class="active" data-lob-qm="RiskAdverse">RiskAdverse</button>
+                    <button type="button" data-lob-qm="PowerProb:2">PowerProb²</button>
+                    <button type="button" data-lob-qm="PowerProb:3">PowerProb³</button>
                   </div>
-                  <select id="mcpt-perms-select" class="perms-select mono" aria-label="Histogram MCPT permutations">
-                    <option value="50">50 perms</option>
-                    <option value="200" selected>200 perms</option>
-                    <option value="500">500 perms</option>
-                  </select>
                 </div>
-                <div class="mcpt-box">
-                  <svg id="mcpt-svg" viewBox="0 0 420 185" role="img" aria-label="MCPT permutation histogram"></svg>
-                  <div id="mcpt-empty" class="mcpt-empty" hidden><strong>No engine</strong></div>
+                <div class="sc-slider-grid">
+                  <label class="sc-slider-field">
+                    <span>One-way latency <strong id="mi-lat-val" class="mono">250 µs</strong></span>
+                    <input id="mi-lat" type="range" min="0" max="2000" step="50" value="250" />
+                  </label>
+                  <label class="sc-slider-field">
+                    <span>Maker fee / rebate <strong id="mi-fee-val" class="mono">-1.0 bps</strong></span>
+                    <input id="mi-fee" type="range" min="-3" max="3" step="0.5" value="-1" />
+                  </label>
                 </div>
-                <div class="mcpt-stats">
-                  <div class="mcpt-stat"><div class="label">p-value</div><div id="mcpt-pval" class="val mono">—</div></div>
-                  <div class="mcpt-stat"><div class="label">Observed</div><div id="mcpt-obs" class="val mono">—</div></div>
-                  <div class="mcpt-stat"><div class="label">DSR</div><div id="mcpt-dsr" class="val mono">—</div></div>
-                  <div class="mcpt-stat"><div class="label">Verdict</div><div id="mcpt-verdict" class="val mono">—</div></div>
+                <div class="sc-mini-canvas-wrap">
+                  <canvas id="mi-heat-canvas" aria-label="Live Blood Wasm32 L2 liquidity depth heatmap"></canvas>
                 </div>
-              </section>
+              </div>
+            </div>
+            <div class="sc-desk-footer">
+              <div class="sc-desk-meta mono">Dual exch_ts_ns / local_ts_ns clocks · exact tick-integer book · zero floating-point drift on price levels</div>
+              <a class="sc-btn sc-btn-teal sc-btn-sm" href="./studio.html?preset=crypto_market_neutral_ls&tab=risk">Open Risk &amp; LOB in Workbench</a>
+            </div>
+          </div>
+        </div>
+      </section>
 
-              <section class="panel" aria-labelledby="split-heading">
-                <div class="panel-head">
-                  <h2 id="split-heading">CV split explorer</h2>
-                  <span class="panel-tag mono">vagus_split_eval_json</span>
-                </div>
-                <vagus-split-explorer id="lab-split-explorer"></vagus-split-explorer>
-              </section>
+      <!-- ── Section 2: One Pure Core, Five Surfaces ── -->
+      <section id="surfaces" class="sc-section">
+        <div class="sc-container">
+          <div class="sc-section-head">
+            <div>
+              <h2 class="sc-section-title">One pure core, five surfaces</h2>
+              <p class="sc-section-desc">
+                Run the exact same strategy graph from an AI agent over MCP, a Python research notebook, a shell pipeline, or a zero-server browser tab.
+              </p>
+            </div>
+          </div>
+
+          <div class="sc-bento">
+            <div class="sc-card">
+              <div class="sc-subcard-head">
+                <h3 class="sc-card-title" style="margin:0">Identical semantics everywhere</h3>
+                <button id="surface-copy-btn" class="sc-btn sc-btn-sm" type="button">Copy</button>
+              </div>
+              <div class="sc-seg" style="margin-bottom:12px" role="tablist" aria-label="Integration surface">
+                <button type="button" role="tab" class="active" data-surface="dsl" aria-selected="true">Formula DSL</button>
+                <button type="button" role="tab" data-surface="python" aria-selected="false">Python C-ABI</button>
+                <button type="button" role="tab" data-surface="mcp" aria-selected="false">MCP (15)</button>
+                <button type="button" role="tab" data-surface="cli" aria-selected="false">CLI</button>
+                <button type="button" role="tab" data-surface="wasm" aria-selected="false">Wasm32</button>
+              </div>
+              <pre id="surface-code" class="sc-code"></pre>
             </div>
 
-            <section class="panel" aria-labelledby="perm-heading">
-              <div class="panel-head">
-                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                  <h2 id="perm-heading">Synthetic Bar Permutation Inspector</h2>
-                  <span class="panel-tag mono">vagus_permute_bars_json</span>
-                </div>
-                <div class="lab-actions">
-                  <select id="perm-method" class="perms-select mono" aria-label="Permutation method">
-                    <option value="stationary_bootstrap" selected>stationary_bootstrap</option>
-                    <option value="block_perm">block_perm</option>
-                    <option value="bar_perm">bar_perm</option>
-                  </select>
-                  <label class="lab-inline"><span>Len</span><input id="perm-block-len" type="number" min="1" max="60" step="1" value="10" class="mono" /></label>
-                  <label class="lab-inline"><span>Seed</span><input id="perm-seed" type="number" min="1" step="1" value="20260101" class="mono" style="width:84px" /></label>
-                  <button id="btn-run-perm" class="btn btn-primary btn-sm" type="button">Resample</button>
-                </div>
+            <div class="sc-card">
+              <h3 class="sc-card-title">Capability isolation boundary</h3>
+              <p class="sc-card-desc">Click any layer to inspect its compile-time guarantee.</p>
+              <div class="sc-arch-nodes">
+                <button class="sc-arch-node" type="button" data-arch="data" aria-pressed="true">
+                  <div class="sc-arch-node-head"><span>Market &amp; External Signals</span><span class="mono" style="color:var(--spot)">VGBN v1</span></div>
+                  <div class="sc-arch-node-sub">OHLCV + funding + causal ExternalSeries (&lt;= close_ts_ns)</div>
+                </button>
+                <button class="sc-arch-node" type="button" data-arch="core" aria-pressed="false">
+                  <div class="sc-arch-node-head"><span>Pure Blood Core</span><span class="mono" style="color:var(--vagal)">caps: []</span></div>
+                  <div class="sc-arch-node-sub">signals · risk · engine · audit · lob · rpc · abi</div>
+                </button>
+                <button class="sc-arch-node" type="button" data-arch="intent" aria-pressed="false">
+                  <div class="sc-arch-node-head"><span>Deterministic Output</span><span class="mono" style="color:var(--gold)">TradeIntent[]</span></div>
+                  <div class="sc-arch-node-sub">Phase 1 reduce_only → Phase 2 resize → Phase 3 opens</div>
+                </button>
+                <button class="sc-arch-node" type="button" data-arch="router" aria-pressed="false">
+                  <div class="sc-arch-node-head"><span>Your Execution Router</span><span class="mono" style="color:var(--ink-muted)">external</span></div>
+                  <div class="sc-arch-node-sub">CCXT · NautilusTrader · IBKR · custom API adapters</div>
+                </button>
               </div>
-              <div class="svg-wrap"><svg id="perm-svg" viewBox="0 0 860 180" role="img" aria-label="Permuted synthetic price paths"></svg></div>
-              <div id="perm-stats" class="perm-stats"></div>
-            </section>
-          </div>
-
-          <!-- TAB 6: SIGNAL & STOPS -->
-          <div class="tab-pane" data-pane="dsl" hidden>
-            <section class="panel" aria-labelledby="dsl-heading">
-              <div class="panel-head">
-                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                  <h2 id="dsl-heading">Causal Signal DSL</h2>
-                  <span id="dsl-time-badge" class="panel-tag live mono"></span>
-                </div>
-                <div style="display:flex;gap:8px;align-items:center">
-                  <span id="dsl-msg" class="editor-msg" role="status"></span>
-                  <button id="btn-run-dsl" class="btn btn-primary btn-sm" type="button">Evaluate</button>
-                </div>
+              <div id="arch-detail" class="sc-arch-detail">
+                Columnar little-endian <code class="mono">VGBN v1</code> packs staggered listings and <code class="mono">ExternalSeries</code> into an 8-byte-aligned buffer for zero-copy C-ABI and Wasm32 reads.
               </div>
-              <div id="dsl-preset-chips" class="lab-chip-list" style="margin-bottom:10px"></div>
-              <textarea id="dsl-expr-editor" class="json-editor" style="min-height:110px" spellcheck="false" aria-label="Signal DSL expression JSON"></textarea>
-              <div id="dsl-stats" class="dsl-stats"></div>
-              <div class="dsl-canvas-wrap">
-                <canvas id="dsl-canvas"></canvas>
-              </div>
-            </section>
-
-            <section class="panel" aria-labelledby="sig-heading">
-              <div class="panel-head">
-                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                  <h2 id="sig-heading">Discrete Signal &amp; Stop Simulator</h2>
-                  <span id="sig-time-badge" class="panel-tag live mono">vagus_run_signals_json</span>
-                </div>
-                <div class="lab-actions" style="flex-wrap:wrap">
-                  <select id="sig-symbol" class="perms-select mono" aria-label="Signal symbol"></select>
-                  <select id="sig-template" class="perms-select mono" aria-label="Signal template">
-                    <option value="ema_cross" selected>EMA 12/48 Cross</option>
-                    <option value="rsi_mr">RSI 14 (30/65)</option>
-                    <option value="donchian">Donchian 20/10</option>
-                  </select>
-                  <label class="lab-inline"><span>SL%</span><input id="sig-sl-pct" type="number" min="0" max="50" step="1" value="8" class="mono" style="width:46px" /></label>
-                  <label class="lab-inline"><span>TP%</span><input id="sig-tp-pct" type="number" min="0" max="100" step="1" value="20" class="mono" style="width:46px" /></label>
-                  <label class="lab-inline"><input id="sig-sl-trail" type="checkbox" checked /><span>Trail</span></label>
-                  <label class="lab-inline"><span>Time</span><input id="sig-time-stop" type="number" min="0" max="200" step="5" value="0" class="mono" style="width:46px" /></label>
-                  <label class="lab-inline"><span>Fee bp</span><input id="sig-fee-bps" type="number" min="0" max="50" step="1" value="6" class="mono" style="width:44px" /></label>
-                  <button id="btn-run-signals" class="btn btn-primary btn-sm" type="button">Run Signals</button>
-                </div>
-              </div>
-              <div id="sig-kpis" class="sig-kpis"></div>
-              <div class="row-2" style="margin-top:8px">
-                <div id="sig-chart-box"></div>
-                <div id="sig-maemfe-box"></div>
-              </div>
-              <div class="att-tbl-wrap" style="margin-top:8px">
-                <table class="tape-table">
-                  <thead><tr><th>Window</th><th>Exit Reason</th><th class="num">Hold</th><th class="num">Ret</th><th class="num">MAE</th><th class="num">MFE</th><th class="num">Net PnL</th></tr></thead>
-                  <tbody id="sig-trades-tbody"><tr><td colspan="7" class="muted">Click Run Signals.</td></tr></tbody>
-                </table>
-              </div>
-            </section>
-          </div>
-
-          <!-- TAB 7: RISK & LOB -->
-          <div class="tab-pane" data-pane="risk" hidden>
-            <div class="row-2">
-              <section class="panel" aria-labelledby="alloc-heading">
-                <div class="panel-head">
-                  <h2 id="alloc-heading">Allocation</h2>
-                  <span id="alloc-tag" class="panel-tag mono">—</span>
-                </div>
-                <div id="alloc-bar" class="alloc-bar" aria-label="Allocation breakdown"></div>
-                <table class="alloc-table">
-                  <thead><tr><th>Bucket</th><th>Notional</th><th>Weight</th></tr></thead>
-                  <tbody id="alloc-tbody"></tbody>
-                </table>
-              </section>
-
-              <section class="panel" aria-labelledby="perp-heading">
-                <div class="panel-head">
-                  <h2 id="perp-heading">Active positions</h2>
-                  <span id="perp-tag" class="panel-tag mono">—</span>
-                </div>
-                <div class="svg-wrap">
-                  <svg id="perp-svg" viewBox="0 0 420 198" role="img" aria-label="Active positions"></svg>
-                </div>
-              </section>
             </div>
 
-            <section class="panel" aria-labelledby="tape-heading">
-              <div class="panel-head">
-                <div style="display:flex;align-items:center;gap:8px">
-                  <h2 id="tape-heading">Sequenced ExecutionPlan</h2>
-                  <span id="tape-tag" class="panel-tag mono">TradeIntent[]</span>
+            <div class="sc-card sc-card-full">
+              <div class="sc-subcard-head">
+                <h3 class="sc-card-title" style="margin:0">Measured throughput (2,182 × 10 daily bars)</h3>
+              </div>
+              <div class="sc-bench-grid">
+                <div>
+                  <div class="sc-bench-top"><span>Native CLI MCPT (4 workers)</span><strong class="mono" style="color:var(--vagal)">4,554.5 perms/s</strong></div>
+                  <div class="sc-bench-track"><div class="sc-bench-fill" style="--scale: 1"></div></div>
                 </div>
-                <button id="btn-sim-kill" class="btn btn-sm" style="border-color:rgba(255,59,92,0.5);color:var(--coral)" type="button">Simulate kill switch</button>
-              </div>
-              <div class="tape-scroll">
-                <table class="tape-table">
-                  <thead><tr><th>Phase</th><th>Symbol</th><th>Side</th><th class="num">Qty</th><th class="num">Notional</th><th>Reason</th></tr></thead>
-                  <tbody id="tape-tbody"></tbody>
-                </table>
-                <div id="tape-empty" class="tape-empty">—</div>
-              </div>
-            </section>
-
-            <section class="panel" aria-labelledby="lob-heading">
-              <div class="panel-head">
-                <h2 id="lob-heading">L2 order-book replay</h2>
-                <div class="lab-actions">
-                  <select id="lob-queue-model" class="perms-select mono" aria-label="Queue model">
-                    <option value="RiskAdverse" selected>RiskAdverse</option>
-                    <option value="PowerProb:1">PowerProb (1.0)</option>
-                    <option value="PowerProb:2">PowerProb (2.0)</option>
-                    <option value="PowerProb:3">PowerProb (3.0)</option>
-                  </select>
-                  <label class="lab-inline"><span>Lat µs</span><input id="lob-latency-us" type="number" min="0" max="50000" step="50" value="250" class="mono" /></label>
-                  <label class="lab-inline"><span>Maker bps</span><input id="lob-maker-bps" type="number" min="-10" max="20" step="0.5" value="-1" class="mono" /></label>
-                  <button id="btn-lab-lob" class="btn btn-primary btn-sm" type="button">Replay L2</button>
+                <div>
+                  <div class="sc-bench-top"><span>Native <code class="mono">score_only</code> single eval</span><strong class="mono" style="color:var(--gold)">0.48 ms</strong></div>
+                  <div class="sc-bench-track"><div class="sc-bench-fill gold" style="--scale: 0.94"></div></div>
+                </div>
+                <div>
+                  <div class="sc-bench-top"><span>Browser Wasm32 <code class="mono">VGBN v1</code> full run</span><strong class="mono" style="color:var(--spot)">16.46 ms</strong></div>
+                  <div class="sc-bench-track"><div class="sc-bench-fill spot" style="--scale: 0.72"></div></div>
+                </div>
+                <div>
+                  <div class="sc-bench-top"><span>Python C-ABI <code class="mono">libvagus.so</code> full run</span><strong class="mono">23.12 ms</strong></div>
+                  <div class="sc-bench-track"><div class="sc-bench-fill" style="--scale: 0.56"></div></div>
                 </div>
               </div>
-              <vagus-lob-ladder id="lab-lob-ladder"></vagus-lob-ladder>
-            </section>
+            </div>
           </div>
-        </section>
-      </main>
+        </div>
+      </section>
 
-      <footer class="footer">
-        <span class="mono">caps: [] · Blood v0.0.26 · schema v1.0 · ABI v2 · VGBN v1</span>
-        <span id="footer-source" class="mono">—</span>
-      </footer>
-    </div>
+      <!-- ── Section 3: Built in Blood ── -->
+      <section id="blood" class="sc-section">
+        <div class="sc-container">
+          <div class="sc-section-head">
+            <div>
+              <h2 class="sc-section-title">Why Blood</h2>
+              <p class="sc-section-desc">
+                Safety and speed aren't conventions enforced by linter comments — they are checked by the compiler and verified across every backend.
+              </p>
+            </div>
+          </div>
+          <div class="sc-tri-grid">
+            <div class="sc-card">
+              <h3 class="sc-card-title">Compile-time capability sandbox</h3>
+              <p class="sc-card-desc">Every analytics package declares empty capabilities. Strategy math cannot open a socket, read a key, or call the system clock.</p>
+            </div>
+            <div class="sc-card">
+              <h3 class="sc-card-title">Zero-GC deterministic f64</h3>
+              <p class="sc-card-desc">Identical numerical outputs across native x86_64/arm64, C11 shared library, and freestanding Wasm32 with 105 Blood unit tests.</p>
+            </div>
+            <div class="sc-card">
+              <h3 class="sc-card-title">Direct Wasm32 pixel &amp; SVG synthesis</h3>
+              <p class="sc-card-desc">Both the live RGBA density/surface fields on this page and 4-panel SVG tearsheets render inside <code class="mono">vagus.wasm</code> linear memory.</p>
+            </div>
+          </div>
+        </div>
+      </section>
 
-    <div id="drop-overlay" class="drop-overlay" hidden>
-      <div class="drop-card">
-        <strong>Drop CSV / JSONL</strong>
-        <span class="mono">Parsed client-side in Wasm32 → VGBN v1</span>
-      </div>
-    </div>
+      <!-- ── Section 4: Strategy Preset Library ── -->
+      <section id="presets" class="sc-section" style="border-bottom:0">
+        <div class="sc-container">
+          <div class="sc-section-head">
+            <div>
+              <h2 class="sc-section-title">11 live strategy presets</h2>
+              <p class="sc-section-desc">Jump straight into the full 7-tab Workbench with real datasets — including intentional failure cases for testing audit guardrails.</p>
+            </div>
+            <div class="sc-seg" role="group" aria-label="Filter presets">
+              <button type="button" class="active" data-preset-filter="all">All (11)</button>
+              <button type="button" data-preset-filter="tradfi">TradFi / Fixed Income</button>
+              <button type="button" data-preset-filter="crypto">Crypto</button>
+              <button type="button" data-preset-filter="fail">Fail Cases</button>
+            </div>
+          </div>
+          <div id="preset-grid" class="sc-preset-grid"></div>
+        </div>
+      </section>
+    </main>
 
-    <dialog id="svg-modal" class="svg-modal" aria-labelledby="svg-modal-title">
-      <div class="svg-modal-head">
-        <strong id="svg-modal-title">Dashboard SVG (1200×720)</strong>
-        <div style="display: flex; gap: 6px">
-          <button id="btn-download-svg" class="btn btn-primary btn-sm" type="button">Download .svg</button>
-          <button id="btn-close-svg" class="btn btn-sm" type="button">Close</button>
+    <footer class="sc-footer">
+      <div class="sc-container sc-footer-inner">
+        <div>Vagus — Blood quant engine · research &amp; simulation only.</div>
+        <div class="sc-footer-links">
+          <a href="./studio.html">Open Workbench</a>
+          <a href="https://github.com/cbh4ou/vagus/blob/dev/docs/EXTENDING.md" target="_blank" rel="noopener noreferrer">Extending</a>
+          <a href="https://github.com/cbh4ou/vagus/blob/dev/docs/ROADMAP.md" target="_blank" rel="noopener noreferrer">Roadmap</a>
+          <a href="https://github.com/cbh4ou/vagus" target="_blank" rel="noopener noreferrer">GitHub</a>
         </div>
       </div>
-      <div id="svg-modal-body" class="svg-modal-body"></div>
-    </dialog>
+    </footer>
 
-    <dialog id="api-modal" class="svg-modal" aria-labelledby="api-modal-title">
-      <div class="svg-modal-head">
-        <strong id="api-modal-title">CLI · MCP · Python C-ABI</strong>
-        <button id="btn-close-api" class="btn btn-sm" type="button">Close</button>
-      </div>
-      <div id="api-modal-body" class="api-modal-body"></div>
-    </dialog>
-
-    <script type="module" src="./app.js"></script>
+    <script type="module" src="./showcase.js"></script>
   </body>
 </html>

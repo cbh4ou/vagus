@@ -944,3 +944,316 @@ pub fn run_orders(
     }
     sim_session_finish(sess)
 }
+
+@derive(std.Json)
+pub struct PortfolioSignalConfig {
+    pub initial_cash: f64 = 100000.0,
+    pub fees_frac: f64 = 0.0,
+    pub slippage_frac: f64 = 0.0,
+    pub max_positions: u64 = 4,
+    pub sl_stop: f64 = 0.0,
+    pub tp_stop: f64 = 0.0,
+    pub sl_trail: bool = false,
+    pub time_stop_bars: u64 = 0,
+    pub conservative_stop_first: bool = true,
+    pub annualization_bars: f64 = 365.0,
+}
+
+@derive(std.Json)
+pub struct PortfolioSignalResult {
+    pub n_bars: u64,
+    pub n_syms: u64,
+    pub initial_cash: f64,
+    pub final_equity: f64,
+    pub timestamps: Vec<i64>,
+    pub equity_curve: Vec<f64>,
+    pub cash_curve: Vec<f64>,
+    pub trades: Vec<vagus_core.TradeRecord>,
+    pub fills: Vec<vagus_core.TradeFill>,
+    pub metrics: vagus_core.PerfMetrics,
+}
+
+// Multi-asset causal discrete signal simulator sharing one cash pool across symbols
+// with max_positions equal-slot allocation and per-position OHLC SL/TP/trailing/time stops.
+pub fn run_portfolio_signals(
+    cfg: PortfolioSignalConfig,
+    m: MarketView,
+    long_entries: [Vec<bool>],
+    long_exits: [Vec<bool>],
+    short_entries: [Vec<bool>],
+    short_exits: [Vec<bool>],
+) -> PortfolioSignalResult {
+    let n_bars = m.n_bars
+    let n_syms = m.n_syms
+    let init_cash = vagus_core.max_f64(cfg.initial_cash, 1.0)
+    let max_pos = if (cfg.max_positions < 1) { 1 } else { cfg.max_positions }
+    if (n_bars == 0 || n_syms == 0) {
+        return PortfolioSignalResult {
+            n_bars: 0,
+            n_syms: n_syms,
+            initial_cash: init_cash,
+            final_equity: init_cash,
+            timestamps: [],
+            equity_curve: [],
+            cash_curve: [],
+            trades: [],
+            fills: [],
+            metrics: empty_perf_metrics(),
+        }
+    }
+
+    let cash = init_cash
+    let qtys: Vec<f64> = Vec.filled(n_syms, 0.0)
+    let avg_entries: Vec<f64> = Vec.filled(n_syms, 0.0)
+    let marks: Vec<f64> = Vec.filled(n_syms, 0.0)
+    let entry_bars: Vec<u64> = Vec.filled(n_syms, 0)
+    let entry_ts: Vec<i64> = Vec.filled(n_syms, 0)
+    let entry_fees: Vec<f64> = Vec.filled(n_syms, 0.0)
+    let maes: Vec<f64> = Vec.filled(n_syms, 0.0)
+    let mfes: Vec<f64> = Vec.filled(n_syms, 0.0)
+    let best_pxs: Vec<f64> = Vec.filled(n_syms, 0.0)
+
+    let total_fees = 0.0
+    let total_slippage = 0.0
+    let total_turnover = 0.0
+    let eq_curve: Vec<f64> = Vec.with_capacity(n_bars)
+    let cash_curve: Vec<f64> = Vec.with_capacity(n_bars)
+    let trades: Vec<vagus_core.TradeRecord> = []
+    let fills: Vec<vagus_core.TradeFill> = []
+
+    for t in 0u64..n_bars {
+        let ts = m.timestamps[t]
+        let open_count: u64 = 0
+
+        // 1. Update marks, check stops & signal exits on open positions.
+        for s in 0u64..n_syms {
+            let c_raw = market_close(m, s, t)
+            if (c_raw > 0.0) { marks[s] = c_raw }
+            let q = qtys[s]
+            if (vagus_core.abs_f64(q) <= 1e-12) { continue }
+            let px = marks[s]
+            let hi_r = market_high(m, s, t)
+            let lo_r = market_low(m, s, t)
+            let hi = if (hi_r > 0.0) { hi_r } else { px }
+            let lo = if (lo_r > 0.0) { lo_r } else { px }
+            let entry = avg_entries[s]
+            let mae_s = maes[s]
+            let mfe_s = mfes[s]
+            update_excursion(q, entry, hi, lo, mut mae_s, mut mfe_s)
+            maes[s] = mae_s
+            mfes[s] = mfe_s
+
+            let do_exit = false
+            let raw_exit_px = px
+            let reason = ""
+            if (t > entry_bars[s] && entry > 0.0) {
+                let is_long = q > 0.0
+                if (cfg.sl_stop > 0.0) {
+                    let sl_ref = if (cfg.sl_trail && best_pxs[s] > 0.0) {
+                        if (is_long) { best_pxs[s] * (1.0 - cfg.sl_stop) } else { best_pxs[s] * (1.0 + cfg.sl_stop) }
+                    } else {
+                        if (is_long) { entry * (1.0 - cfg.sl_stop) } else { entry * (1.0 + cfg.sl_stop) }
+                    }
+                    let sl_hit = if (is_long) { lo <= sl_ref } else { hi >= sl_ref }
+                    let tp_ref = if (is_long) { entry * (1.0 + cfg.tp_stop) } else { entry * (1.0 - cfg.tp_stop) }
+                    let tp_hit = cfg.tp_stop > 0.0 && (if (is_long) { hi >= tp_ref } else { lo <= tp_ref })
+                    if (cfg.conservative_stop_first) {
+                        if (sl_hit) {
+                            do_exit = true
+                            raw_exit_px = sl_ref
+                            reason = if (cfg.sl_trail) { "trailing_stop" } else { "stop_loss" }
+                        } else if (tp_hit) {
+                            do_exit = true
+                            raw_exit_px = tp_ref
+                            reason = "take_profit"
+                        }
+                    } else {
+                        if (tp_hit) {
+                            do_exit = true
+                            raw_exit_px = tp_ref
+                            reason = "take_profit"
+                        } else if (sl_hit) {
+                            do_exit = true
+                            raw_exit_px = sl_ref
+                            reason = if (cfg.sl_trail) { "trailing_stop" } else { "stop_loss" }
+                        }
+                    }
+                } else if (cfg.tp_stop > 0.0) {
+                    let tp_ref = if (is_long) { entry * (1.0 + cfg.tp_stop) } else { entry * (1.0 - cfg.tp_stop) }
+                    let tp_hit = if (is_long) { hi >= tp_ref } else { lo <= tp_ref }
+                    if (tp_hit) {
+                        do_exit = true
+                        raw_exit_px = tp_ref
+                        reason = "take_profit"
+                    }
+                }
+                if (!do_exit && cfg.time_stop_bars > 0 && (t - entry_bars[s]) >= cfg.time_stop_bars) {
+                    do_exit = true
+                    raw_exit_px = px
+                    reason = "time_stop"
+                }
+            }
+            if (!do_exit) {
+                let sig_exit = if (q > 0.0) {
+                    s < long_exits.len() && t < long_exits[s].len() && long_exits[s][t]
+                } else {
+                    s < short_exits.len() && t < short_exits[s].len() && short_exits[s][t]
+                }
+                if (sig_exit) {
+                    do_exit = true
+                    raw_exit_px = px
+                    reason = "signal_exit"
+                }
+            }
+            if (do_exit) {
+                let exit_sign: f64 = if (q > 0.0) { -1.0 } else { 1.0 }
+                let old_sign: f64 = if (q > 0.0) { 1.0 } else { -1.0 }
+                let abs_q = vagus_core.abs_f64(q)
+                let fill_px = vagus_core.max_f64(raw_exit_px * (1.0 + exit_sign * cfg.slippage_frac), 1e-9)
+                let slip_cost = vagus_core.abs_f64(fill_px - raw_exit_px) * abs_q
+                let notional = abs_q * fill_px
+                let fee = notional * cfg.fees_frac
+                let gross = (fill_px - entry) * old_sign * abs_q
+                let net = gross - entry_fees[s] - fee
+                let e_not = abs_q * entry
+                cash += gross - fee
+                total_fees += fee
+                total_slippage += slip_cost
+                let eq_cur = vagus_core.max_f64(cash, 1.0)
+                total_turnover += notional / eq_cur
+                trades.push(vagus_core.TradeRecord {
+                    symbol: m.symbols[s].clone(),
+                    side: if (old_sign > 0.0) { "long" } else { "short" },
+                    entry_ts_ns: entry_ts[s],
+                    exit_ts_ns: ts,
+                    entry_bar: entry_bars[s],
+                    exit_bar: t,
+                    qty: abs_q,
+                    entry_price: entry,
+                    exit_price: fill_px,
+                    gross_pnl: gross,
+                    fees: entry_fees[s] + fee,
+                    funding: 0.0,
+                    net_pnl: net,
+                    return_frac: if (e_not > 0.0) { net / e_not } else { 0.0 },
+                    hold_bars: t - entry_bars[s],
+                    mae_frac: maes[s],
+                    mfe_frac: mfes[s],
+                    exit_reason: reason,
+                    is_open: false,
+                })
+                fills.push(vagus_core.TradeFill {
+                    ts_ns: ts,
+                    symbol: m.symbols[s].clone(),
+                    sleeve_id: "portfolio_signals",
+                    side: if (exit_sign > 0.0) { "buy" } else { "sell" },
+                    qty: abs_q,
+                    fill_price: fill_px,
+                    notional: notional,
+                    fee: fee,
+                    slippage_cost: slip_cost,
+                    realized_pnl: gross,
+                })
+                qtys[s] = 0.0
+                avg_entries[s] = 0.0
+                entry_bars[s] = 0
+                entry_ts[s] = 0
+                entry_fees[s] = 0.0
+                maes[s] = 0.0
+                mfes[s] = 0.0
+                best_pxs[s] = 0.0
+            } else {
+                if (q > 0.0) {
+                    if (hi > best_pxs[s]) { best_pxs[s] = hi }
+                } else {
+                    if (best_pxs[s] <= 0.0 || lo < best_pxs[s]) { best_pxs[s] = lo }
+                }
+                open_count += 1
+            }
+        }
+
+        // 2. Compute mark-to-market equity for equal-slot sizing.
+        let unreal_now = 0.0
+        for s in 0u64..n_syms {
+            let q = qtys[s]
+            if (vagus_core.abs_f64(q) > 1e-12) {
+                unreal_now += (marks[s] - avg_entries[s]) * q
+            }
+        }
+        let eq_now = cash + unreal_now
+        let slot_budget = if (eq_now > 0.0) { eq_now / max_pos.to_f64() } else { 0.0 }
+
+        // 3. Open new entries up to max_positions (deterministic symbol order).
+        for s in 0u64..n_syms {
+            if (open_count >= max_pos) { break }
+            if (vagus_core.abs_f64(qtys[s]) > 1e-12) { continue }
+            let px = marks[s]
+            if (px <= 0.0 || slot_budget <= 1e-6) { continue }
+            let want_long = s < long_entries.len() && t < long_entries[s].len() && long_entries[s][t]
+            let want_short = s < short_entries.len() && t < short_entries[s].len() && short_entries[s][t]
+            if (!want_long && !want_short) { continue }
+            let side_sign: f64 = if (want_long) { 1.0 } else { -1.0 }
+            let fill_px = vagus_core.max_f64(px * (1.0 + side_sign * cfg.slippage_frac), 1e-9)
+            let alloc = slot_budget / (1.0 + cfg.fees_frac)
+            let qty = alloc / fill_px
+            if (qty <= 1e-12) { continue }
+            let slip_cost = vagus_core.abs_f64(fill_px - px) * qty
+            let notional = qty * fill_px
+            let fee = notional * cfg.fees_frac
+            cash -= fee
+            total_fees += fee
+            total_slippage += slip_cost
+            total_turnover += if (eq_now > 0.0) { notional / eq_now } else { 0.0 }
+            qtys[s] = side_sign * qty
+            avg_entries[s] = fill_px
+            entry_bars[s] = t
+            entry_ts[s] = ts
+            entry_fees[s] = fee
+            maes[s] = 0.0
+            mfes[s] = 0.0
+            best_pxs[s] = fill_px
+            fills.push(vagus_core.TradeFill {
+                ts_ns: ts,
+                symbol: m.symbols[s].clone(),
+                sleeve_id: "portfolio_signals",
+                side: if (side_sign > 0.0) { "buy" } else { "sell" },
+                qty: qty,
+                fill_price: fill_px,
+                notional: notional,
+                fee: fee,
+                slippage_cost: slip_cost,
+                realized_pnl: 0.0,
+            })
+            open_count += 1
+        }
+
+        // 4. Record end-of-bar equity & cash.
+        let unreal_eob = 0.0
+        for s in 0u64..n_syms {
+            let q = qtys[s]
+            if (vagus_core.abs_f64(q) > 1e-12) {
+                unreal_eob += (marks[s] - avg_entries[s]) * q
+            }
+        }
+        eq_curve.push(cash + unreal_eob)
+        cash_curve.push(cash)
+    }
+
+    let final_eq = eq_curve[n_bars - 1]
+    let metrics = build_signal_metrics(
+        init_cash, eq_curve.view_of(), trades.view_of(),
+        total_fees, total_slippage, total_turnover, cfg.annualization_bars,
+    )
+    PortfolioSignalResult {
+        n_bars: n_bars,
+        n_syms: n_syms,
+        initial_cash: init_cash,
+        final_equity: final_eq,
+        timestamps: m.timestamps.clone(),
+        equity_curve: eq_curve,
+        cash_curve: cash_curve,
+        trades: trades,
+        fills: fills,
+        metrics: metrics,
+    }
+}

@@ -1,0 +1,126 @@
+{
+  "schema_version": "1.0",
+  "id": "tradfi_hrp_htf_optimizer",
+  "name": "TradFi · HRP + HTF Regime",
+  "description": "Declarative AST switching on native weekly HTF regime (htf(\"1w\", close(\"SPY\") > sma(close(\"SPY\"), 20))) into Hierarchical Risk Parity across 6 ETFs (SPY, QQQ, EFA, TLT, GLD, SHY) or defensive Minimum-Variance (TLT, GLD, SHY) with Ledoit-Wolf shrinkage and monthly rebalance.",
+  "timeframe": "1d",
+  "annualization_bars": 252.0,
+  "initial_equity": 100000.0,
+  "quote_currency": "USD",
+  "rebalance_every_bars": 21,
+  "fill_timing": "next_open",
+  "slippage_bps": 1.5,
+  "sleeves": [
+    {
+      "id": "hrp_htf_core",
+      "name": "HTF Regime HRP / MinVar",
+      "kind": "custom",
+      "asset_class": "etf",
+      "symbols": ["SPY", "QQQ", "EFA", "TLT", "GLD", "SHY"],
+      "weight_frac": 1.0,
+      "enabled": true,
+      "params": [
+        { "key": "lookback_bars", "value": 60.0 }
+      ]
+    }
+  ],
+  "root": {
+    "IfElse": {
+      "node_id": "spy_htf_1w_regime",
+      "lhs": {
+        "Expr": {
+          "expr": {
+            "Htf": {
+              "timeframe": "1w",
+              "expr": {
+                "Compare": {
+                  "op": "gt",
+                  "lhs": { "Field": { "symbol": "SPY", "field": "close" } },
+                  "rhs": {
+                    "Rolling": {
+                      "func": "sma",
+                      "x": { "Field": { "symbol": "SPY", "field": "close" } },
+                      "period": 20,
+                      "compat": "standard"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "op": "Gt",
+      "rhs": { "Constant": { "value": 0.5 } },
+      "hysteresis_pct": 0.0,
+      "true_label": "risk_on",
+      "false_label": "defensive",
+      "then_branch": [
+        {
+          "Group": {
+            "id": "etf_hrp",
+            "weighting": "Hrp",
+            "children": [
+              { "Asset": { "symbol": "SPY", "is_perp": false, "leverage": 1.0, "side_sign": 1.0 } },
+              { "Asset": { "symbol": "QQQ", "is_perp": false, "leverage": 1.0, "side_sign": 1.0 } },
+              { "Asset": { "symbol": "EFA", "is_perp": false, "leverage": 1.0, "side_sign": 1.0 } },
+              { "Asset": { "symbol": "TLT", "is_perp": false, "leverage": 1.0, "side_sign": 1.0 } },
+              { "Asset": { "symbol": "GLD", "is_perp": false, "leverage": 1.0, "side_sign": 1.0 } },
+              { "Asset": { "symbol": "SHY", "is_perp": false, "leverage": 1.0, "side_sign": 1.0 } }
+            ],
+            "fixed_weights": [],
+            "vol_lookback": 60
+          }
+        }
+      ],
+      "else_branch": [
+        {
+          "Group": {
+            "id": "def_minvar",
+            "weighting": "MinVariance",
+            "children": [
+              { "Asset": { "symbol": "TLT", "is_perp": false, "leverage": 1.0, "side_sign": 1.0 } },
+              { "Asset": { "symbol": "GLD", "is_perp": false, "leverage": 1.0, "side_sign": 1.0 } },
+              { "Asset": { "symbol": "SHY", "is_perp": false, "leverage": 1.0, "side_sign": 1.0 } }
+            ],
+            "fixed_weights": [],
+            "vol_lookback": 60
+          }
+        }
+      ]
+    }
+  },
+  "risk": {
+    "max_gross_leverage": 1.00,
+    "max_net_leverage": 1.00,
+    "max_symbol_weight_frac": 0.65,
+    "max_sleeve_weight_frac": 1.00,
+    "target_annual_vol_frac": 0.0,
+    "vol_lookback_bars": 20,
+    "max_drawdown_halt_frac": 0.25,
+    "drawdown_throttle_start_frac": 0.12,
+    "drawdown_throttle_min_scale": 0.50,
+    "max_turnover_frac_per_bar": 0.60,
+    "min_trade_notional": 100.0,
+    "margin_ratio_floor": 1.00,
+    "min_liq_buffer_frac": 0.50,
+    "drift_deadband_frac": 0.015,
+    "kill_switch": false
+  },
+  "venues": [
+    { "symbol": "SPY", "venue": "us_etf", "asset_class": "etf", "allow_short": false, "tick_size": 0.01, "lot_size": 1.0, "min_qty": 1.0, "min_notional": 10.0, "maker_fee_bps": 0.5, "taker_fee_bps": 1.0, "max_leverage": 1.0, "funding_interval_hours": 0, "maintenance_margin_rate": 0.0 },
+    { "symbol": "QQQ", "venue": "us_etf", "asset_class": "etf", "allow_short": false, "tick_size": 0.01, "lot_size": 1.0, "min_qty": 1.0, "min_notional": 10.0, "maker_fee_bps": 0.5, "taker_fee_bps": 1.0, "max_leverage": 1.0, "funding_interval_hours": 0, "maintenance_margin_rate": 0.0 },
+    { "symbol": "EFA", "venue": "us_etf", "asset_class": "etf", "allow_short": false, "tick_size": 0.01, "lot_size": 1.0, "min_qty": 1.0, "min_notional": 10.0, "maker_fee_bps": 0.5, "taker_fee_bps": 1.0, "max_leverage": 1.0, "funding_interval_hours": 0, "maintenance_margin_rate": 0.0 },
+    { "symbol": "TLT", "venue": "us_etf", "asset_class": "etf", "allow_short": false, "tick_size": 0.01, "lot_size": 1.0, "min_qty": 1.0, "min_notional": 10.0, "maker_fee_bps": 0.5, "taker_fee_bps": 1.0, "max_leverage": 1.0, "funding_interval_hours": 0, "maintenance_margin_rate": 0.0 },
+    { "symbol": "GLD", "venue": "us_etf", "asset_class": "etf", "allow_short": false, "tick_size": 0.01, "lot_size": 1.0, "min_qty": 1.0, "min_notional": 10.0, "maker_fee_bps": 0.5, "taker_fee_bps": 1.0, "max_leverage": 1.0, "funding_interval_hours": 0, "maintenance_margin_rate": 0.0 },
+    { "symbol": "SHY", "venue": "us_etf", "asset_class": "etf", "allow_short": false, "tick_size": 0.01, "lot_size": 1.0, "min_qty": 1.0, "min_notional": 10.0, "maker_fee_bps": 0.5, "taker_fee_bps": 1.0, "max_leverage": 1.0, "funding_interval_hours": 0, "maintenance_margin_rate": 0.0 }
+  ],
+  "mcpt": {
+    "method": "bar_return_perm",
+    "metric": "sharpe",
+    "seed": 20260606,
+    "permutations": 200,
+    "block_size": 5,
+    "alpha": 0.05
+  }
+}

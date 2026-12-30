@@ -868,14 +868,41 @@ fn eval_expr_memo(m: MarketView, expr: vagus_signals.Expr, mut memo: Map<str, va
                 vagus_signals.series_rocp(xs, period)
             } else if (func == "sum") {
                 vagus_signals.series_sum(xs, period)
+            } else if (func == "dema") {
+                vagus_signals.series_dema(xs, period)
+            } else if (func == "tema") {
+                vagus_signals.series_tema(xs, period)
+            } else if (func == "kama") {
+                vagus_signals.series_kama(xs, period)
+            } else if (func == "midpoint") {
+                vagus_signals.series_midpoint(xs, period)
+            } else if (func == "cmo") {
+                vagus_signals.series_cmo(xs, period)
+            } else if (func == "mom") {
+                vagus_signals.series_mom(xs, period)
+            } else if (func == "trix") {
+                vagus_signals.series_trix(xs, period)
+            } else if (func == "linearreg") {
+                vagus_signals.series_linearreg(xs, period)
+            } else if (func == "linearreg_slope") {
+                vagus_signals.series_linearreg_slope(xs, period)
+            } else if (func == "linearreg_r2") {
+                vagus_signals.series_linearreg_r2(xs, period)
             } else {
                 vagus_signals.signal_series_empty(n)
             }
         },
         .Macd { x, fast, slow, signal, output } => {
             let xs = eval_expr_memo(m, x, mut memo)
-            let (mc, sg, hs) = vagus_signals.series_macd(xs, fast, slow, signal)
-            if (output == "signal") { sg } else if (output == "hist") { hs } else { mc }
+            if (output == "ppo") {
+                vagus_signals.series_ppo(xs, fast, slow)
+            } else if (output == "stochrsi_k" || output == "stochrsi_d") {
+                let (fk, fd) = vagus_signals.series_stochrsi(xs, fast, slow, signal)
+                if (output == "stochrsi_d") { fd } else { fk }
+            } else {
+                let (mc, sg, hs) = vagus_signals.series_macd(xs, fast, slow, signal)
+                if (output == "signal") { sg } else if (output == "hist") { hs } else { mc }
+            }
         },
         .Bbands { x, period, nbdevup, nbdevdn, output } => {
             let xs = eval_expr_memo(m, x, mut memo)
@@ -888,6 +915,7 @@ fn eval_expr_memo(m: MarketView, expr: vagus_signals.Expr, mut memo: Map<str, va
                 return vagus_signals.signal_series_empty(n)
             }
             let base = si * n
+            let os = m.opens[base..(base + n)]
             let hs = m.highs[base..(base + n)]
             let ls = m.lows[base..(base + n)]
             let cs = m.closes[base..(base + n)]
@@ -913,13 +941,155 @@ fn eval_expr_memo(m: MarketView, expr: vagus_signals.Expr, mut memo: Map<str, va
             } else if (func == "supertrend") {
                 let (ln, dr) = vagus_signals.ohlcv_supertrend(hs, ls, cs, valid.view_of(), period, mult)
                 if (output == "dir") { dr } else { ln }
+            } else if (func == "midprice") {
+                vagus_signals.ohlcv_midprice(hs, ls, valid.view_of(), period)
+            } else if (func == "sar") {
+                let max_af = if (period > 0) { period.to_f64() / 1000.0 } else { 0.20 }
+                vagus_signals.ohlcv_sar(hs, ls, valid.view_of(), mult, max_af)
+            } else if (func == "cci") {
+                vagus_signals.ohlcv_cci(hs, ls, cs, valid.view_of(), period)
+            } else if (func == "willr") {
+                vagus_signals.ohlcv_willr(hs, ls, cs, valid.view_of(), period)
+            } else if (func == "mfi") {
+                vagus_signals.ohlcv_mfi(hs, ls, cs, vs, valid.view_of(), period)
+            } else if (func == "ultosc") {
+                vagus_signals.ohlcv_ultosc(hs, ls, cs, valid.view_of(), period, param2, param3)
+            } else if (func == "aroon") {
+                let (up_s, dn_s, osc_s) = vagus_signals.ohlcv_aroon(hs, ls, valid.view_of(), period)
+                if (output == "up") { up_s } else if (output == "down") { dn_s } else { osc_s }
+            } else if (func == "bop") {
+                vagus_signals.ohlcv_bop(os, hs, ls, cs, valid.view_of())
+            } else if (func == "ad") {
+                vagus_signals.ohlcv_ad(hs, ls, cs, vs, valid.view_of())
+            } else if (func == "adosc") {
+                vagus_signals.ohlcv_adosc(hs, ls, cs, vs, valid.view_of(), period, param2)
+            } else if (func == "cmf") {
+                vagus_signals.ohlcv_cmf(hs, ls, cs, vs, valid.view_of(), period)
+            } else if (func == "natr") {
+                vagus_signals.ohlcv_natr(hs, ls, cs, valid.view_of(), period)
+            } else if (func == "keltner") {
+                let (up_s, mid_s, lo_s) = vagus_signals.ohlcv_keltner(hs, ls, cs, valid.view_of(), period, mult)
+                if (output == "upper") { up_s } else if (output == "lower") { lo_s } else { mid_s }
             } else {
                 vagus_signals.signal_series_empty(n)
+            }
+        },
+        .BinaryRolling { func, lhs, rhs, period } => {
+            let ls = eval_expr_memo(m, lhs, mut memo)
+            let rs = eval_expr_memo(m, rhs, mut memo)
+            if (func == "correl") {
+                vagus_signals.series_correl(ls, rs, period)
+            } else if (func == "beta") {
+                vagus_signals.series_beta(ls, rs, period)
+            } else if (func == "cov") {
+                vagus_signals.series_cov(ls, rs, period)
+            } else {
+                vagus_signals.signal_series_empty(n)
+            }
+        },
+        .Htf { timeframe, expr: inner } => {
+            let htf_m = resample_market_view(m, timeframe)
+            if (htf_m.n_bars == 0) {
+                vagus_signals.signal_series_empty(n)
+            } else {
+                let htf_res = eval_expr(htf_m, inner)
+                let gate_ts: Vec<i64> = Vec.with_capacity(htf_m.n_bars)
+                for j in 0u64..htf_m.n_bars {
+                    let cts = htf_m.timestamps[j]
+                    let bend = htf_bucket_end_ns(cts - 1, timeframe)
+                    gate_ts.push(if (bend > cts) { bend } else { cts })
+                }
+                let (vals, oks) = vagus_core.align_htf_causal(
+                    m.timestamps.view_of(),
+                    gate_ts.view_of(),
+                    htf_res.values.view_of(),
+                    htf_res.valid.view_of(),
+                )
+                vagus_signals.SignalSeries { values: vals, valid: oks }
             }
         },
     }
     memo.insert(key, vagus_signals.SignalSeries { values: res.values.clone(), valid: res.valid.clone() })
     res
+}
+
+fn htf_bucket_end_ns(sample_ts_ns: i64, target_tf: str) -> i64 {
+    let week_ns = vagus_core.NS_PER_DAY * 7
+    if (target_tf == "1w" || target_tf == "1W") {
+        let monday_epoch = vagus_core.NS_PER_DAY * 4
+        let shifted = sample_ts_ns - monday_epoch
+        let k = if (shifted >= 0) {
+            shifted / week_ns
+        } else {
+            (shifted - week_ns + 1) / week_ns
+        }
+        monday_epoch + (k + 1) * week_ns
+    } else {
+        let step_u = vagus_core.timeframe_ns(target_tf)
+        let step = if (step_u == 0) { vagus_core.NS_PER_DAY } else { step_u.to_i64() }
+        let k = if (sample_ts_ns >= 0) {
+            sample_ts_ns / step
+        } else {
+            (sample_ts_ns - step + 1) / step
+        }
+        (k + 1) * step
+    }
+}
+
+fn resample_market_view(m: MarketView, target_tf: str) -> MarketView {
+    let n = m.n_bars
+    if (n == 0 || m.n_syms == 0) {
+        return build_market_view([])
+    }
+    let step: i64 = if (n >= 2 && m.timestamps[1] > m.timestamps[0]) {
+        m.timestamps[1] - m.timestamps[0]
+    } else {
+        vagus_core.NS_PER_DAY
+    }
+    let htf_list: Vec<vagus_core.BarSeries> = []
+    for s in 0u64..m.n_syms {
+        let base = s * n
+        let bars: Vec<vagus_core.Bar> = []
+        for t in 0u64..n {
+            let c = m.closes[base + t]
+            if (c <= 0.0) { continue }
+            let cts = m.timestamps[t]
+            let ots = if (t > 0) { m.timestamps[t - 1] } else { cts - step }
+            bars.push(vagus_core.Bar {
+                open_ts_ns: ots,
+                close_ts_ns: cts,
+                open: m.opens[base + t],
+                high: m.highs[base + t],
+                low: m.lows[base + t],
+                close: c,
+                volume: m.volumes[base + t],
+                funding_rate_bps: m.fundings[base + t],
+            })
+        }
+        let ser = vagus_core.BarSeries {
+            symbol: m.symbols[s].clone(),
+            asset_class: "",
+            timeframe: "",
+            bars: bars,
+        }
+        htf_list.push(vagus_core.resample_bars(ser, target_tf))
+    }
+    let htf_m = build_market_view(htf_list.view_of())
+    if (m.n_ext > 0 && htf_m.n_bars > 0) {
+        let ext_list: Vec<vagus_core.ExternalSeries> = []
+        for e in 0u64..m.n_ext {
+            let base = e * n
+            let ev: Vec<f64> = Vec.with_capacity(n)
+            for t in 0u64..n { ev.push(m.ext_values[base + t]) }
+            ext_list.push(vagus_core.ExternalSeries {
+                name: m.ext_names[e].clone(),
+                timestamps: m.timestamps.clone(),
+                values: ev,
+            })
+        }
+        attach_external_series(mut htf_m, ext_list.view_of())
+    }
+    htf_m
 }
 
 pub fn eval_expr(m: MarketView, expr: vagus_signals.Expr) -> vagus_signals.SignalSeries {
@@ -943,12 +1113,33 @@ fn ensure_ret_vol_cached(mut cache: IndicatorCache, m: MarketView, s: u64, perio
     }
 }
 
+fn is_bool_expr(e: vagus_signals.Expr) -> bool {
+    match e {
+        .Compare { op: _, lhs: _, rhs: _ } => true,
+        .BoolOp { op: _, lhs: _, rhs: _ } => true,
+        _ => false,
+    }
+}
+
+fn compile_symbol_expr(raw: str, sym: str) -> Option<vagus_signals.Expr> {
+    let trimmed = raw.trim()
+    if (trimmed.is_empty()) { return .None }
+    let parsed = if (trimmed.starts_with("{")) {
+        try vagus_signals.decode_expr(trimmed)
+    } else {
+        try vagus_signals.parse_expr_formula(trimmed)
+    }
+    let .Ok(base) = parsed else { return .None }
+    let e1 = vagus_signals.substitute_expr_symbol(base, "$$SYM", sym)
+    .Some(vagus_signals.substitute_expr_symbol(e1, "SELF", sym))
+}
+
 fn populate_cache_for_node(mut cache: IndicatorCache, m: MarketView, node: StrategyNode) {
     match node {
         .Cash => {},
         .Asset { symbol: _, is_perp: _, leverage: _, side_sign: _ } => {},
         .Group { id: _, weighting, children, fixed_weights: _, vol_lookback } => {
-            if (weighting == .InverseVol || weighting == .RiskParity) {
+            if (weighting == .InverseVol || weighting == .RiskParity || weighting == .MinVariance || weighting == .MeanVariance || weighting == .Hrp) {
                 let lb = if (vol_lookback < 2) { 20 } else { vol_lookback }
                 for s in 0u64..m.n_syms {
                     ensure_ret_vol_cached(mut cache, m, s, lb)
@@ -969,20 +1160,40 @@ fn populate_cache_for_node(mut cache: IndicatorCache, m: MarketView, node: Strat
             for ch in active_branch { populate_cache_for_node(mut cache, m, ch) }
             for ch in park_branch { populate_cache_for_node(mut cache, m, ch) }
         },
-        .FilterRank { node_id: _, universe, filter_metric, filter_min: _, rank_metric, mode: _, top_k: _, rank_buffer_mult: _, gross_exposure: _, max_asset_weight: _, weight_inertia: _, lookback, fallback_symbol: _, bottom_k: _, net_bias_frac: _, inverse_vol } => {
+        .FilterRank { node_id, universe, filter_metric, filter_min: _, rank_metric, mode: _, top_k: _, rank_buffer_mult: _, gross_exposure: _, max_asset_weight: _, weight_inertia: _, lookback, fallback_symbol: _, bottom_k: _, net_bias_frac: _, inverse_vol, rank_expr, filter_expr } => {
             let lb = if (lookback < 2) { 2 } else { lookback }
+            let has_rank_expr = !rank_expr.trim().is_empty()
+            let has_filter_expr = !filter_expr.trim().is_empty()
             for sym in universe {
                 if (is_cash_symbol(sym)) { continue }
                 let .Some(si) = cache_sym_lookup(cache, sym) else { continue }
-                if (rank_metric == "sharpe" || rank_metric == "risk_adj_mom" || rank_metric == "inv_vol" || inverse_vol) {
+                if (inverse_vol || (!has_rank_expr && (rank_metric == "sharpe" || rank_metric == "risk_adj_mom" || rank_metric == "inv_vol"))) {
                     ensure_ret_vol_cached(mut cache, m, si, lb)
                 }
-                if (rank_metric == "rsi") {
+                if (has_rank_expr) {
+                    let rk = "fr_r:${node_id}:${sym}"
+                    if (!cache.series.contains(rk)) {
+                        if (compile_symbol_expr(rank_expr, sym) is .Some(ex)) {
+                            let ss = eval_expr(m, ex)
+                            cache.series.insert(rk, CachedSeries { values: ss.values, valid: ss.valid })
+                        }
+                    }
+                } else if (rank_metric == "rsi") {
                     ensure_ind_cached(mut cache, m, .Rsi { symbol: sym.clone(), period: lb })
                 } else if (rank_metric == "donchian") {
                     ensure_ind_cached(mut cache, m, .DonchianPos { symbol: sym.clone(), period: lb })
                 }
-                if (filter_metric.enabled) {
+                if (has_filter_expr) {
+                    let fkn = "fr_f:${node_id}:${sym}"
+                    let fkb = "fr_fb:${node_id}:${sym}"
+                    if (!cache.series.contains(fkn) && !cache.series.contains(fkb)) {
+                        if (compile_symbol_expr(filter_expr, sym) is .Some(fx)) {
+                            let ss = eval_expr(m, fx)
+                            let target_k = if (is_bool_expr(fx)) { fkb } else { fkn }
+                            cache.series.insert(target_k, CachedSeries { values: ss.values, valid: ss.valid })
+                        }
+                    }
+                } else if (filter_metric.enabled) {
                     let flb = if (filter_metric.period < 2) { 2 } else { filter_metric.period }
                     if (filter_metric.metric == "sharpe" || filter_metric.metric == "risk_adj_mom" || filter_metric.metric == "inv_vol") {
                         ensure_ret_vol_cached(mut cache, m, si, flb)
@@ -1213,6 +1424,50 @@ pub fn eval_node_at_cached(
                         sum_cw += iv
                     }
                 },
+                .MinVariance | .MeanVariance | .Hrp => {
+                    let start_t: u64 = if (t > lb) { t - lb + 1 } else { 1 }
+                    if (t < 3 || start_t > t) {
+                        for ci in 0u64..k {
+                            raw_w[ci] = 1.0 / k.to_f64()
+                            sum_cw += raw_w[ci]
+                        }
+                    } else {
+                        let ret_mat: Vec<Vec<f64>> = Vec.with_capacity(k)
+                        let mu_vec: Vec<f64> = Vec.with_capacity(k)
+                        for ci in 0u64..k {
+                            let row: Vec<f64> = Vec.with_capacity(t + 1 - start_t)
+                            let sum_r = 0.0
+                            let w_ci = child_outs[ci].weights.view_of()
+                            for tau in start_t..=t {
+                                let pr = 0.0
+                                for si in 0u64..n {
+                                    let ws = w_ci[si]
+                                    if (vagus_core.abs_f64(ws) <= 1e-12) { continue }
+                                    let p0 = market_close(m, si, tau - 1)
+                                    let p1 = market_close(m, si, tau)
+                                    if (p0 > 0.0 && p1 > 0.0) {
+                                        pr += ws * ((p1 - p0) / p0)
+                                    }
+                                }
+                                row.push(pr)
+                                sum_r += pr
+                            }
+                            mu_vec.push(if (row.is_empty()) { 0.0 } else { sum_r / row.len().to_f64() })
+                            ret_mat.push(row)
+                        }
+                        let cov = vagus_risk.estimate_shrunk_cov(ret_mat.view_of())
+                        let opt_w = match weighting {
+                            .MinVariance => vagus_risk.optimize_min_variance(cov.view_of(), 1.0),
+                            .MeanVariance => vagus_risk.optimize_mean_variance(mu_vec.view_of(), cov.view_of(), 2.0, 1.0),
+                            _ => vagus_risk.optimize_hrp(cov.view_of(), 1.0),
+                        }
+                        for ci in 0u64..k {
+                            let wv = if (ci < opt_w.len()) { vagus_core.max_f64(opt_w[ci], 0.0) } else { 0.0 }
+                            raw_w[ci] = wv
+                            sum_cw += wv
+                        }
+                    }
+                },
             }
 
             let label = "group"
@@ -1273,16 +1528,30 @@ pub fn eval_node_at_cached(
             let lbl = if (scale >= 0.75) { "risk_on" } else if (scale >= 0.25) { "scaled" } else { "parked" }
             EvalOutput { weights: zeros, regime_label: lbl }
         },
-        .FilterRank { node_id, universe, filter_metric, filter_min, rank_metric, mode, top_k, rank_buffer_mult, gross_exposure, max_asset_weight, weight_inertia, lookback, fallback_symbol, bottom_k, net_bias_frac, inverse_vol } => {
+        .FilterRank { node_id, universe, filter_metric, filter_min, rank_metric, mode, top_k, rank_buffer_mult, gross_exposure, max_asset_weight, weight_inertia, lookback, fallback_symbol, bottom_k, net_bias_frac, inverse_vol, rank_expr, filter_expr } => {
             let cand_syms: Vec<str> = []
             let cand_scores: Vec<f64> = []
             let cand_indices: Vec<u64> = []
+            let has_rank_expr = !rank_expr.trim().is_empty()
+            let has_filter_expr = !filter_expr.trim().is_empty()
 
             for sym in universe {
                 if (is_cash_symbol(sym)) { continue }
                 let .Some(si) = cache_sym_lookup(cache, sym) else { continue }
                 if (market_close(m, si, t) <= 0.0) { continue }
-                if (filter_metric.enabled) {
+                if (has_filter_expr) {
+                    let fkb = "fr_fb:${node_id}:${sym}"
+                    let fkn = "fr_f:${node_id}:${sym}"
+                    if (cache.series.get_view(fkb) is .Some(fcs)) {
+                        if (t >= fcs.valid.len() || !fcs.valid[t]) { continue }
+                        let pass = if (filter_min == 0.0) { fcs.values[t] > 0.5 } else { fcs.values[t] >= filter_min }
+                        if (!pass) { continue }
+                    } else if (cache.series.get_view(fkn) is .Some(fcs)) {
+                        if (t >= fcs.valid.len() || !fcs.valid[t] || fcs.values[t] < filter_min) { continue }
+                    } else {
+                        continue
+                    }
+                } else if (filter_metric.enabled) {
                     let fv = rank_score_cached(cache, m, si, t, filter_metric.metric, filter_metric.period)
                     if (fv is .Some(v)) {
                         if (v < filter_min) { continue }
@@ -1290,7 +1559,17 @@ pub fn eval_node_at_cached(
                         continue
                     }
                 }
-                if (rank_score_cached(cache, m, si, t, rank_metric, lookback) is .Some(sc)) {
+                let sc_opt: Option<f64> = if (has_rank_expr) {
+                    let rk = "fr_r:${node_id}:${sym}"
+                    if (cache.series.get_view(rk) is .Some(rcs)) {
+                        if (t < rcs.valid.len() && rcs.valid[t]) { .Some(rcs.values[t]) } else { .None }
+                    } else {
+                        .None
+                    }
+                } else {
+                    rank_score_cached(cache, m, si, t, rank_metric, lookback)
+                }
+                if (sc_opt is .Some(sc)) {
                     cand_syms.push(sym.clone())
                     cand_scores.push(sc)
                     cand_indices.push(si)

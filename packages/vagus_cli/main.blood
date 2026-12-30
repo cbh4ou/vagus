@@ -331,12 +331,13 @@ fn print_usage() needs { std.sys.Stdio } {
     let _o2 = outln("  vagus version")
     let _o3 = outln("  vagus run <strategy.json> --data <file.{jsonl,json,csv}> [--external <file>] [--out <dir>] [--permutations <N>] [--workers <W>] [--seed <S>] [--account <file.json>] [--save-db <path>]")
     let _o4 = outln("  vagus plan <strategy.json> --data <file.{jsonl,json,csv}> --account <account.json> [--venue <venue.json>] [--kill-switch]")
-    let _o5 = outln("  vagus verify <strategy.json> --data <file.{jsonl,json,csv}> [--external <file>] [--permutations <N>] [--seed <S>]")
-    let _o5b = outln("  vagus audit <strategy.json> --data <file.{jsonl,json,csv}> --checks <checks.json> [--external <file>]")
+    let _o5 = outln("  vagus verify <strategy.json> --data <file.{jsonl,json,csv}> [--external <file>] [--ext-perm <lockstep|circular_shift|independent>] [--permutations <N>] [--seed <S>]")
+    let _o5b = outln("  vagus audit <strategy.json> --data <file.{jsonl,json,csv}> --checks <checks.json> [--external <file>] [--ext-perm <lockstep|circular_shift|independent>]")
     let _o6 = outln("  vagus bench <strategy.json> --data <file.{jsonl,json,csv}> [--external <file>] [--permutations 500] [--runs 5] [--workers <W>] [--seed <S>]")
     let _o7 = outln("  vagus sweep <strategy.json> --data <file.{jsonl,json,csv}> --param <key=v1,v2,...> [--external <file>] [--metric sharpe]")
     let _o8 = outln("  vagus wfo <strategy.json> --data <file.{jsonl,json,csv}> --param <key=v1,v2,...> [--external <file>] [--train 500 --test 180 --step 180] [--metric sharpe]")
-    let _o8b = outln("  vagus eval-expr (<request.json> | - | --expr <json>)")
+    let _o8b = outln("  vagus eval-expr (<request.json> | - | --expr <json> | --formula \"<expr>\" --data <file> [--external <file>] [--name <label>])  # supports TA-Lib, correl/beta/cov, htf(\"1w\", ...)")
+    let _o8c = outln("  vagus optimize --data <file.{jsonl,json,csv}> [--method hrp|min_variance|mean_variance] [--lookback 60] [--max-weight 1.0] [--risk-aversion 2.0]")
     let _o9 = outln("  vagus history <db>")
     let _oa = outln("  vagus tui <strategy.json> --data <file.{jsonl,json,csv}> [--external <file>] [--snapshot] [--permutations <N>] [--workers <W>]")
     let _ob = outln("  vagus serve [--host 127.0.0.1] [--port 8787] [--studio examples/studio/web] [--presets examples/presets] [--data examples/data]")
@@ -563,6 +564,7 @@ fn cmd_verify(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     let strat_path = args[1]
     let data_path = ""
     let ext_path = ""
+    let ext_perm = "lockstep"
     let perms: u64 = 100
     let seed: u64 = 20260101
     let i: u64 = 2
@@ -571,6 +573,7 @@ fn cmd_verify(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         let a = args[i]
         if (a == "--data" && i + 1 < args.len()) { data_path = args[i + 1]; i += 2; continue }
         if (a == "--external" && i + 1 < args.len()) { ext_path = args[i + 1]; i += 2; continue }
+        if (a == "--ext-perm" && i + 1 < args.len()) { ext_perm = args[i + 1].clone(); i += 2; continue }
         if (a == "--permutations" && i + 1 < args.len()) { perms = parse_u64_or(args[i + 1], 100); i += 2; continue }
         if (a == "--seed" && i + 1 < args.len()) { seed = parse_u64_or(args[i + 1], 20260101); i += 2; continue }
         i += 1
@@ -593,9 +596,9 @@ fn cmd_verify(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
 
         let mc_cfg = vagus_report.parse_mcpt_config_flex(strat_text)
         let root = vagus_engine.compile_strategy_spec(spec)
-        let mr = vagus_stats.run_is_mcpt_mv(spec, root, market, perms, seed, mc_cfg.block_size, mc_cfg.metric, mc_cfg.alpha)
+        let mr = vagus_stats.run_is_mcpt_mode_mv(spec, root, market, perms, seed, mc_cfg.block_size, mc_cfg.metric, mc_cfg.alpha, ext_perm)
         let verdict = prefix_ok
-        let _ok = outln("{\"strategy_id\":\"${vagus_report.json_escape(spec.id)}\",\"prefix_invariant\":${prefix_ok},\"cuts_checked\":${cuts_checked},\"mismatch_bar\":${mismatch_at},\"mcpt_p_value\":${vagus_report.fmt_fixed(mr.p_value, 4)},\"mcpt_deflated_sharpe\":${vagus_report.fmt_fixed(mr.deflated_sharpe, 4)},\"mcpt_passed\":${mr.passed},\"verified\":${verdict}}")
+        let _ok = outln("{\"strategy_id\":\"${vagus_report.json_escape(spec.id)}\",\"prefix_invariant\":${prefix_ok},\"cuts_checked\":${cuts_checked},\"mismatch_bar\":${mismatch_at},\"ext_perm_mode\":\"${vagus_report.json_escape(ext_perm)}\",\"mcpt_p_value\":${vagus_report.fmt_fixed(mr.p_value, 4)},\"mcpt_deflated_sharpe\":${vagus_report.fmt_fixed(mr.deflated_sharpe, 4)},\"mcpt_passed\":${mr.passed},\"verified\":${verdict}}")
         if (verdict) { 0u8 } else { 1u8 }
     } catch {
         e => report_core_err(e),
@@ -604,12 +607,13 @@ fn cmd_verify(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
 
 fn cmd_audit(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     if (args.len() < 2) {
-        errln("usage: vagus audit <strategy.json> --data <file.{jsonl,json,csv}> --checks <checks.json> [--external <file>]")
+        errln("usage: vagus audit <strategy.json> --data <file.{jsonl,json,csv}> --checks <checks.json> [--external <file>] [--ext-perm <lockstep|circular_shift|independent>]")
         return 2u8
     }
     let strat_path = args[1]
     let data_path = ""
     let ext_path = ""
+    let ext_perm = "lockstep"
     let checks_path = ""
     let i: u64 = 2
     loop {
@@ -617,6 +621,7 @@ fn cmd_audit(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         let a = args[i]
         if (a == "--data" && i + 1 < args.len()) { data_path = args[i + 1]; i += 2; continue }
         if (a == "--external" && i + 1 < args.len()) { ext_path = args[i + 1]; i += 2; continue }
+        if (a == "--ext-perm" && i + 1 < args.len()) { ext_perm = args[i + 1].clone(); i += 2; continue }
         if (a == "--checks" && i + 1 < args.len()) { checks_path = args[i + 1]; i += 2; continue }
         i += 1
     }
@@ -632,6 +637,13 @@ fn cmd_audit(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         let checks_text = read_text(checks_path)?
         let checks: Vec<vagus_audit.AuditCheckSpec> = std.json.decode<Vec<vagus_audit.AuditCheckSpec>>(checks_text) catch {
             std.json.Bad { .. } => fail vagus_core.CoreError.BadJson { msg: "invalid checks JSON array" },
+        }
+        if (ext_perm != "lockstep") {
+            for ci in 0u64..checks.len() {
+                if (checks[ci].kind == "permutation" && checks[ci].ext_perm_mode == "lockstep") {
+                    checks[ci].ext_perm_mode = ext_perm.clone()
+                }
+            }
         }
         let rep = vagus_audit.run_audit_mv(spec, market, checks.view_of())
         let _ok = outln(std.json.encode(rep))
@@ -896,10 +908,39 @@ fn cmd_serve(args: [str]) -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Fs, st
 
 fn cmd_eval_expr(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     if (args.len() < 2) {
-        errln("usage: vagus eval-expr (<request.json> | - | --expr <json>)")
+        errln("usage: vagus eval-expr (<request.json> | - | --expr <json> | --formula \"<expr>\" --data <file> [--external <file>] [--name <label>])")
         return 2u8
     }
-    let req = if (args[1] == "--expr") {
+    let req = if (args[1] == "--formula") {
+        let formula = ""
+        let data_path = ""
+        let ext_path = ""
+        let label = "formula"
+        let i: u64 = 1
+        loop {
+            if (i >= args.len()) { break }
+            let a = args[i]
+            if (a == "--formula" && i + 1 < args.len()) { formula = args[i + 1].clone(); i += 2; continue }
+            if (a == "--data" && i + 1 < args.len()) { data_path = args[i + 1].clone(); i += 2; continue }
+            if (a == "--external" && i + 1 < args.len()) { ext_path = args[i + 1].clone(); i += 2; continue }
+            if (a == "--name" && i + 1 < args.len()) { label = args[i + 1].clone(); i += 2; continue }
+            i += 1
+        }
+        if (formula.is_empty() || data_path.is_empty()) {
+            errln("error: --formula and --data are required")
+            return 2u8
+        }
+        try {
+            let (ds, exts) = load_dataset_with_externals_auto(data_path, "1d")?
+            if (!ext_path.is_empty()) {
+                let extra = vagus_report.parse_external_series_flex(read_text(ext_path)?)?
+                for es in extra { exts.push(es.clone()) }
+            }
+            "{\"dataset\":${vagus_core.encode_bar_series_list(ds)},\"external_series\":${std.json.encode(exts)},\"expressions\":[{\"name\":\"${vagus_report.json_escape(label)}\",\"formula\":\"${vagus_report.json_escape(formula)}\"}]}"
+        } catch {
+            e => return report_core_err(e),
+        }
+    } else if (args[1] == "--expr") {
         if (args.len() < 3) {
             errln("error: --expr requires a JSON argument")
             return 2u8
@@ -913,6 +954,38 @@ fn cmd_eval_expr(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         }
     }
     let resp = vagus_rpc.handle_eval_expr_json(req)
+    let _ok = outln(resp)
+    if (resp.contains("\"ok\":true")) { 0u8 } else { 1u8 }
+}
+
+fn cmd_optimize(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let data_path = ""
+    let method = "hrp"
+    let lookback: u64 = 60
+    let max_weight = 1.0
+    let risk_aversion = 2.0
+    let i: u64 = 1
+    loop {
+        if (i >= args.len()) { break }
+        let a = args[i]
+        if (a == "--data" && i + 1 < args.len()) { data_path = args[i + 1].clone(); i += 2; continue }
+        if (a == "--method" && i + 1 < args.len()) { method = args[i + 1].clone(); i += 2; continue }
+        if (a == "--lookback" && i + 1 < args.len()) { lookback = parse_u64_or(args[i + 1], 60); i += 2; continue }
+        if (a == "--max-weight" && i + 1 < args.len()) { max_weight = parse_f64_or(args[i + 1], 1.0); i += 2; continue }
+        if (a == "--risk-aversion" && i + 1 < args.len()) { risk_aversion = parse_f64_or(args[i + 1], 2.0); i += 2; continue }
+        i += 1
+    }
+    if (data_path.is_empty()) {
+        errln("usage: vagus optimize --data <file.{jsonl,json,csv}> [--method hrp|min_variance|mean_variance] [--lookback 60] [--max-weight 1.0] [--risk-aversion 2.0]")
+        return 2u8
+    }
+    let req = try {
+        let (ds, _exts) = load_dataset_with_externals_auto(data_path, "1d")?
+        "{\"method\":\"${vagus_report.json_escape(method)}\",\"lookback\":${lookback},\"max_weight\":${max_weight},\"risk_aversion\":${risk_aversion},\"dataset\":${vagus_core.encode_bar_series_list(ds)}}"
+    } catch {
+        e => return report_core_err(e),
+    }
+    let resp = vagus_rpc.handle_optimize_weights_json(req)
     let _ok = outln(resp)
     if (resp.contains("\"ok\":true")) { 0u8 } else { 1u8 }
 }
@@ -940,6 +1013,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Fs,
     if (cmd == "sweep") { return cmd_sweep(args.view_of()) }
     if (cmd == "wfo") { return cmd_wfo(args.view_of()) }
     if (cmd == "eval-expr") { return cmd_eval_expr(args.view_of()) }
+    if (cmd == "optimize") { return cmd_optimize(args.view_of()) }
     if (cmd == "history") { return cmd_history(args.view_of()) }
     if (cmd == "tui") { return provide { std.tasks.PoolTasks } { cmd_tui(args.view_of()) } }
     if (cmd == "serve") { return cmd_serve(args.view_of()) }

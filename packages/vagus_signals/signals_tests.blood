@@ -283,3 +283,137 @@ test "PSR, MinTRL, and empirical DSR invariants" {
     assert d_emp_hi < d_emp0
     assert d_emp_more < d_emp_hi
 }
+
+test "parse_expr_formula precedence, functions, JSON string dispatch, and symbol substitution" {
+    let e_prec = parse_expr_formula("1 + 2 * 3 - 4 / 2")?
+    assert expr_key(e_prec) == "b:sub(b:add(k:1.0,b:mul(k:2.0,k:3.0)),b:div(k:4.0,k:2.0))"
+
+    let e_paren = parse_expr_formula("(1 + 2) * 3")?
+    assert expr_key(e_paren) == "b:mul(b:add(k:1.0,k:2.0),k:3.0)"
+
+    let e_pow = parse_expr_formula("-2^3^2")?
+    assert expr_key(e_pow) == "u:neg(b:pow(k:2.0,b:pow(k:3.0,k:2.0)))"
+
+    let e_bool = parse_expr_formula("!close(\"$$SYM\") < 10 && rsi(close(\"$$SYM\"), 14) >= 50 || ext(\"VIX\") > 20")?
+    let e_sub = substitute_expr_symbol(e_bool, "$$SYM", "BTC-USD")
+    assert expr_key(e_sub).contains("f:BTC-USD:close")
+    assert expr_key(e_sub).contains("ext:VIX")
+    assert !expr_key(e_sub).contains("$$SYM")
+
+    let e_ohlcv = parse_expr_formula("atr(SELF, 14) + supertrend(SELF, 10, 2.5, \"dir\") + stoch(\"ETH-USD\", 5, 3, 3, \"slowd\")")?
+    let e_osub = substitute_expr_symbol(e_ohlcv, "SELF", "SOL-USD")
+    assert expr_key(e_osub).contains("o:atr:SOL-USD:14:")
+    assert expr_key(e_osub).contains("o:supertrend:SOL-USD:10:")
+    assert expr_key(e_osub).contains("o:stoch:ETH-USD:5:3:3:3.0:slowd")
+
+    let e_combo = parse_expr_formula("cross_above(macd(close(\"A\"), 12, 26, 9, \"macd\"), bbands(sma(close(\"A\"), 5), 20, 2, 2, \"upper\"))")?
+    assert expr_key(e_combo).contains("c:cross_above(")
+    assert expr_key(e_combo).contains("macd:12:26:9:macd(")
+    assert expr_key(e_combo).contains("bb:20:2.0:2.0:upper(")
+
+    let e_misc = parse_expr_formula("min(abs(log(sqrt(sign(shift(close(\"A\"), 2))))), max(vwap(\"A\", 10), obv(\"A\") + adx(\"A\", 14) + plus_di(\"A\", 14) - minus_di(\"A\", 14) + donchian(\"A\", 20) + trange(\"A\")))")?
+    assert expr_key(e_misc).contains("sh:2(f:A:close)")
+    assert expr_key(e_misc).contains("o:vwap:A:10:")
+    assert expr_key(e_misc).contains("o:donchian:A:20:")
+
+    // decode_expr dispatches JSON string literal to parse_expr_formula
+    let via_json_str = decode_expr("\"ema(close(\\\"BTC-USD\\\"), 10, \\\"first\\\")\"")?
+    assert expr_key(via_json_str) == "r:ema:10:first(f:BTC-USD:close)"
+
+    // JSON object format remains backward-compatible
+    let via_json_obj = decode_expr("{\"op\":\"ema\",\"period\":10,\"compat\":\"first\",\"x\":{\"op\":\"field\",\"symbol\":\"BTC-USD\",\"field\":\"close\"}}")?
+    assert expr_key(via_json_str) == expr_key(via_json_obj)
+
+    // Malformed formulas fail cleanly
+    let bad1 = try parse_expr_formula("")
+    assert bad1 is .Err(_)
+    let bad2 = try parse_expr_formula("unknown_fn(1)")
+    assert bad2 is .Err(_)
+    let bad3 = try parse_expr_formula("close(\"A\"")
+    assert bad3 is .Err(_)
+    let bad4 = try parse_expr_formula("1 +")
+    assert bad4 is .Err(_)
+}
+
+test "ta_ext overlap, momentum, volume, volatility, regression, correl/beta/cov, and HTF Expr" {
+    let n: u64 = 60
+    let os: Vec<f64> = []
+    let hs: Vec<f64> = []
+    let ls: Vec<f64> = []
+    let cs: Vec<f64> = []
+    let cs2: Vec<f64> = []
+    let vs: Vec<f64> = []
+    let okv: Vec<bool> = []
+    for i in 0u64..n {
+        let fi = i.to_f64()
+        let c = 100.0 + 0.8 * fi + 2.5 * std.f64.sin(fi * 0.35)
+        os.push(c - 0.3)
+        hs.push(c + 1.8)
+        ls.push(c - 1.5)
+        cs.push(c)
+        cs2.push(50.0 + 1.6 * fi + 5.0 * std.f64.sin(fi * 0.35)) // exactly 2x linear relation (up to shift)
+        vs.push(1000.0 + 80.0 * (i % 9).to_f64())
+        okv.push(true)
+    }
+    let s1 = SignalSeries { values: cs.clone(), valid: okv.clone() }
+    let s2 = SignalSeries { values: cs2.clone(), valid: okv.clone() }
+    let ov = os.view_of(); let hv = hs.view_of(); let lv = ls.view_of(); let cv = cs.view_of(); let vv = vs.view_of(); let ok = okv.view_of()
+
+    assert series_dema(s1, 5).valid[n - 1]
+    assert series_tema(s1, 5).valid[n - 1]
+    assert series_kama(s1, 10).valid[n - 1]
+    assert series_midpoint(s1, 5).valid[n - 1]
+    assert ohlcv_midprice(hv, lv, ok, 5).valid[n - 1]
+    assert ohlcv_sar(hv, lv, ok, 0.02, 0.20).valid[n - 1]
+    assert ohlcv_cci(hv, lv, cv, ok, 14).valid[n - 1]
+    let wr = ohlcv_willr(hv, lv, cv, ok, 14)
+    assert wr.valid[n - 1] && wr.values[n - 1] <= 0.0 && wr.values[n - 1] >= -100.0
+    let mfi = ohlcv_mfi(hv, lv, cv, vv, ok, 14)
+    assert mfi.valid[n - 1] && mfi.values[n - 1] >= 0.0 && mfi.values[n - 1] <= 100.0
+    let cmo = series_cmo(s1, 14)
+    assert cmo.valid[n - 1] && cmo.values[n - 1] >= -100.0 && cmo.values[n - 1] <= 100.0
+    assert series_mom(s1, 10).valid[n - 1]
+    assert series_trix(s1, 5).valid[n - 1]
+    assert ohlcv_ultosc(hv, lv, cv, ok, 7, 14, 28).valid[n - 1]
+    let (aup, adn, aosc) = ohlcv_aroon(hv, lv, ok, 14)
+    assert aup.valid[n - 1] && adn.valid[n - 1] && vagus_core.approx_eq(aosc.values[n - 1], aup.values[n - 1] - adn.values[n - 1], 1e-12)
+    let (srk, srd) = series_stochrsi(s1, 14, 5, 3)
+    assert srk.valid[n - 1] && srd.valid[n - 1]
+    assert series_ppo(s1, 12, 26).valid[n - 1]
+    let bop = ohlcv_bop(ov, hv, lv, cv, ok)
+    assert bop.valid[n - 1] && bop.values[n - 1] >= -1.0 && bop.values[n - 1] <= 1.0
+    assert ohlcv_ad(hv, lv, cv, vv, ok).valid[n - 1]
+    assert ohlcv_adosc(hv, lv, cv, vv, ok, 3, 10).valid[n - 1]
+    let cmf = ohlcv_cmf(hv, lv, cv, vv, ok, 20)
+    assert cmf.valid[n - 1] && cmf.values[n - 1] >= -1.0 && cmf.values[n - 1] <= 1.0
+    assert ohlcv_natr(hv, lv, cv, ok, 14).valid[n - 1]
+    let (ku, km, kl) = ohlcv_keltner(hv, lv, cv, ok, 14, 2.0)
+    assert ku.valid[n - 1] && ku.values[n - 1] > km.values[n - 1] && km.values[n - 1] > kl.values[n - 1]
+
+    // Exact linear regression, correlation == 1.0, beta == 2.0
+    assert series_linearreg(s1, 10).valid[n - 1]
+    assert series_linearreg_slope(s1, 10).valid[n - 1]
+    let r2 = series_linearreg_r2(s1, 10)
+    assert r2.valid[n - 1] && r2.values[n - 1] >= 0.0 && r2.values[n - 1] <= 1.0
+    let corr = series_correl(s2, s1, 15)
+    let beta = series_beta(s2, s1, 15)
+    let cov = series_cov(s2, s1, 15)
+    assert corr.valid[n - 1] && vagus_core.approx_eq(corr.values[n - 1], 1.0, 1e-9)
+    assert beta.valid[n - 1] && vagus_core.approx_eq(beta.values[n - 1], 2.0, 1e-9)
+    assert cov.valid[n - 1] && cov.values[n - 1] > 0.0
+
+    // Formula parser + JSON round-trip for BinaryRolling, Htf, ppo, stochrsi, and new OHLCV ops
+    let e_br = parse_expr_formula("correl(close(\"A\"), close(\"B\"), 20) + beta(close(\"A\"), close(\"B\"), 20) + cov(close(\"A\"), close(\"B\"), 20)")?
+    let e_br2 = decode_expr(encode_expr(e_br))?
+    assert expr_key(e_br) == expr_key(e_br2)
+
+    let e_htf = parse_expr_formula("htf(\"1w\", ema(close(\"$$SYM\"), 4))")?
+    let e_htf_sub = substitute_expr_symbol(e_htf, "$$SYM", "BTC-USD")
+    let e_htf_rt = decode_expr(encode_expr(e_htf_sub))?
+    assert expr_key(e_htf_sub) == expr_key(e_htf_rt) && expr_key(e_htf_rt).contains("htf:1w(")
+
+    let e_ppo = parse_expr_formula("ppo(close(\"A\"), 6, 12)")?
+    assert expr_key(e_ppo) == expr_key(decode_expr(encode_expr(e_ppo))?)
+    let e_sr = parse_expr_formula("stochrsi(close(\"A\"), 14, 5, 3, \"fastd\")")?
+    assert expr_key(e_sr) == expr_key(decode_expr(encode_expr(e_sr))?)
+}

@@ -1,9 +1,9 @@
-"""Zero-dependency Python ctypes bridge for Vagus v0.3.0 (dist/libvagus.so).
+"""Zero-dependency Python ctypes bridge for Vagus v0.6.0 (dist/libvagus.so).
 
 Follows the generated C11 ABI in dist/vagus.h and docs/binary_abi.md (VGBN v1):
   - Registers foreign threads via blood_thread_enter() / blood_thread_leave().
   - Uses caller-owned byte buffers with the two-call sizing protocol.
-  - Exposes all 24 C-ABI exports (JSON + VGBN binary columnar) plus CSV parsing.
+  - Exposes all 27 C-ABI exports (JSON + VGBN binary columnar) plus CSV parsing.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ _DEFAULT_LIB_CANDIDATES = (
     Path.cwd() / "dist" / "libvagus.so",
 )
 
-# All 21 `(in_ptr, in_len, out_ptr, out_len) -> u64` exports.
+# All 24 `(in_ptr, in_len, out_ptr, out_len) -> u64` exports.
 _BYTE_EXPORTS = (
     "vagus_validate_json",
     "vagus_run_json",
@@ -47,6 +47,9 @@ _BYTE_EXPORTS = (
     "vagus_permute_bars_json",
     "vagus_cscv_pbo_json",
     "vagus_audit_json",
+    "vagus_options_json",
+    "vagus_optimize_weights_json",
+    "vagus_run_portfolio_signals_json",
 )
 
 
@@ -305,6 +308,7 @@ class VagusClient:
         mcpt: dict[str, Any] | None = None,
         kill_switch: bool = False,
         external_series: list[dict[str, Any]] | None = None,
+        ext_perm_mode: str | None = None,
     ) -> dict[str, Any]:
         req: dict[str, Any] = {"strategy": spec, "dataset": bars, "kill_switch": kill_switch}
         if account is not None:
@@ -313,6 +317,8 @@ class VagusClient:
             req["mcpt"] = mcpt
         if external_series is not None:
             req["external_series"] = external_series
+        if ext_perm_mode is not None:
+            req["ext_perm_mode"] = ext_perm_mode
         return self._json_call("vagus_run_json", req, 2_097_152)
 
     def run_backtest_bin(
@@ -323,6 +329,7 @@ class VagusClient:
         mcpt: dict[str, Any] | None = None,
         kill_switch: bool = False,
         external_series: list[dict[str, Any]] | None = None,
+        ext_perm_mode: str | None = None,
     ) -> dict[str, Any]:
         req: dict[str, Any] = {"strategy": spec, "kill_switch": kill_switch}
         if account is not None:
@@ -331,6 +338,8 @@ class VagusClient:
             req["mcpt"] = mcpt
         if external_series is not None:
             req["external_series"] = external_series
+        if ext_perm_mode is not None:
+            req["ext_perm_mode"] = ext_perm_mode
         raw = json.dumps(req).encode("utf-8")
         return json.loads(self._call_bin(raw, vgbn_bytes, 2_097_152).decode("utf-8"))
 
@@ -487,6 +496,7 @@ class VagusClient:
         test_bars: int = 180,
         step_bars: int = 180,
         external_series: list[dict[str, Any]] | None = None,
+        ext_perm_mode: str = "lockstep",
     ) -> dict[str, Any]:
         req: dict[str, Any] = {
             "strategy": spec,
@@ -501,6 +511,7 @@ class VagusClient:
             "train_bars": train_bars,
             "test_bars": test_bars,
             "step_bars": step_bars,
+            "ext_perm_mode": ext_perm_mode,
         }
         if external_series is not None:
             req["external_series"] = external_series
@@ -614,11 +625,89 @@ class VagusClient:
         bars: list[dict[str, Any]],
         checks: list[dict[str, Any]],
         external_series: list[dict[str, Any]] | None = None,
+        ext_perm_mode: str | None = None,
     ) -> dict[str, Any]:
         req: dict[str, Any] = {"strategy": spec, "dataset": bars, "checks": checks}
         if external_series is not None:
             req["external_series"] = external_series
+        if ext_perm_mode is not None:
+            req["ext_perm_mode"] = ext_perm_mode
         return self._json_call("vagus_audit_json", req, 262_144)
+
+    def options(
+        self,
+        spot: float,
+        strike: float,
+        t_years: float,
+        rate: float = 0.0,
+        kind: str = "call",
+        vol: float | None = None,
+        market_price: float | None = None,
+    ) -> dict[str, Any]:
+        req: dict[str, Any] = {
+            "kind": kind,
+            "spot": spot,
+            "strike": strike,
+            "t_years": t_years,
+            "rate": rate,
+        }
+        if vol is not None:
+            req["vol"] = vol
+        if market_price is not None:
+            req["market_price"] = market_price
+        return self._json_call("vagus_options_json", req, 4096)
+
+    def optimize_weights(
+        self,
+        method: str = "hrp",
+        returns_matrix: list[list[float]] | None = None,
+        symbols: list[str] | None = None,
+        dataset: list[dict[str, Any]] | None = None,
+        lookback: int = 60,
+        max_weight: float = 1.0,
+        risk_aversion: float = 2.0,
+        mu: list[float] | None = None,
+    ) -> dict[str, Any]:
+        req: dict[str, Any] = {
+            "method": method,
+            "lookback": lookback,
+            "max_weight": max_weight,
+            "risk_aversion": risk_aversion,
+        }
+        if returns_matrix is not None:
+            req["returns_matrix"] = returns_matrix
+        if symbols is not None:
+            req["symbols"] = symbols
+        if dataset is not None:
+            req["dataset"] = dataset
+        if mu is not None:
+            req["mu"] = mu
+        return self._json_call("vagus_optimize_weights_json", req, 65_536)
+
+    def run_portfolio_signals(
+        self,
+        dataset: list[dict[str, Any]],
+        config: dict[str, Any] | None = None,
+        entries: Any = None,
+        exits: Any = None,
+        short_entries: Any = None,
+        short_exits: Any = None,
+        external_series: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        req: dict[str, Any] = {"dataset": dataset}
+        if config is not None:
+            req["config"] = config
+        if entries is not None:
+            req["entries"] = entries
+        if exits is not None:
+            req["exits"] = exits
+        if short_entries is not None:
+            req["short_entries"] = short_entries
+        if short_exits is not None:
+            req["short_exits"] = short_exits
+        if external_series is not None:
+            req["external_series"] = external_series
+        return self._json_call("vagus_run_portfolio_signals_json", req, 2_097_152)
 
     def plan_rebalance(
         self,

@@ -1,0 +1,678 @@
+namespace vagus_signals
+
+// Extended institutional TA-Lib & pairwise statistical indicator kernels
+// (pure Blood, caps: [], zero I/O, zero unsafe).
+
+// --- Overlap ---
+
+pub fn series_dema(s: SignalSeries, period: u64) -> SignalSeries {
+    let n = s.values.len()
+    let out = signal_series_empty(n)
+    let e1 = series_ema(s, period, true)
+    let e2 = series_ema(e1, period, true)
+    for t in 0u64..n {
+        if (e1.valid[t] && e2.valid[t]) {
+            let v = 2.0 * e1.values[t] - e2.values[t]
+            out.values[t] = v
+            out.valid[t] = vagus_core.is_finite(v)
+        }
+    }
+    out
+}
+
+pub fn series_tema(s: SignalSeries, period: u64) -> SignalSeries {
+    let n = s.values.len()
+    let out = signal_series_empty(n)
+    let e1 = series_ema(s, period, true)
+    let e2 = series_ema(e1, period, true)
+    let e3 = series_ema(e2, period, true)
+    for t in 0u64..n {
+        if (e1.valid[t] && e2.valid[t] && e3.valid[t]) {
+            let v = 3.0 * e1.values[t] - 3.0 * e2.values[t] + e3.values[t]
+            out.values[t] = v
+            out.valid[t] = vagus_core.is_finite(v)
+        }
+    }
+    out
+}
+
+pub fn series_kama(s: SignalSeries, period: u64) -> SignalSeries {
+    let n = s.values.len()
+    let out = signal_series_empty(n)
+    let p = if (period < 1) { 1 } else { period }
+    let .Some(start) = first_valid_idx(s.valid.view_of()) else { return out }
+    if (start + p >= n) { return out }
+    let fast_sc = 2.0 / 3.0
+    let slow_sc = 2.0 / 31.0
+    let beg = start + p
+    let prev = s.values[beg - 1]
+    for t in beg..n {
+        let all_ok = s.valid[t] && s.valid[t - p]
+        let vol = 0.0
+        for k in (t - p + 1)..=t {
+            if (!s.valid[k] || !s.valid[k - 1]) {
+                all_ok = false
+                break
+            }
+            vol += vagus_core.abs_f64(s.values[k] - s.values[k - 1])
+        }
+        if (!all_ok) { continue }
+        let change = vagus_core.abs_f64(s.values[t] - s.values[t - p])
+        let er = if (vol > 1e-12) { change / vol } else { 0.0 }
+        let sc = er * (fast_sc - slow_sc) + slow_sc
+        let sc2 = sc * sc
+        prev = prev + sc2 * (s.values[t] - prev)
+        out.values[t] = prev
+        out.valid[t] = vagus_core.is_finite(prev)
+    }
+    out
+}
+
+pub fn series_midpoint(s: SignalSeries, period: u64) -> SignalSeries {
+    let hi = series_max(s, period)
+    let lo = series_min(s, period)
+    let n = s.values.len()
+    let out = signal_series_empty(n)
+    for t in 0u64..n {
+        if (hi.valid[t] && lo.valid[t]) {
+            out.values[t] = 0.5 * (hi.values[t] + lo.values[t])
+            out.valid[t] = true
+        }
+    }
+    out
+}
+
+pub fn ohlcv_midprice(highs: [f64], lows: [f64], valid: [bool], period: u64) -> SignalSeries {
+    let n = highs.len()
+    let out = signal_series_empty(n)
+    let p = if (period < 1) { 1 } else { period }
+    let .Some(start) = first_valid_idx(valid) else { return out }
+    if (start + p > n) { return out }
+    for t in (start + p - 1)..n {
+        let ok = true
+        let hh = -1e300
+        let ll = 1e300
+        for k in (t + 1 - p)..=t {
+            if (!valid[k]) { ok = false; break }
+            if (highs[k] > hh) { hh = highs[k] }
+            if (lows[k] < ll) { ll = lows[k] }
+        }
+        if (ok) {
+            out.values[t] = 0.5 * (hh + ll)
+            out.valid[t] = true
+        }
+    }
+    out
+}
+
+pub fn ohlcv_sar(highs: [f64], lows: [f64], valid: [bool], accel: f64, maximum: f64) -> SignalSeries {
+    let n = highs.len()
+    let out = signal_series_empty(n)
+    let .Some(start) = first_valid_idx(valid) else { return out }
+    if (start + 1 >= n) { return out }
+    let step = if (accel > 0.0) { accel } else { 0.02 }
+    let max_af = if (maximum > step) { maximum } else { 0.20 }
+    let is_long = highs[start + 1] >= highs[start]
+    let ep = if (is_long) { highs[start + 1] } else { lows[start + 1] }
+    let sar = if (is_long) { lows[start] } else { highs[start] }
+    let af = step
+    out.values[start + 1] = sar
+    out.valid[start + 1] = valid[start + 1]
+    for t in (start + 2)..n {
+        if (!valid[t] || !valid[t - 1]) { continue }
+        let prev_sar = sar
+        sar = prev_sar + af * (ep - prev_sar)
+        if (is_long) {
+            if (lows[t - 1] < sar) { sar = lows[t - 1] }
+            if (t >= start + 2 && valid[t - 2] && lows[t - 2] < sar) { sar = lows[t - 2] }
+            if (lows[t] < sar) {
+                is_long = false
+                sar = ep
+                ep = lows[t]
+                af = step
+            } else if (highs[t] > ep) {
+                ep = highs[t]
+                af = vagus_core.min_f64(af + step, max_af)
+            }
+        } else {
+            if (highs[t - 1] > sar) { sar = highs[t - 1] }
+            if (t >= start + 2 && valid[t - 2] && highs[t - 2] > sar) { sar = highs[t - 2] }
+            if (highs[t] > sar) {
+                is_long = true
+                sar = ep
+                ep = highs[t]
+                af = step
+            } else if (lows[t] < ep) {
+                ep = lows[t]
+                af = vagus_core.min_f64(af + step, max_af)
+            }
+        }
+        out.values[t] = sar
+        out.valid[t] = vagus_core.is_finite(sar)
+    }
+    out
+}
+
+// --- Momentum ---
+
+pub fn ohlcv_cci(highs: [f64], lows: [f64], closes: [f64], valid: [bool], period: u64) -> SignalSeries {
+    let n = closes.len()
+    let out = signal_series_empty(n)
+    let p = if (period < 2) { 2 } else { period }
+    let tp: Vec<f64> = Vec.filled(n, 0.0)
+    for t in 0u64..n {
+        if (valid[t]) {
+            tp[t] = (highs[t] + lows[t] + closes[t]) / 3.0
+        }
+    }
+    let .Some(start) = first_valid_idx(valid) else { return out }
+    if (start + p > n) { return out }
+    let pf = p.to_f64()
+    for t in (start + p - 1)..n {
+        let ok = true
+        let sum = 0.0
+        for k in (t + 1 - p)..=t {
+            if (!valid[k]) { ok = false; break }
+            sum += tp[k]
+        }
+        if (!ok) { continue }
+        let mean_tp = sum / pf
+        let md_sum = 0.0
+        for k in (t + 1 - p)..=t {
+            md_sum += vagus_core.abs_f64(tp[k] - mean_tp)
+        }
+        let md = md_sum / pf
+        if (md > 1e-12) {
+            out.values[t] = (tp[t] - mean_tp) / (0.015 * md)
+        } else {
+            out.values[t] = 0.0
+        }
+        out.valid[t] = true
+    }
+    out
+}
+
+pub fn ohlcv_willr(highs: [f64], lows: [f64], closes: [f64], valid: [bool], period: u64) -> SignalSeries {
+    let n = closes.len()
+    let out = signal_series_empty(n)
+    let p = if (period < 1) { 1 } else { period }
+    let .Some(start) = first_valid_idx(valid) else { return out }
+    if (start + p > n) { return out }
+    for t in (start + p - 1)..n {
+        let ok = true
+        let hh = -1e300
+        let ll = 1e300
+        for k in (t + 1 - p)..=t {
+            if (!valid[k]) { ok = false; break }
+            if (highs[k] > hh) { hh = highs[k] }
+            if (lows[k] < ll) { ll = lows[k] }
+        }
+        if (!ok) { continue }
+        let span = hh - ll
+        if (span > 1e-12) {
+            out.values[t] = -100.0 * (hh - closes[t]) / span
+        } else {
+            out.values[t] = 0.0
+        }
+        out.valid[t] = true
+    }
+    out
+}
+
+pub fn ohlcv_mfi(highs: [f64], lows: [f64], closes: [f64], volumes: [f64], valid: [bool], period: u64) -> SignalSeries {
+    let n = closes.len()
+    let out = signal_series_empty(n)
+    let p = if (period < 1) { 1 } else { period }
+    let .Some(start) = first_valid_idx(valid) else { return out }
+    if (start + p >= n) { return out }
+    let tp: Vec<f64> = Vec.filled(n, 0.0)
+    let mf: Vec<f64> = Vec.filled(n, 0.0)
+    for t in 0u64..n {
+        if (valid[t]) {
+            tp[t] = (highs[t] + lows[t] + closes[t]) / 3.0
+            mf[t] = tp[t] * volumes[t]
+        }
+    }
+    for t in (start + p)..n {
+        let ok = true
+        let pos_mf = 0.0
+        let neg_mf = 0.0
+        for k in (t + 1 - p)..=t {
+            if (!valid[k] || !valid[k - 1]) { ok = false; break }
+            if (tp[k] > tp[k - 1]) {
+                pos_mf += mf[k]
+            } else if (tp[k] < tp[k - 1]) {
+                neg_mf += mf[k]
+            }
+        }
+        if (!ok) { continue }
+        let tot = pos_mf + neg_mf
+        if (tot > 1e-12) {
+            out.values[t] = 100.0 * pos_mf / tot
+        } else {
+            out.values[t] = 50.0
+        }
+        out.valid[t] = true
+    }
+    out
+}
+
+pub fn series_cmo(s: SignalSeries, period: u64) -> SignalSeries {
+    let n = s.values.len()
+    let out = signal_series_empty(n)
+    let p = if (period < 1) { 1 } else { period }
+    let .Some(start) = first_valid_idx(s.valid.view_of()) else { return out }
+    if (start + p >= n) { return out }
+    for t in (start + p)..n {
+        let ok = true
+        let up = 0.0
+        let dn = 0.0
+        for k in (t + 1 - p)..=t {
+            if (!s.valid[k] || !s.valid[k - 1]) { ok = false; break }
+            let d = s.values[k] - s.values[k - 1]
+            if (d > 0.0) { up += d } else { dn -= d }
+        }
+        if (!ok) { continue }
+        let denom = up + dn
+        out.values[t] = if (denom > 1e-12) { 100.0 * (up - dn) / denom } else { 0.0 }
+        out.valid[t] = true
+    }
+    out
+}
+
+pub fn series_mom(s: SignalSeries, period: u64) -> SignalSeries {
+    let n = s.values.len()
+    let out = signal_series_empty(n)
+    let p = if (period < 1) { 1 } else { period }
+    for t in p..n {
+        if (s.valid[t] && s.valid[t - p]) {
+            out.values[t] = s.values[t] - s.values[t - p]
+            out.valid[t] = true
+        }
+    }
+    out
+}
+
+pub fn series_trix(s: SignalSeries, period: u64) -> SignalSeries {
+    let e1 = series_ema(s, period, true)
+    let e2 = series_ema(e1, period, true)
+    let e3 = series_ema(e2, period, true)
+    let n = s.values.len()
+    let out = signal_series_empty(n)
+    for t in 1u64..n {
+        if (e3.valid[t] && e3.valid[t - 1] && vagus_core.abs_f64(e3.values[t - 1]) > 1e-12) {
+            out.values[t] = 100.0 * (e3.values[t] - e3.values[t - 1]) / e3.values[t - 1]
+            out.valid[t] = vagus_core.is_finite(out.values[t])
+        }
+    }
+    out
+}
+
+pub fn ohlcv_ultosc(highs: [f64], lows: [f64], closes: [f64], valid: [bool], p1: u64, p2: u64, p3: u64) -> SignalSeries {
+    let n = closes.len()
+    let out = signal_series_empty(n)
+    let a = if (p1 < 1) { 7 } else { p1 }
+    let b = if (p2 < 1) { 14 } else { p2 }
+    let c = if (p3 < 1) { 28 } else { p3 }
+    let max_p = if (c >= b && c >= a) { c } else if (b >= a) { b } else { a }
+    let bp: Vec<f64> = Vec.filled(n, 0.0)
+    let tr: Vec<f64> = Vec.filled(n, 0.0)
+    for t in 1u64..n {
+        if (!valid[t] || !valid[t - 1]) { continue }
+        let tl = vagus_core.min_f64(lows[t], closes[t - 1])
+        let th = vagus_core.max_f64(highs[t], closes[t - 1])
+        bp[t] = closes[t] - tl
+        tr[t] = th - tl
+    }
+    let .Some(start) = first_valid_idx(valid) else { return out }
+    if (start + max_p >= n) { return out }
+    for t in (start + max_p)..n {
+        let ok = true
+        let bp1 = 0.0; let tr1 = 0.0
+        let bp2 = 0.0; let tr2 = 0.0
+        let bp3 = 0.0; let tr3 = 0.0
+        for k in (t + 1 - max_p)..=t {
+            if (!valid[k] || !valid[k - 1]) { ok = false; break }
+            if (k + a > t) { bp1 += bp[k]; tr1 += tr[k] }
+            if (k + b > t) { bp2 += bp[k]; tr2 += tr[k] }
+            if (k + c > t) { bp3 += bp[k]; tr3 += tr[k] }
+        }
+        if (!ok) { continue }
+        let avg1 = if (tr1 > 1e-12) { bp1 / tr1 } else { 0.0 }
+        let avg2 = if (tr2 > 1e-12) { bp2 / tr2 } else { 0.0 }
+        let avg3 = if (tr3 > 1e-12) { bp3 / tr3 } else { 0.0 }
+        out.values[t] = 100.0 * (4.0 * avg1 + 2.0 * avg2 + avg3) / 7.0
+        out.valid[t] = true
+    }
+    out
+}
+
+pub fn ohlcv_aroon(highs: [f64], lows: [f64], valid: [bool], period: u64) -> (SignalSeries, SignalSeries, SignalSeries) {
+    let n = highs.len()
+    let up = signal_series_empty(n)
+    let dn = signal_series_empty(n)
+    let osc = signal_series_empty(n)
+    let p = if (period < 1) { 14 } else { period }
+    let .Some(start) = first_valid_idx(valid) else { return (up, dn, osc) }
+    if (start + p >= n) { return (up, dn, osc) }
+    let pf = p.to_f64()
+    for t in (start + p)..n {
+        let ok = true
+        let hi_val = -1e300
+        let lo_val = 1e300
+        let hi_idx = t - p
+        let lo_idx = t - p
+        for k in (t - p)..=t {
+            if (!valid[k]) { ok = false; break }
+            if (highs[k] >= hi_val) { hi_val = highs[k]; hi_idx = k }
+            if (lows[k] <= lo_val) { lo_val = lows[k]; lo_idx = k }
+        }
+        if (!ok) { continue }
+        let u = 100.0 * (pf - (t - hi_idx).to_f64()) / pf
+        let d = 100.0 * (pf - (t - lo_idx).to_f64()) / pf
+        up.values[t] = u; up.valid[t] = true
+        dn.values[t] = d; dn.valid[t] = true
+        osc.values[t] = u - d; osc.valid[t] = true
+    }
+    (up, dn, osc)
+}
+
+pub fn series_stochrsi(s: SignalSeries, period: u64, fastk_p: u64, fastd_p: u64) -> (SignalSeries, SignalSeries) {
+    let p = if (period < 2) { 14 } else { period }
+    let kp = if (fastk_p < 1) { 5 } else { fastk_p }
+    let dp = if (fastd_p < 1) { 3 } else { fastd_p }
+    let r = series_rsi(s, p)
+    let lo = series_min(r, kp)
+    let hi = series_max(r, kp)
+    let n = s.values.len()
+    let fk = signal_series_empty(n)
+    for t in 0u64..n {
+        if (r.valid[t] && lo.valid[t] && hi.valid[t]) {
+            let span = hi.values[t] - lo.values[t]
+            fk.values[t] = if (span > 1e-12) { 100.0 * (r.values[t] - lo.values[t]) / span } else { 0.0 }
+            fk.valid[t] = true
+        }
+    }
+    let fd = series_sma(fk, dp)
+    (fk, fd)
+}
+
+pub fn series_ppo(s: SignalSeries, fast: u64, slow: u64) -> SignalSeries {
+    let ef = series_ema(s, if (fast < 1) { 12 } else { fast }, true)
+    let es = series_ema(s, if (slow < 1) { 26 } else { slow }, true)
+    let n = s.values.len()
+    let out = signal_series_empty(n)
+    for t in 0u64..n {
+        if (ef.valid[t] && es.valid[t] && vagus_core.abs_f64(es.values[t]) > 1e-12) {
+            out.values[t] = 100.0 * (ef.values[t] - es.values[t]) / es.values[t]
+            out.valid[t] = vagus_core.is_finite(out.values[t])
+        }
+    }
+    out
+}
+
+pub fn ohlcv_bop(opens: [f64], highs: [f64], lows: [f64], closes: [f64], valid: [bool]) -> SignalSeries {
+    let n = closes.len()
+    let out = signal_series_empty(n)
+    for t in 0u64..n {
+        if (!valid[t]) { continue }
+        let span = highs[t] - lows[t]
+        out.values[t] = if (span > 1e-12) { (closes[t] - opens[t]) / span } else { 0.0 }
+        out.valid[t] = true
+    }
+    out
+}
+
+// --- Volume ---
+
+pub fn ohlcv_ad(highs: [f64], lows: [f64], closes: [f64], volumes: [f64], valid: [bool]) -> SignalSeries {
+    let n = closes.len()
+    let out = signal_series_empty(n)
+    let acc = 0.0
+    for t in 0u64..n {
+        if (!valid[t]) { continue }
+        let span = highs[t] - lows[t]
+        let mfm = if (span > 1e-12) { ((closes[t] - lows[t]) - (highs[t] - closes[t])) / span } else { 0.0 }
+        acc += mfm * volumes[t]
+        out.values[t] = acc
+        out.valid[t] = vagus_core.is_finite(acc)
+    }
+    out
+}
+
+pub fn ohlcv_adosc(highs: [f64], lows: [f64], closes: [f64], volumes: [f64], valid: [bool], fast: u64, slow: u64) -> SignalSeries {
+    let ad = ohlcv_ad(highs, lows, closes, volumes, valid)
+    let ef = series_ema(ad, if (fast < 1) { 3 } else { fast }, true)
+    let es = series_ema(ad, if (slow < 1) { 10 } else { slow }, true)
+    let n = closes.len()
+    let out = signal_series_empty(n)
+    for t in 0u64..n {
+        if (ef.valid[t] && es.valid[t]) {
+            out.values[t] = ef.values[t] - es.values[t]
+            out.valid[t] = vagus_core.is_finite(out.values[t])
+        }
+    }
+    out
+}
+
+pub fn ohlcv_cmf(highs: [f64], lows: [f64], closes: [f64], volumes: [f64], valid: [bool], period: u64) -> SignalSeries {
+    let n = closes.len()
+    let out = signal_series_empty(n)
+    let p = if (period < 1) { 20 } else { period }
+    let mfv: Vec<f64> = Vec.filled(n, 0.0)
+    for t in 0u64..n {
+        if (!valid[t]) { continue }
+        let span = highs[t] - lows[t]
+        let mfm = if (span > 1e-12) { ((closes[t] - lows[t]) - (highs[t] - closes[t])) / span } else { 0.0 }
+        mfv[t] = mfm * volumes[t]
+    }
+    let .Some(start) = first_valid_idx(valid) else { return out }
+    if (start + p > n) { return out }
+    for t in (start + p - 1)..n {
+        let ok = true
+        let s_mfv = 0.0
+        let s_vol = 0.0
+        for k in (t + 1 - p)..=t {
+            if (!valid[k]) { ok = false; break }
+            s_mfv += mfv[k]
+            s_vol += volumes[k]
+        }
+        if (!ok) { continue }
+        out.values[t] = if (s_vol > 1e-12) { s_mfv / s_vol } else { 0.0 }
+        out.valid[t] = true
+    }
+    out
+}
+
+// --- Volatility ---
+
+pub fn ohlcv_natr(highs: [f64], lows: [f64], closes: [f64], valid: [bool], period: u64) -> SignalSeries {
+    let atr = ohlcv_atr(highs, lows, closes, valid, period, true)
+    let n = closes.len()
+    let out = signal_series_empty(n)
+    for t in 0u64..n {
+        if (atr.valid[t] && valid[t] && closes[t] > 1e-12) {
+            out.values[t] = 100.0 * atr.values[t] / closes[t]
+            out.valid[t] = vagus_core.is_finite(out.values[t])
+        }
+    }
+    out
+}
+
+pub fn ohlcv_keltner(highs: [f64], lows: [f64], closes: [f64], valid: [bool], period: u64, mult: f64) -> (SignalSeries, SignalSeries, SignalSeries) {
+    let n = closes.len()
+    let p = if (period < 1) { 20 } else { period }
+    let m_mult = if (mult > 0.0) { mult } else { 2.0 }
+    let cv: Vec<f64> = Vec.with_capacity(n)
+    let vv: Vec<bool> = Vec.with_capacity(n)
+    for t in 0u64..n { cv.push(closes[t]); vv.push(valid[t]) }
+    let cs = SignalSeries { values: cv, valid: vv }
+    let mid = series_ema(cs, p, true)
+    let atr = ohlcv_atr(highs, lows, closes, valid, p, true)
+    let up = signal_series_empty(n)
+    let lo = signal_series_empty(n)
+    for t in 0u64..n {
+        if (mid.valid[t] && atr.valid[t]) {
+            up.values[t] = mid.values[t] + m_mult * atr.values[t]
+            lo.values[t] = mid.values[t] - m_mult * atr.values[t]
+            up.valid[t] = true
+            lo.valid[t] = true
+        }
+    }
+    (up, mid, lo)
+}
+
+// --- Regression & Pairwise Stats ---
+
+priv fn window_linreg(s: SignalSeries, t: u64, p: u64) -> (bool, f64, f64, f64) {
+    let base = t + 1 - p
+    let pf = p.to_f64()
+    let sx = 0.0; let sy = 0.0; let sxx = 0.0; let sxy = 0.0; let syy = 0.0
+    for i in 0u64..p {
+        if (!s.valid[base + i]) { return (false, 0.0, 0.0, 0.0) }
+        let x = i.to_f64()
+        let y = s.values[base + i]
+        sx += x; sy += y; sxx += x * x; sxy += x * y; syy += y * y
+    }
+    let denom_x = pf * sxx - sx * sx
+    if (vagus_core.abs_f64(denom_x) <= 1e-12) { return (true, sy / pf, 0.0, 0.0) }
+    let slope = (pf * sxy - sx * sy) / denom_x
+    let intercept = (sy - slope * sx) / pf
+    let pred = intercept + slope * (pf - 1.0)
+    let denom_y = pf * syy - sy * sy
+    let r2 = if (denom_y > 1e-12) {
+        let num = pf * sxy - sx * sy
+        vagus_core.clamp_f64((num * num) / (denom_x * denom_y), 0.0, 1.0)
+    } else {
+        0.0
+    }
+    (true, pred, slope, r2)
+}
+
+pub fn series_linearreg(s: SignalSeries, period: u64) -> SignalSeries {
+    let n = s.values.len()
+    let out = signal_series_empty(n)
+    let p = if (period < 2) { 2 } else { period }
+    let .Some(start) = first_valid_idx(s.valid.view_of()) else { return out }
+    if (start + p > n) { return out }
+    for t in (start + p - 1)..n {
+        let (ok, pred, _sl, _r2) = window_linreg(s, t, p)
+        if (ok) { out.values[t] = pred; out.valid[t] = vagus_core.is_finite(pred) }
+    }
+    out
+}
+
+pub fn series_linearreg_slope(s: SignalSeries, period: u64) -> SignalSeries {
+    let n = s.values.len()
+    let out = signal_series_empty(n)
+    let p = if (period < 2) { 2 } else { period }
+    let .Some(start) = first_valid_idx(s.valid.view_of()) else { return out }
+    if (start + p > n) { return out }
+    for t in (start + p - 1)..n {
+        let (ok, _pred, sl, _r2) = window_linreg(s, t, p)
+        if (ok) { out.values[t] = sl; out.valid[t] = vagus_core.is_finite(sl) }
+    }
+    out
+}
+
+pub fn series_linearreg_r2(s: SignalSeries, period: u64) -> SignalSeries {
+    let n = s.values.len()
+    let out = signal_series_empty(n)
+    let p = if (period < 2) { 2 } else { period }
+    let .Some(start) = first_valid_idx(s.valid.view_of()) else { return out }
+    if (start + p > n) { return out }
+    for t in (start + p - 1)..n {
+        let (ok, _pred, _sl, r2) = window_linreg(s, t, p)
+        if (ok) { out.values[t] = r2; out.valid[t] = vagus_core.is_finite(r2) }
+    }
+    out
+}
+
+pub fn series_cov(lhs: SignalSeries, rhs: SignalSeries, period: u64) -> SignalSeries {
+    let n = if (lhs.values.len() < rhs.values.len()) { lhs.values.len() } else { rhs.values.len() }
+    let out = signal_series_empty(n)
+    let p = if (period < 2) { 2 } else { period }
+    if (p > n) { return out }
+    let pf = p.to_f64()
+    for t in (p - 1)..n {
+        let ok = true
+        let sx = 0.0; let sy = 0.0
+        for k in (t + 1 - p)..=t {
+            if (!lhs.valid[k] || !rhs.valid[k]) { ok = false; break }
+            sx += lhs.values[k]
+            sy += rhs.values[k]
+        }
+        if (!ok) { continue }
+        let mx = sx / pf
+        let my = sy / pf
+        let acc = 0.0
+        for k in (t + 1 - p)..=t {
+            acc += (lhs.values[k] - mx) * (rhs.values[k] - my)
+        }
+        out.values[t] = acc / (pf - 1.0)
+        out.valid[t] = vagus_core.is_finite(out.values[t])
+    }
+    out
+}
+
+pub fn series_correl(lhs: SignalSeries, rhs: SignalSeries, period: u64) -> SignalSeries {
+    let n = if (lhs.values.len() < rhs.values.len()) { lhs.values.len() } else { rhs.values.len() }
+    let out = signal_series_empty(n)
+    let p = if (period < 2) { 2 } else { period }
+    if (p > n) { return out }
+    let pf = p.to_f64()
+    for t in (p - 1)..n {
+        let ok = true
+        let sx = 0.0; let sy = 0.0
+        for k in (t + 1 - p)..=t {
+            if (!lhs.valid[k] || !rhs.valid[k]) { ok = false; break }
+            sx += lhs.values[k]
+            sy += rhs.values[k]
+        }
+        if (!ok) { continue }
+        let mx = sx / pf
+        let my = sy / pf
+        let sxy = 0.0; let sxx = 0.0; let syy = 0.0
+        for k in (t + 1 - p)..=t {
+            let dx = lhs.values[k] - mx
+            let dy = rhs.values[k] - my
+            sxy += dx * dy
+            sxx += dx * dx
+            syy += dy * dy
+        }
+        let denom = std.f64.sqrt(sxx * syy)
+        out.values[t] = if (denom > 1e-12) { vagus_core.clamp_f64(sxy / denom, -1.0, 1.0) } else { 0.0 }
+        out.valid[t] = true
+    }
+    out
+}
+
+pub fn series_beta(lhs: SignalSeries, rhs: SignalSeries, period: u64) -> SignalSeries {
+    let n = if (lhs.values.len() < rhs.values.len()) { lhs.values.len() } else { rhs.values.len() }
+    let out = signal_series_empty(n)
+    let p = if (period < 2) { 2 } else { period }
+    if (p > n) { return out }
+    let pf = p.to_f64()
+    for t in (p - 1)..n {
+        let ok = true
+        let sx = 0.0; let sy = 0.0
+        for k in (t + 1 - p)..=t {
+            if (!lhs.valid[k] || !rhs.valid[k]) { ok = false; break }
+            sx += lhs.values[k]
+            sy += rhs.values[k]
+        }
+        if (!ok) { continue }
+        let mx = sx / pf
+        let my = sy / pf
+        let sxy = 0.0; let syy = 0.0
+        for k in (t + 1 - p)..=t {
+            let dx = lhs.values[k] - mx
+            let dy = rhs.values[k] - my
+            sxy += dx * dy
+            syy += dy * dy
+        }
+        out.values[t] = if (syy > 1e-12) { sxy / syy } else { 0.0 }
+        out.valid[t] = vagus_core.is_finite(out.values[t])
+    }
+    out
+}
