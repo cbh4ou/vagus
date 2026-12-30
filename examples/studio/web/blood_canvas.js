@@ -393,6 +393,7 @@ export class BloodFieldCanvas {
     this.octx = null;
     this.sceneData = null;
     this.sceneKey = "";
+    this.externalSceneMode = false;
     this.cssW = 640;
     this.cssH = 360;
     this.dpr = 1;
@@ -510,30 +511,19 @@ export class BloodFieldCanvas {
       this.ptrY = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
       this.ptrActive = 1.0;
 
-      if (this.dragging) {
+      if (this.dragging && this.params.mode === "vol_surface") {
         const dx = e.clientX - this.dragX;
         const dy = e.clientY - this.dragY;
         this.dragX = e.clientX;
         this.dragY = e.clientY;
-        if (this.params.mode === "vol_surface") {
-          this.params.yaw += dx * 0.01;
-          this.velYaw = dx * 0.004;
-          this.params.pitch = Math.max(0.24, Math.min(1.18, this.params.pitch + dy * 0.0075));
-        } else if (this.params.mode === "lob_heat") {
-          this.params.lat_us = Math.max(0, Math.min(2000, this.params.lat_us + dx * 4.0));
-          this.params.queue_power = Math.max(0, Math.min(3, this.params.queue_power - dy * 0.01));
-          this._refreshScene(true);
-          this.onParamsChange({ ...this.params });
-        } else {
-          this.params.phase += dx * 0.018;
-          this.params.sharpe = Math.max(0, Math.min(3.0, this.params.sharpe - dy * 0.008));
-          this._refreshScene(true);
-          this.onParamsChange({ ...this.params });
-        }
+        this.params.yaw += dx * 0.01;
+        this.velYaw = dx * 0.004;
+        this.params.pitch = Math.max(0.24, Math.min(1.18, this.params.pitch + dy * 0.0075));
         this._draw(performance.now());
       }
     };
     c.addEventListener("pointerdown", (e) => {
+      if (this.params.mode !== "vol_surface") return;
       this.dragging = true;
       this.velYaw = 0;
       this.dragX = e.clientX;
@@ -544,7 +534,7 @@ export class BloodFieldCanvas {
     c.addEventListener("pointermove", onMove);
     const end = () => {
       this.dragging = false;
-      c.style.cursor = "grab";
+      c.style.cursor = this.params.mode === "vol_surface" ? "grab" : "default";
     };
     c.addEventListener("pointerup", end);
     c.addEventListener("pointercancel", end);
@@ -552,7 +542,7 @@ export class BloodFieldCanvas {
       this.ptrActive = 0;
       end();
     });
-    c.style.cursor = "grab";
+    c.style.cursor = this.params.mode === "vol_surface" ? "grab" : "default";
   }
 
   _observeVisibility() {
@@ -605,6 +595,7 @@ export class BloodFieldCanvas {
   }
 
   _refreshScene(force = false) {
+    if (this.externalSceneMode && !force) return Boolean(this.sceneData);
     const client = this.getClient();
     if (!client) return false;
     const key = this._dataKey();
@@ -615,6 +606,21 @@ export class BloodFieldCanvas {
     this.sceneKey = key;
     if (this.gl) this._uploadSceneToGl(data);
     return true;
+  }
+
+  /**
+   * Inject real engine-computed scene data (from `vagus_mcpt_curves_json` or
+   * `vagus_lob_replay_json`) directly into the WebGL2 + Retina vector renderer.
+   */
+  setSceneData(data) {
+    if (!data) return;
+    this.externalSceneMode = true;
+    this.params.mode = data.mode;
+    this.sceneData = data;
+    this.sceneKey = `ext|${data.mode}|${Date.now()}`;
+    this.canvas.style.cursor = data.mode === "vol_surface" ? "grab" : "default";
+    if (this.gl) this._uploadSceneToGl(data);
+    this._draw(performance.now());
   }
 
   _uploadSceneToGl(data) {
@@ -817,6 +823,21 @@ export class BloodFieldCanvas {
     ctx.arc(lastX, lastY, 3.4, 0, Math.PI * 2);
     ctx.fillStyle = "#ffe8a3";
     ctx.fill();
+
+    // Crisp restrained top-corner legend & real verdict caption
+    if (W >= 240) {
+      ctx.font = '500 10.5px "JetBrains Mono", ui-monospace, monospace';
+      if (W >= 500) {
+        ctx.textAlign = "left";
+        ctx.fillStyle = "rgba(182, 200, 216, 0.72)";
+        ctx.fillText(data.captionLeft || "Gold: Observed · Teal: Bar-Permuted Nulls", 12, 18);
+      }
+      if (data.captionRight) {
+        ctx.textAlign = "right";
+        ctx.fillStyle = data.passed === false ? "rgba(232, 93, 93, 0.95)" : "rgba(46, 196, 182, 0.95)";
+        ctx.fillText(data.captionRight, W - 12, 18);
+      }
+    }
   }
 
   _drawOverlayLob(data, now) {
@@ -904,6 +925,21 @@ export class BloodFieldCanvas {
       ctx.lineWidth = 1;
       ctx.stroke();
     }
+
+    // Crisp restrained top-corner caption from real L2 replay
+    if (W >= 240) {
+      ctx.font = '500 10.5px "JetBrains Mono", ui-monospace, monospace';
+      if (W >= 500) {
+        ctx.textAlign = "left";
+        ctx.fillStyle = "rgba(182, 200, 216, 0.76)";
+        ctx.fillText(data.captionLeft || "L2 Book Depth · White: Microprice · Gold: Fills", 12, 18);
+      }
+      if (data.captionRight) {
+        ctx.textAlign = "right";
+        ctx.fillStyle = "rgba(240, 190, 74, 0.92)";
+        ctx.fillText(data.captionRight, W - 12, 18);
+      }
+    }
   }
 
   _drawOverlayVol(data) {
@@ -921,9 +957,11 @@ export class BloodFieldCanvas {
     ctx.fillStyle = "rgba(218, 232, 244, 0.72)";
     ctx.fillText(peakTxt, W - 12, 18);
 
-    ctx.textAlign = "left";
-    ctx.fillStyle = "rgba(154, 174, 194, 0.56)";
-    ctx.fillText("K/S 0.74–1.26 · T 0.06–2.0y", 12, 18);
+    if (W >= 500) {
+      ctx.textAlign = "left";
+      ctx.fillStyle = "rgba(154, 174, 194, 0.56)";
+      ctx.fillText("Black-Scholes · K/S 0.74–1.26 · T 0.06–2.0y", 12, 18);
+    }
   }
 
   _drawFallback2d(data, now) {
@@ -1022,7 +1060,11 @@ export class BloodFieldCanvas {
   }
 
   setParams(partial) {
+    if (partial.mode === "vol_surface") {
+      this.externalSceneMode = false;
+    }
     Object.assign(this.params, partial);
+    this.canvas.style.cursor = this.params.mode === "vol_surface" ? "grab" : "default";
     this._refreshScene(false);
     this._draw(performance.now());
   }
