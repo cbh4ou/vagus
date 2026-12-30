@@ -7,7 +7,7 @@
 
 Vagus (`v0.6.0`) is a deterministic, capability-isolated (`caps: []`) quantitative backtesting, statistical validation, and risk-planning engine written in [Blood](https://github.com/anomalyco/blood). One pure-math core compiles to a native CLI, C11 shared library (`libvagus.so`), freestanding WebAssembly (`vagus.wasm`), stdio MCP server, and zero-dependency [`@vagus/ui`](packages/vagus-ui/README.md) Web Components.
 
-**Live Browser Studio:** [https://cbh4ou.github.io/vagus/](https://cbh4ou.github.io/vagus/) (client-side Wasm, no server required)
+**Live Browser Showcase & Workbench:** [https://cbh4ou.github.io/vagus/](https://cbh4ou.github.io/vagus/) (interactive product showcase + full 7-tab Wasm32 Workbench at `/studio.html`, no server required)
 
 ## Quick Start
 
@@ -34,7 +34,7 @@ Example output (real Coinbase daily bars, 2021–2026):
 - **Zero-policy stress audits (`vagus_audit`):** Caller-configured checks (`prefix_invariance`, `psr`, `min_trl`, `dsr`, `permutation`, `split_eval`, `friction_stress`, `tail_concentration`, `param_sensitivity`) via `vagus audit` / `run_audit`.
 - **Pre-trade risk governor (`vagus_risk`):** Drawdown throttle/halt, daily loss limit, max order notional, gross/net/symbol caps, perp margin/liq floors, and `kill_switch` emitting 3-phase `ExecutionPlan` JSON (`phase: 1` `reduce_only` closes strictly before `phase: 3` opens).
 - **Optional L2 microstructure (`vagus_lob`):** Integer-tick `L2Book`, dual-clock latency, `RiskAdverse`/`PowerProb` queue models, `Gtc`/`Gtx`/`Ioc`/`Fok`, maker rebates & taker fees.
-- **Every surface shares `vagus_rpc`:** Native CLI, 27-export C11 ABI (`libvagus.so` + `vagus.h` + `VGBN v1`), freestanding `vagus.wasm`, 27-export Python `ctypes` SDK, 15-tool stdio MCP server, HTTP/WS Studio server, and standalone `@vagus/ui` Web Components.
+- **Every surface shares `vagus_rpc`:** Native CLI, 28-export C11 ABI (`libvagus.so` + `vagus.h` + `VGBN v1`), freestanding `vagus.wasm` (incl. `vagus_render_field_rgba`), Python `ctypes` SDK, 15-tool stdio MCP server, HTTP/WS Studio server, and standalone `@vagus/ui` Web Components.
 
 ### Limitations & Scope
 

@@ -36,7 +36,7 @@ fn dispatch_json(input: [u8], mut out: [u8], handler: fn(str) -> str) -> u64 {
     write_str_to_out(handler(text), mut out)
 }
 
-// --- C11 / Wasm32 exported ABI symbols (27 total) ---
+// --- C11 / Wasm32 exported ABI symbols (28 total) ---
 
 @export("vagus_abi_version")
 pub fn vagus_abi_version() -> u32 {
@@ -202,6 +202,17 @@ pub fn vagus_run_portfolio_signals_json(input: [u8], mut out: [u8]) -> u64 {
     dispatch_json(input, mut out, vagus_rpc.handle_run_portfolio_signals_json)
 }
 
+@export("vagus_render_field_rgba")
+pub fn vagus_render_field_rgba(req: [u8], mut rgba_out: [u8]) -> u64 {
+    let text = vagus_rpc.utf8_from_slice(req) catch {
+        e => {
+            let _ignore = vagus_rpc.core_err_msg(e)
+            return 0
+        },
+    }
+    vagus_rpc.handle_render_field_rgba(text, mut rgba_out)
+}
+
 test "abi ready" {
     assert abi_version() == 2u32 && vagus_engine.ready()
 }
@@ -235,4 +246,11 @@ test "handle_cscv_pbo_json and handle_audit_json work cleanly" {
     let ds = "[{\"symbol\":\"SPY\",\"asset_class\":\"etf\",\"timeframe\":\"1d\",\"bars\":[{\"open_ts_ns\":1,\"close_ts_ns\":2,\"open\":100.0,\"high\":102.0,\"low\":99.0,\"close\":101.0,\"volume\":1000.0,\"funding_rate_bps\":0.0},{\"open_ts_ns\":3,\"close_ts_ns\":4,\"open\":101.0,\"high\":104.0,\"low\":100.0,\"close\":103.0,\"volume\":1200.0,\"funding_rate_bps\":0.0},{\"open_ts_ns\":5,\"close_ts_ns\":6,\"open\":103.0,\"high\":105.0,\"low\":101.0,\"close\":102.0,\"volume\":900.0,\"funding_rate_bps\":0.0},{\"open_ts_ns\":7,\"close_ts_ns\":8,\"open\":102.0,\"high\":106.0,\"low\":101.5,\"close\":105.0,\"volume\":1100.0,\"funding_rate_bps\":0.0}]}]"
     let audit_out = vagus_rpc.handle_audit_json("{\"strategy\":${spec},\"dataset\":${ds},\"checks\":[{\"kind\":\"min_bars\",\"min_value\":2.0},{\"kind\":\"dsr\",\"n_trials\":5,\"min_value\":0.0}]}")
     assert audit_out.contains("\"ok\":true") && audit_out.contains("\"checks_run\":2") && audit_out.contains("\"all_passed\":true")
+}
+
+test "vagus_render_field_rgba export returns byte size and fills RGBA buffer" {
+    let req = std.bytes.of_str("{\"mode\":\"mcpt_density\",\"width\":64,\"height\":64}")
+    let buf: Vec<u8> = Vec.filled(64u64 * 64u64 * 4u64, 0u8)
+    let n = vagus_render_field_rgba(req.view_of(), mut buf)
+    assert n == 64u64 * 64u64 * 4u64 && buf[3u64] == 255u8
 }

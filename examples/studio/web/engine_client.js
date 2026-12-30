@@ -692,6 +692,66 @@ export class VagusEngineClient {
     return this._callEndpoint("/api/run_portfolio_signals", "vagus_run_portfolio_signals_json", payload, 30_000);
   }
 
+  /**
+   * Render a quantitative RGBA field directly inside freestanding `vagus.wasm`
+   * via `vagus_render_field_rgba(req, rgba_out)`.
+   * Reuses a scratch Wasm allocation + JS copy buffer to avoid GC churn at 60 FPS.
+   */
+  renderFieldRgba(reqObj, width = 320, height = 180) {
+    const exp = this.wasmExports;
+    if (this.mode !== "wasm" || !exp || typeof exp.vagus_render_field_rgba !== "function") {
+      return null;
+    }
+    const alloc = exp.blood_alloc || exp.malloc;
+    const free = exp.blood_free || exp.free;
+    const mem = exp.memory;
+    if (typeof alloc !== "function" || !mem) return null;
+
+    const w = Math.max(64, Math.min(480, Math.round(Number(width) || 320)));
+    const h = Math.max(64, Math.min(280, Math.round(Number(height) || 180)));
+    const needed = w * h * 4;
+    const isBloodAlloc = typeof exp.blood_alloc === "function";
+    const allocBuf = (size) => (isBloodAlloc ? alloc(size, 16) >>> 0 : alloc(size) >>> 0);
+
+    const reqBytes = this._encoder.encode(JSON.stringify({ ...reqObj, width: w, height: h }));
+    const reqCap = Math.max(1, reqBytes.length);
+    const reqPtr = allocBuf(reqCap);
+    if (!reqPtr) return null;
+
+    if (!this._rgbaBufPtr || this._rgbaBufCap < needed) {
+      if (this._rgbaBufPtr && typeof free === "function") {
+        try { free(this._rgbaBufPtr, this._rgbaBufCap); } catch { /* ignore */ }
+      }
+      this._rgbaBufPtr = allocBuf(needed);
+      this._rgbaBufCap = this._rgbaBufPtr ? needed : 0;
+    }
+    if (!this._rgbaBufPtr) {
+      if (typeof free === "function") {
+        try { free(reqPtr, reqCap); } catch { /* ignore */ }
+      }
+      return null;
+    }
+
+    const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
+    try {
+      new Uint8Array(mem.buffer, reqPtr, reqBytes.length).set(reqBytes);
+      const written = Number(exp.vagus_render_field_rgba(reqPtr, reqBytes.length, this._rgbaBufPtr, needed));
+      if (written !== needed) return null;
+      if (!this._rgbaCopy || this._rgbaCopy.length !== needed) {
+        this._rgbaCopy = new Uint8ClampedArray(needed);
+      }
+      this._rgbaCopy.set(new Uint8Array(mem.buffer, this._rgbaBufPtr, needed));
+      const t1 = typeof performance !== "undefined" ? performance.now() : Date.now();
+      return { pixels: this._rgbaCopy, width: w, height: h, ms: t1 - t0 };
+    } catch {
+      return null;
+    } finally {
+      if (typeof free === "function") {
+        try { free(reqPtr, reqCap); } catch { /* ignore */ }
+      }
+    }
+  }
+
   async runTearsheetMd(payload) {
     if (this.mode === "http_ws") {
       try {

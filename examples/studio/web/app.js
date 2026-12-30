@@ -1342,6 +1342,11 @@ async function init() {
     },
   });
 
+  const params = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+  const reqPreset = params?.get("preset") || "";
+  const reqTab = params?.get("tab") || "";
+  const validTabs = new Set(["overview", "tearsheet", "attribution", "audit", "mcpt", "dsl", "risk"]);
+
   const conn = await state.client.connect();
   if (conn.version && el["version-badge"]) el["version-badge"].textContent = `v${conn.version.split(" ")[0]}`;
   updateModeUI(conn.mode, conn.detail);
@@ -1354,7 +1359,11 @@ async function init() {
     ]);
     state.account = acctRes.account;
     state.venues = venueRes.venues;
-    if (state.presets.length > 0) await selectPreset(state.presets[0].id);
+    if (state.presets.length > 0) {
+      const initialPreset = state.presets.find((p) => p.id === reqPreset)?.id || state.presets[0].id;
+      await selectPreset(initialPreset);
+      if (reqTab && validTabs.has(reqTab)) activateTab(reqTab);
+    }
   } catch (err) {
     el["footer-source"].textContent = `Load error: ${String(err)}`;
   }
