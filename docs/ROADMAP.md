@@ -26,9 +26,8 @@ Concrete technical milestones from shipped `v0.3.0` to `v1.0.0` Stable LTS.
 - **Multi-asset discrete simulators:** Extend `run_signals` and `run_orders` from single-asset execution to synchronized multi-asset portfolios with shared cash and margin constraints.
 - **Borrow & liquidation realism:** Time-varying equity/spot borrow-rate curves for short legs and intraday margin/liquidation cascade modeling on OHLC paths.
 
-## `v0.6.0` — Planned (Ecosystem & Distribution)
+## `v0.6.0` — Planned (Ecosystem & Benchmarks)
 
-- **Packaged artifacts:** Prebuilt PyPI wheels (`vagus-quant`, bundling `libvagus` + `VGBN v1` packer), npm packages (`@vagus/ui`, `@vagus/wasm`), and Blood package registry publication once stable.
 - **External router adapters (outside pure core):** Reference adapter repositories/packages for CCXT, NautilusTrader, and Interactive Brokers (IBKR) consuming canonical `ExecutionPlan` / `TradeIntent` JSON.
 - **Reproducible benchmark harness:** Automated, version-pinned benchmark suite comparing Vagus (native 1w/Nw, C-ABI `VGBN`, Wasm32) against VectorBT, Numba, and NautilusTrader on shared public datasets.
 
@@ -39,6 +38,10 @@ Concrete technical milestones from shipped `v0.3.0` to `v1.0.0` Stable LTS.
 - **Exhaustive differential & property testing:** Expanded `pkg/verify` shrinking property suites plus continuous differential fuzzing against independent reference implementations (`< 1e-12` parity on core kernels).
 - **Cross-platform determinism:** Automated CI matrix proving bit-identical backtest and seeded MCPT results across Linux (`x86_64`, `arm64`), macOS (`arm64`), and freestanding `wasm32-unknown`.
 - **Published security & audit boundary:** Formal threat model documenting `caps: []` compile-time guarantees, unaudited-crypto exclusions, and router trust boundaries.
+
+## Post-`v1.0.0` — Distribution & Packaging
+
+- **Packaged registry artifacts (deferred until Blood is stable):** Prebuilt PyPI wheels (`vagus-quant`, bundling `libvagus` + `VGBN v1` packer), npm packages (`@vagus/ui`, `@vagus/wasm`), and Blood package registry publication — deferred past `v1.0.0` to avoid pre-1.0 cross-platform wheel and toolchain churn.
 
 ## Explicit Non-Goals
 
