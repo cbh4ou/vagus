@@ -805,6 +805,32 @@ fn handle_connection(fd: std.os.Fd, dirs: ServerDirs) needs { std.sys.Net, std.s
         let _ok = send_json(fd, st, reason, body)
         return
     }
+    if (req.method == "POST" && req.path == "/api/tearsheet_md") {
+        let md = vagus_rpc.handle_tearsheet_md_json(req.body)
+        let mbytes = std.bytes.of_str(md)
+        let _ok = send_http_response(fd, 200u16, "OK", "text/markdown; charset=utf-8", mbytes.view_of())
+        return
+    }
+    if (req.method == "POST" && req.path == "/api/wfo") {
+        let (st, reason, body) = rpc_status(vagus_rpc.handle_wfo_json(req.body))
+        let _ok = send_json(fd, st, reason, body)
+        return
+    }
+    if (req.method == "POST" && req.path == "/api/eval_weights") {
+        let (st, reason, body) = rpc_status(vagus_rpc.handle_eval_weights_json(req.body))
+        let _ok = send_json(fd, st, reason, body)
+        return
+    }
+    if (req.method == "POST" && req.path == "/api/run_signals") {
+        let (st, reason, body) = rpc_status(vagus_rpc.handle_run_signals_json(req.body))
+        let _ok = send_json(fd, st, reason, body)
+        return
+    }
+    if (req.method == "POST" && req.path == "/api/permute_bars") {
+        let (st, reason, body) = rpc_status(vagus_rpc.handle_permute_bars_json(req.body))
+        let _ok = send_json(fd, st, reason, body)
+        return
+    }
     if (req.method == "GET" && req.path == "/api/dashboard.svg") {
         let (st, reason, svg) = handle_dashboard_svg(req.query, dirs)
         let sbytes = std.bytes.of_str(svg)

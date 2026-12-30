@@ -227,6 +227,16 @@ pub fn run_backtest_ast_mv(
     let asset_trades: Vec<u64> = Vec.filled(n_syms, 0)
     let regime_stats: Vec<vagus_core.RegimeAttribution> = []
 
+    // Per-symbol round-trip trade trackers (MAE/MFE, hold duration, fees & funding).
+    let rt_open: Vec<bool> = Vec.filled(n_syms, false)
+    let rt_entry_bar: Vec<u64> = Vec.filled(n_syms, 0)
+    let rt_entry_ts: Vec<i64> = Vec.filled(n_syms, 0)
+    let rt_entry_fee: Vec<f64> = Vec.filled(n_syms, 0.0)
+    let rt_funding: Vec<f64> = Vec.filled(n_syms, 0.0)
+    let rt_mae: Vec<f64> = Vec.filled(n_syms, 0.0)
+    let rt_mfe: Vec<f64> = Vec.filled(n_syms, 0.0)
+    let rt_trades: Vec<vagus_core.TradeRecord> = []
+
     let pending_intents: Vec<vagus_core.TradeIntent> = []
     let eval_state = eval_state_new()
     let ind_cache = build_indicator_cache(m, root_node)
@@ -314,6 +324,61 @@ pub fn run_backtest_ast_mv(
                     if (closed_notional > 1e-6) {
                         trade_pnls.push(rpnl - close_fee)
                         trade_ret_bps.push(((rpnl - close_fee) / closed_notional) * 10000.0)
+                        let abs_old_q = vagus_core.abs_f64(old_q)
+                        let frac_of_old = if (abs_old_q > 1e-12) { vagus_core.clamp_f64(closed_q / abs_old_q, 0.0, 1.0) } else { 1.0 }
+                        let alloc_entry_fee = rt_entry_fee[si] * frac_of_old
+                        let alloc_fund = rt_funding[si] * frac_of_old
+                        let tot_rt_fees = alloc_entry_fee + close_fee
+                        let net_rt = rpnl - tot_rt_fees - alloc_fund
+                        let reason_rt = if (vagus_core.abs_f64(new_q) <= 1e-12) {
+                            "close"
+                        } else if (old_q * new_q < 0.0) {
+                            "flip"
+                        } else {
+                            "reduce"
+                        }
+                        rt_trades.push(vagus_core.TradeRecord {
+                            symbol: it.symbol.clone(),
+                            side: if (old_sign > 0.0) { "long" } else { "short" },
+                            entry_ts_ns: rt_entry_ts[si],
+                            exit_ts_ns: ts,
+                            entry_bar: rt_entry_bar[si],
+                            exit_bar: t,
+                            qty: closed_q,
+                            entry_price: entry_px,
+                            exit_price: fill_px,
+                            gross_pnl: rpnl,
+                            fees: tot_rt_fees,
+                            funding: alloc_fund,
+                            net_pnl: net_rt,
+                            return_frac: net_rt / closed_notional,
+                            hold_bars: if (t >= rt_entry_bar[si]) { t - rt_entry_bar[si] } else { 0 },
+                            mae_frac: rt_mae[si],
+                            mfe_frac: rt_mfe[si],
+                            exit_reason: reason_rt,
+                            is_open: false,
+                        })
+                    }
+                    if (vagus_core.abs_f64(new_q) <= 1e-12) {
+                        rt_open[si] = false
+                        rt_entry_fee[si] = 0.0
+                        rt_funding[si] = 0.0
+                        rt_mae[si] = 0.0
+                        rt_mfe[si] = 0.0
+                    } else if (old_q * new_q < 0.0) {
+                        rt_open[si] = true
+                        rt_entry_bar[si] = t
+                        rt_entry_ts[si] = ts
+                        rt_entry_fee[si] = fee * (1.0 - close_frac)
+                        rt_funding[si] = 0.0
+                        rt_mae[si] = 0.0
+                        rt_mfe[si] = 0.0
+                    } else {
+                        let abs_old_q = vagus_core.abs_f64(old_q)
+                        let frac_of_old = if (abs_old_q > 1e-12) { vagus_core.clamp_f64(closed_q / abs_old_q, 0.0, 1.0) } else { 1.0 }
+                        let rem = 1.0 - frac_of_old
+                        rt_entry_fee[si] = rt_entry_fee[si] * rem
+                        rt_funding[si] = rt_funding[si] * rem
                     }
                 } else {
                     // Opening or adding to position: update VWAP entry.
@@ -321,6 +386,17 @@ pub fn run_backtest_ast_mv(
                     let abs_new = vagus_core.abs_f64(new_q)
                     if (abs_new > 1e-12) {
                         avg_entries[si] = (abs_old * avg_entries[si] + exec_qty * fill_px) / abs_new
+                    }
+                    if (abs_old <= 1e-12 && abs_new > 1e-12) {
+                        rt_open[si] = true
+                        rt_entry_bar[si] = t
+                        rt_entry_ts[si] = ts
+                        rt_entry_fee[si] = fee
+                        rt_funding[si] = 0.0
+                        rt_mae[si] = 0.0
+                        rt_mfe[si] = 0.0
+                    } else if (old_q * signed_dq > 0.0) {
+                        rt_entry_fee[si] = rt_entry_fee[si] + fee
                     }
                 }
                 qtys[si] = new_q
@@ -385,9 +461,23 @@ pub fn run_backtest_ast_mv(
                     cash -= f_cost
                     total_funding += f_cost
                     asset_funding[s] = asset_funding[s] + f_cost
+                    if (rt_open[s]) {
+                        rt_funding[s] = rt_funding[s] + f_cost
+                    }
                 }
             } else {
                 spot_not += abs_n
+            }
+
+            if (rt_open[s] && entry > 0.0) {
+                let hi_raw = market_high(m, s, t)
+                let lo_raw = market_low(m, s, t)
+                let hi = if (hi_raw > 0.0) { hi_raw } else { px }
+                let lo = if (lo_raw > 0.0) { lo_raw } else { px }
+                let adv = if (q > 0.0) { (lo - entry) / entry } else { (entry - hi) / entry }
+                let fav = if (q > 0.0) { (hi - entry) / entry } else { (entry - lo) / entry }
+                rt_mae[s] = vagus_core.min_f64(rt_mae[s], adv)
+                rt_mfe[s] = vagus_core.max_f64(rt_mfe[s], fav)
             }
         }
 
@@ -717,6 +807,7 @@ pub fn run_backtest_ast_mv(
         est_short_term_tax_paid: est_tax,
         top_drawdowns: top_dd,
         risk_gauges: .Some(final_gauges),
+        round_trip_trades: rt_trades,
     }
 }
 

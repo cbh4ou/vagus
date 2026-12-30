@@ -1,0 +1,82 @@
+{
+  "schema_version": "1.0",
+  "id": "crypto_market_neutral_ls",
+  "name": "Perp · Market-Neutral L/S Momentum",
+  "description": "Cross-sectional dollar-neutral long/short momentum across 10 liquid crypto pairs: long top-3 and short bottom-3 by 21d ROC, inverse-vol weighted inside each leg, 1.4x gross exposure, ~0 net bias, weekly rebalance with margin-ratio and liquidation-buffer guards.",
+  "timeframe": "1d",
+  "annualization_bars": 365.0,
+  "initial_equity": 100000.0,
+  "quote_currency": "USD",
+  "rebalance_every_bars": 7,
+  "fill_timing": "next_open",
+  "slippage_bps": 4.0,
+  "sleeves": [
+    {
+      "id": "perp_cs_ls",
+      "name": "Top-3 / Bottom-3 Inverse-Vol L/S",
+      "kind": "custom",
+      "asset_class": "crypto_perp",
+      "symbols": [
+        "BTC-USD",
+        "ETH-USD",
+        "SOL-USD",
+        "LINK-USD",
+        "AAVE-USD",
+        "ADA-USD",
+        "DOGE-USD",
+        "XRP-USD",
+        "LTC-USD",
+        "AVAX-USD"
+      ],
+      "weight_frac": 1.0,
+      "enabled": true,
+      "params": [
+        { "key": "top_k_long", "value": 3.0 },
+        { "key": "top_k_short", "value": 3.0 },
+        { "key": "lookback_bars", "value": 21.0 },
+        { "key": "rank_buffer_mult", "value": 1.5 },
+        { "key": "gross_exposure", "value": 1.4 },
+        { "key": "net_bias_frac", "value": 0.0 },
+        { "key": "inverse_vol", "value": 1.0 },
+        { "key": "weight_inertia", "value": 0.20 }
+      ]
+    }
+  ],
+  "risk": {
+    "max_gross_leverage": 1.60,
+    "max_net_leverage": 0.25,
+    "max_symbol_weight_frac": 0.35,
+    "max_sleeve_weight_frac": 1.0,
+    "target_annual_vol_frac": 0.0,
+    "vol_lookback_bars": 20,
+    "max_drawdown_halt_frac": 0.85,
+    "drawdown_throttle_start_frac": 0.70,
+    "drawdown_throttle_min_scale": 0.50,
+    "max_turnover_frac_per_bar": 1.5,
+    "min_trade_notional": 25.0,
+    "margin_ratio_floor": 0.35,
+    "min_liq_buffer_frac": 0.25,
+    "drift_deadband_frac": 0.02,
+    "kill_switch": false
+  },
+  "venues": [
+    { "symbol": "BTC-USD", "venue": "perp_sim", "asset_class": "crypto_perp", "allow_short": true, "tick_size": 0.01, "lot_size": 1e-5, "min_qty": 0.0001, "min_notional": 10.0, "maker_fee_bps": 2.0, "taker_fee_bps": 5.0, "max_leverage": 3.0, "funding_interval_hours": 8, "maintenance_margin_rate": 0.05 },
+    { "symbol": "ETH-USD", "venue": "perp_sim", "asset_class": "crypto_perp", "allow_short": true, "tick_size": 0.01, "lot_size": 0.0001, "min_qty": 0.001, "min_notional": 10.0, "maker_fee_bps": 2.0, "taker_fee_bps": 5.0, "max_leverage": 3.0, "funding_interval_hours": 8, "maintenance_margin_rate": 0.05 },
+    { "symbol": "SOL-USD", "venue": "perp_sim", "asset_class": "crypto_perp", "allow_short": true, "tick_size": 0.01, "lot_size": 0.001, "min_qty": 0.01, "min_notional": 10.0, "maker_fee_bps": 2.0, "taker_fee_bps": 5.0, "max_leverage": 3.0, "funding_interval_hours": 8, "maintenance_margin_rate": 0.05 },
+    { "symbol": "LINK-USD", "venue": "perp_sim", "asset_class": "crypto_perp", "allow_short": true, "tick_size": 0.001, "lot_size": 0.01, "min_qty": 0.1, "min_notional": 10.0, "maker_fee_bps": 2.0, "taker_fee_bps": 5.0, "max_leverage": 3.0, "funding_interval_hours": 8, "maintenance_margin_rate": 0.05 },
+    { "symbol": "AAVE-USD", "venue": "perp_sim", "asset_class": "crypto_perp", "allow_short": true, "tick_size": 0.01, "lot_size": 0.001, "min_qty": 0.01, "min_notional": 10.0, "maker_fee_bps": 2.0, "taker_fee_bps": 5.0, "max_leverage": 3.0, "funding_interval_hours": 8, "maintenance_margin_rate": 0.05 },
+    { "symbol": "ADA-USD", "venue": "perp_sim", "asset_class": "crypto_perp", "allow_short": true, "tick_size": 0.0001, "lot_size": 1.0, "min_qty": 1.0, "min_notional": 10.0, "maker_fee_bps": 2.0, "taker_fee_bps": 5.0, "max_leverage": 3.0, "funding_interval_hours": 8, "maintenance_margin_rate": 0.05 },
+    { "symbol": "DOGE-USD", "venue": "perp_sim", "asset_class": "crypto_perp", "allow_short": true, "tick_size": 1e-5, "lot_size": 1.0, "min_qty": 1.0, "min_notional": 10.0, "maker_fee_bps": 2.0, "taker_fee_bps": 5.0, "max_leverage": 3.0, "funding_interval_hours": 8, "maintenance_margin_rate": 0.05 },
+    { "symbol": "XRP-USD", "venue": "perp_sim", "asset_class": "crypto_perp", "allow_short": true, "tick_size": 0.0001, "lot_size": 0.1, "min_qty": 1.0, "min_notional": 10.0, "maker_fee_bps": 2.0, "taker_fee_bps": 5.0, "max_leverage": 3.0, "funding_interval_hours": 8, "maintenance_margin_rate": 0.05 },
+    { "symbol": "LTC-USD", "venue": "perp_sim", "asset_class": "crypto_perp", "allow_short": true, "tick_size": 0.01, "lot_size": 0.001, "min_qty": 0.01, "min_notional": 10.0, "maker_fee_bps": 2.0, "taker_fee_bps": 5.0, "max_leverage": 3.0, "funding_interval_hours": 8, "maintenance_margin_rate": 0.05 },
+    { "symbol": "AVAX-USD", "venue": "perp_sim", "asset_class": "crypto_perp", "allow_short": true, "tick_size": 0.01, "lot_size": 0.01, "min_qty": 0.01, "min_notional": 10.0, "maker_fee_bps": 2.0, "taker_fee_bps": 5.0, "max_leverage": 3.0, "funding_interval_hours": 8, "maintenance_margin_rate": 0.05 }
+  ],
+  "mcpt": {
+    "method": "bar_return_perm",
+    "metric": "sharpe",
+    "seed": 20260601,
+    "permutations": 200,
+    "block_size": 5,
+    "alpha": 0.05
+  }
+}

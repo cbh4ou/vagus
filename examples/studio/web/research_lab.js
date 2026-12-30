@@ -300,9 +300,93 @@ export async function runLabSampleLob(state) {
   }
 }
 
+function autocorrLag1(xs) {
+  if (xs.length < 5) return 0;
+  const mu = xs.reduce((a, b) => a + b, 0) / xs.length;
+  let num = 0, den = 0;
+  for (let i = 1; i < xs.length; i += 1) {
+    num += (xs[i] - mu) * (xs[i - 1] - mu);
+  }
+  for (let i = 0; i < xs.length; i += 1) {
+    const d = xs[i] - mu;
+    den += d * d;
+  }
+  return den > 1e-18 ? num / den : 0;
+}
+
+export async function runPermutePreview(state) {
+  const svg = getLabEl("perm-svg");
+  const statsBox = getLabEl("perm-stats");
+  if (!svg || !state.dataset?.series?.length || state.client.mode === "inspector") return;
+  const method = getLabEl("perm-method")?.value || "stationary_bootstrap";
+  const bLen = Math.max(1, Number(getLabEl("perm-block-len")?.value || 10));
+  const seed0 = Math.max(1, Number(getLabEl("perm-seed")?.value || 20260101));
+  const primary = state.dataset.series[0];
+  const bars = primary.bars || [];
+  if (bars.length < 20) return;
+
+  const sampleBars = bars.slice(-400);
+  const subDataset = [{ ...primary, bars: sampleBars }];
+  const realC = sampleBars.map((b) => Number(b.close) / Math.max(1e-9, Number(sampleBars[0].close)));
+  const realRets = [];
+  for (let i = 1; i < realC.length; i += 1) realRets.push(realC[i] / realC[i - 1] - 1);
+
+  const synth = [];
+  for (let k = 0; k < 3; k += 1) {
+    const res = await state.client.permuteBars({
+      dataset: subDataset,
+      method,
+      seed: seed0 + k * 17,
+      block_size: Math.round(bLen),
+      mean_block_len: bLen,
+    });
+    const outBars = res.data?.dataset?.[0]?.bars || res.data?.series?.[0]?.bars;
+    if (outBars?.length) {
+      synth.push(outBars.map((b) => Number(b.close) / Math.max(1e-9, Number(outBars[0].close))));
+    }
+  }
+  const all = [...realC, ...synth.flat()];
+  const lo = Math.max(0.05, Math.min(...all) * 0.94);
+  const hi = Math.max(...all) * 1.06;
+  const W = 860, H = 180, pl = 48, pr = 14, pt = 14, pb = 22, pw = W - pl - pr, ph = H - pt - pb;
+  const xAt = (i, n) => pl + (i / Math.max(1, n - 1)) * pw;
+  const yAt = (v) => pt + ((hi - v) / Math.max(1e-9, hi - lo)) * ph;
+  const toPath = (arr) => arr.map((v, i) => `${i === 0 ? "M" : "L"}${xAt(i, arr.length).toFixed(1)},${yAt(v).toFixed(1)}`).join("");
+  const sColors = ["rgba(46,196,182,0.72)", "rgba(91,155,213,0.68)", "rgba(167,139,250,0.65)"];
+  const sPaths = synth.map((arr, k) => `<path d="${toPath(arr)}" fill="none" stroke="${sColors[k % sColors.length]}" stroke-width="1.25"/>`).join("");
+  svg.innerHTML = `
+    <rect width="${W}" height="${H}" fill="#05090d" rx="6"/>
+    <line x1="${pl}" y1="${yAt(1).toFixed(1)}" x2="${W - pr}" y2="${yAt(1).toFixed(1)}" stroke="#2b4453" stroke-dasharray="4 3"/>
+    ${sPaths}
+    <path d="${toPath(realC)}" fill="none" stroke="#f0be4a" stroke-width="1.9"/>
+    <text x="${pl - 5}" y="${pt + 8}" text-anchor="end" fill="#6f8794" font-size="8.5" font-family="ui-monospace,monospace">${hi.toFixed(2)}×</text>
+    <text x="${pl - 5}" y="${pt + ph}" text-anchor="end" fill="#6f8794" font-size="8.5" font-family="ui-monospace,monospace">${lo.toFixed(2)}×</text>
+    <text x="${pl + 6}" y="${pt + 11}" fill="#f0be4a" font-size="9" font-family="ui-monospace,monospace">Real ${primary.symbol} (last ${realC.length}b) vs 3 ${method} paths</text>`;
+
+  if (statsBox) {
+    const rAc1 = autocorrLag1(realRets);
+    const rAcSq = autocorrLag1(realRets.map((r) => r * r));
+    let sAc1 = 0, sAcSq = 0;
+    if (synth.length) {
+      const s0 = synth[0];
+      const sr = [];
+      for (let i = 1; i < s0.length; i += 1) sr.push(s0[i] / s0[i - 1] - 1);
+      sAc1 = autocorrLag1(sr);
+      sAcSq = autocorrLag1(sr.map((r) => r * r));
+    }
+    statsBox.innerHTML = `
+      <span>Real AC(1): <b class="mono">${rAc1.toFixed(3)}</b></span>
+      <span>Real Vol-Cluster AC(r²): <b class="mono">${rAcSq.toFixed(3)}</b></span>
+      <span>Synth[0] AC(1): <b class="mono">${sAc1.toFixed(3)}</b></span>
+      <span>Synth[0] AC(r²): <b class="mono">${sAcSq.toFixed(3)}</b></span>`;
+  }
+}
+
 export function wireResearchLab(state) {
   const btnFan = getLabEl("btn-lab-mcpt-fan");
   if (btnFan) btnFan.addEventListener("click", () => runLabMcptFan(state, true));
+  const btnPerm = getLabEl("btn-run-perm");
+  if (btnPerm) btnPerm.addEventListener("click", () => runPermutePreview(state));
   const btnLob = getLabEl("btn-lab-lob");
   if (btnLob) btnLob.addEventListener("click", () => runLabSampleLob(state));
   const qm = getLabEl("lob-queue-model");

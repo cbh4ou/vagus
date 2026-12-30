@@ -90,6 +90,12 @@ export function renderVisualBuilder(state, el) {
   el["vb-slip"].value = String(s.slippage_bps ?? 0);
 
   const frag = document.createDocumentFragment();
+  if (s.root && s.root !== "null" && (typeof s.root === "object" || String(s.root).trim().length > 2)) {
+    const notice = document.createElement("div");
+    notice.className = "vb-ast-banner mono";
+    notice.textContent = "AST root override active — edit in JSON tab";
+    frag.appendChild(notice);
+  }
   (s.sleeves || []).forEach((sl, idx) => {
     const card = document.createElement("div");
     card.className = `vb-sleeve${sl.enabled === false ? " disabled" : ""}`;

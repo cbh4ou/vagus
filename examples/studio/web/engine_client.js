@@ -473,17 +473,39 @@ export class VagusEngineClient {
         // Fallback to local static files
       }
     }
-    const files = [
+    let files = [
       "crypto_binary_trend_rotation.json",
+      "crypto_market_neutral_ls.json",
+      "crypto_vol_target_trend.json",
+      "crypto_risk_scaled_ast.json",
       "tradfi_dual_momentum.json",
+      "tradfi_all_weather_risk_parity.json",
+      "tradfi_macro_regime_barbell.json",
       "crypto_unfiltered_chase_fail.json",
       "crypto_naive_rsi_fail.json",
     ];
+    let manifestMeta = new Map();
+    try {
+      const mCandidates = makeRelativeRoots().map((r) => `${r}/presets/manifest.json`);
+      const { text: mText } = await fetchFirstOk(mCandidates, 2000);
+      const manifest = parseJsonLossless(mText);
+      if (Array.isArray(manifest?.presets) && manifest.presets.length) {
+        files = manifest.presets.map((item) => item.file).filter(Boolean);
+        for (const item of manifest.presets) {
+          if (item?.id) manifestMeta.set(item.id, item);
+        }
+      }
+    } catch {
+      // Fallback to hardcoded ordered list
+    }
     const presets = [];
     for (const file of files) {
       const candidates = makeRelativeRoots().map((r) => `${r}/presets/${file}`);
       const { text } = await fetchFirstOk(candidates);
-      presets.push(parseJsonLossless(text));
+      const parsed = parseJsonLossless(text);
+      const meta = manifestMeta.get(parsed.id);
+      if (meta) parsed._meta = meta;
+      presets.push(parsed);
     }
     return presets;
   }
@@ -638,6 +660,47 @@ export class VagusEngineClient {
 
   evalExpr(payload) {
     return this._callEndpoint("/api/eval_expr", "vagus_eval_expr_json", payload, 15_000);
+  }
+
+  runWfo(payload) {
+    return this._callEndpoint("/api/wfo", "vagus_wfo_json", payload, 60_000);
+  }
+
+  evalWeights(payload) {
+    return this._callEndpoint("/api/eval_weights", "vagus_eval_weights_json", payload, 30_000);
+  }
+
+  runSignals(payload) {
+    return this._callEndpoint("/api/run_signals", "vagus_run_signals_json", payload, 20_000);
+  }
+
+  permuteBars(payload) {
+    return this._callEndpoint("/api/permute_bars", "vagus_permute_bars_json", payload, 20_000);
+  }
+
+  async runTearsheetMd(payload) {
+    if (this.mode === "http_ws") {
+      try {
+        const res = await fetchWithTimeout(
+          `${this.apiBase}/api/tearsheet_md`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: stringifyBigIntFields(payload),
+          },
+          20_000
+        );
+        const text = await res.text();
+        if (!res.ok) return { source: "http_ws", text: null, error: `HTTP ${res.status}: ${text}` };
+        return { source: "http_ws", text };
+      } catch (err) {
+        return { source: "http_ws", text: null, error: String(err) };
+      }
+    }
+    if (this.mode === "wasm") {
+      return this._invokeWasmText("vagus_tearsheet_md_json", payload);
+    }
+    return { source: "unavailable", text: null, error: "Disconnected from Blood engine." };
   }
 
   _readWasmVersion() {

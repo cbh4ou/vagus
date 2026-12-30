@@ -183,7 +183,7 @@ pub fn render_dashboard_svg(
     // Header bar
     svg.push("<rect x=\"24\" y=\"18\" width=\"1152\" height=\"64\" rx=\"10\" fill=\"#111926\" stroke=\"#223044\"/>")
     svg.push("<text x=\"44\" y=\"46\" fill=\"#f1f5f9\" font-size=\"20\" font-weight=\"700\" font-family=\"ui-sans-serif, system-ui, sans-serif\">${xml_escape(spec.name)}</text>")
-    let sub = "Vagus v0.2  |  ${xml_escape(spec.id)}  |  ${xml_escape(spec.timeframe)}  |  ${bt.bars_evaluated} bars  |  ${fmt_date_from_ns(bt.start_ts_ns)} to ${fmt_date_from_ns(bt.end_ts_ns)}  |  After-tax(30%): ${fmt_signed_pct(bt.after_tax_return_frac, 1)}"
+    let sub = "Vagus v${vagus_core.VAGUS_VERSION}  |  ${xml_escape(spec.id)}  |  ${xml_escape(spec.timeframe)}  |  ${bt.bars_evaluated} bars  |  ${fmt_date_from_ns(bt.start_ts_ns)} to ${fmt_date_from_ns(bt.end_ts_ns)}  |  After-tax(30%): ${fmt_signed_pct(bt.after_tax_return_frac, 1)}"
     svg.push("<text x=\"44\" y=\"67\" fill=\"#8ea0b8\" font-size=\"12\" font-family=\"ui-monospace, monospace\">${sub}</text>")
 
     // Header KPIs + status pill

@@ -49,10 +49,12 @@
 
       <nav class="workbench-tabs" aria-label="Workbench views">
         <button class="wb-tab active" type="button" data-tab="overview">Overview <span class="tab-key mono">1</span></button>
-        <button class="wb-tab" type="button" data-tab="audit">Audit &amp; PBO <span class="tab-key mono">2</span></button>
-        <button class="wb-tab" type="button" data-tab="mcpt">MCPT &amp; Splits <span class="tab-key mono">3</span></button>
-        <button class="wb-tab" type="button" data-tab="dsl">Signal DSL <span class="tab-key mono">4</span></button>
-        <button class="wb-tab" type="button" data-tab="risk">Risk &amp; LOB <span class="tab-key mono">5</span></button>
+        <button class="wb-tab" type="button" data-tab="tearsheet">Tearsheet <span class="tab-key mono">2</span></button>
+        <button class="wb-tab" type="button" data-tab="attribution">Attribution <span class="tab-key mono">3</span></button>
+        <button class="wb-tab" type="button" data-tab="audit">Audit &amp; WFO <span class="tab-key mono">4</span></button>
+        <button class="wb-tab" type="button" data-tab="mcpt">MCPT &amp; Splits <span class="tab-key mono">5</span></button>
+        <button class="wb-tab" type="button" data-tab="dsl">Signal &amp; Stops <span class="tab-key mono">6</span></button>
+        <button class="wb-tab" type="button" data-tab="risk">Risk &amp; LOB <span class="tab-key mono">7</span></button>
       </nav>
 
       <div id="disconnect-banner" class="notice-banner" hidden>
@@ -278,7 +280,76 @@
             </section>
           </div>
 
-          <!-- TAB 2: AUDIT & PBO -->
+          <!-- TAB 2: TEARSHEET -->
+          <div class="tab-pane" data-pane="tearsheet" hidden>
+            <section class="panel" aria-labelledby="ts-heading">
+              <div class="panel-head">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                  <h2 id="ts-heading">Institutional Tearsheet</h2>
+                  <span class="panel-tag mono">Wasm32 · live</span>
+                </div>
+                <div class="ts-exports">
+                  <button id="btn-ts-export-html" class="btn btn-primary btn-sm" type="button">Export HTML</button>
+                  <button id="btn-ts-export-md" class="btn btn-sm" type="button">Export MD</button>
+                  <button id="btn-ts-print" class="btn btn-sm" type="button">Print / PDF</button>
+                </div>
+              </div>
+              <div id="ts-preset-strip" class="ts-preset-strip" aria-label="Strategy archetype selector"></div>
+              <div id="tearsheet-content"></div>
+            </section>
+          </div>
+
+          <!-- TAB 3: ATTRIBUTION & TRADES -->
+          <div class="tab-pane" data-pane="attribution" hidden>
+            <section class="panel" aria-labelledby="att-w-heading">
+              <div class="panel-head">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                  <h2 id="att-w-heading">Historical Target Weights &amp; Leverage</h2>
+                  <span id="att-weights-badge" class="panel-tag live mono">vagus_eval_weights_json</span>
+                </div>
+              </div>
+              <div id="att-weights-box"></div>
+            </section>
+
+            <div class="row-3">
+              <section class="panel">
+                <div class="panel-head"><h2>Asset Attribution</h2><span class="panel-tag mono">by_asset</span></div>
+                <div id="att-asset-box"></div>
+              </section>
+              <section class="panel">
+                <div class="panel-head"><h2>Regime Attribution</h2><span class="panel-tag mono">by_regime</span></div>
+                <div id="att-regime-box"></div>
+              </section>
+              <section class="panel">
+                <div class="panel-head"><h2>Friction Drag</h2><span class="panel-tag mono">fees+slip+fund</span></div>
+                <div id="att-friction-box"></div>
+              </section>
+            </div>
+
+            <div class="row-2">
+              <section class="panel">
+                <div class="panel-head"><h2>Universe Correlation Matrix</h2><span class="panel-tag mono">Pearson daily</span></div>
+                <div id="att-corr-box" class="ts-hm-wrap"></div>
+              </section>
+              <section class="panel">
+                <div class="panel-head"><h2>MAE vs MFE Excursion</h2><span class="panel-tag mono">round_trip_trades</span></div>
+                <div id="att-maemfe-box"></div>
+              </section>
+            </div>
+
+            <div class="row-2">
+              <section class="panel">
+                <div class="panel-head"><h2>Round-Trip Distribution</h2><span class="panel-tag mono">net return %</span></div>
+                <div id="att-trhist-box"></div>
+              </section>
+              <section class="panel">
+                <div class="panel-head"><h2>Best / Worst Closed Trades</h2><span class="panel-tag mono">top 6 / bottom 6</span></div>
+                <div id="att-trades-box" class="att-tbl-wrap"></div>
+              </section>
+            </div>
+          </div>
+
+          <!-- TAB 4: AUDIT & WFO -->
           <div class="tab-pane" data-pane="audit" hidden>
             <section class="panel" aria-labelledby="audit-heading">
               <div class="panel-head">
@@ -339,9 +410,40 @@
                 </div>
               </section>
             </div>
+
+            <section class="panel" aria-labelledby="wfo-heading">
+              <div class="panel-head">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                  <h2 id="wfo-heading">Walk-Forward Optimization (WFO)</h2>
+                  <span id="wfo-time-badge" class="panel-tag live mono">vagus_wfo_json</span>
+                </div>
+                <div class="lab-actions">
+                  <select id="wfo-param" class="perms-select mono" aria-label="WFO parameter">
+                    <option value="rebalance_every_bars" selected>rebalance_every_bars</option>
+                    <option value="lookback_bars">lookback_bars</option>
+                    <option value="fast_len">fast_len</option>
+                    <option value="slow_len">slow_len</option>
+                  </select>
+                  <label class="lab-inline"><span>Train</span><input id="wfo-train" type="number" min="100" max="1500" step="50" value="500" class="mono" /></label>
+                  <label class="lab-inline"><span>Test</span><input id="wfo-test" type="number" min="60" max="500" step="20" value="180" class="mono" /></label>
+                  <label class="lab-inline"><span>Step</span><input id="wfo-step" type="number" min="60" max="500" step="20" value="180" class="mono" /></label>
+                  <button id="btn-run-wfo" class="btn btn-primary btn-sm" type="button">Run WFO</button>
+                </div>
+              </div>
+              <div id="wfo-kpis" class="wfo-kpis"></div>
+              <div class="row-2" style="margin-top:8px">
+                <div class="svg-wrap"><svg id="wfo-svg" viewBox="0 0 520 170" role="img" aria-label="Stitched WFO OOS equity"></svg></div>
+                <div class="att-tbl-wrap">
+                  <table class="tape-table">
+                    <thead><tr><th>Fold</th><th>Train</th><th>Test</th><th class="num">Param</th><th class="num">IS SR</th><th class="num">OOS SR</th></tr></thead>
+                    <tbody id="wfo-tbody"><tr><td colspan="6" class="muted">Click Run WFO.</td></tr></tbody>
+                  </table>
+                </div>
+              </div>
+            </section>
           </div>
 
-          <!-- TAB 3: MCPT & SPLITS -->
+          <!-- TAB 5: MCPT & SPLITS -->
           <div class="tab-pane" data-pane="mcpt" hidden>
             <section class="panel" aria-labelledby="lab-compare-heading">
               <div class="panel-head">
@@ -395,9 +497,30 @@
                 <vagus-split-explorer id="lab-split-explorer"></vagus-split-explorer>
               </section>
             </div>
+
+            <section class="panel" aria-labelledby="perm-heading">
+              <div class="panel-head">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                  <h2 id="perm-heading">Synthetic Bar Permutation Inspector</h2>
+                  <span class="panel-tag mono">vagus_permute_bars_json</span>
+                </div>
+                <div class="lab-actions">
+                  <select id="perm-method" class="perms-select mono" aria-label="Permutation method">
+                    <option value="stationary_bootstrap" selected>stationary_bootstrap</option>
+                    <option value="block_perm">block_perm</option>
+                    <option value="bar_perm">bar_perm</option>
+                  </select>
+                  <label class="lab-inline"><span>Len</span><input id="perm-block-len" type="number" min="1" max="60" step="1" value="10" class="mono" /></label>
+                  <label class="lab-inline"><span>Seed</span><input id="perm-seed" type="number" min="1" step="1" value="20260101" class="mono" style="width:84px" /></label>
+                  <button id="btn-run-perm" class="btn btn-primary btn-sm" type="button">Resample</button>
+                </div>
+              </div>
+              <div class="svg-wrap"><svg id="perm-svg" viewBox="0 0 860 180" role="img" aria-label="Permuted synthetic price paths"></svg></div>
+              <div id="perm-stats" class="perm-stats"></div>
+            </section>
           </div>
 
-          <!-- TAB 4: SIGNAL DSL -->
+          <!-- TAB 6: SIGNAL & STOPS -->
           <div class="tab-pane" data-pane="dsl" hidden>
             <section class="panel" aria-labelledby="dsl-heading">
               <div class="panel-head">
@@ -417,9 +540,43 @@
                 <canvas id="dsl-canvas"></canvas>
               </div>
             </section>
+
+            <section class="panel" aria-labelledby="sig-heading">
+              <div class="panel-head">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                  <h2 id="sig-heading">Discrete Signal &amp; Stop Simulator</h2>
+                  <span id="sig-time-badge" class="panel-tag live mono">vagus_run_signals_json</span>
+                </div>
+                <div class="lab-actions" style="flex-wrap:wrap">
+                  <select id="sig-symbol" class="perms-select mono" aria-label="Signal symbol"></select>
+                  <select id="sig-template" class="perms-select mono" aria-label="Signal template">
+                    <option value="ema_cross" selected>EMA 12/48 Cross</option>
+                    <option value="rsi_mr">RSI 14 (30/65)</option>
+                    <option value="donchian">Donchian 20/10</option>
+                  </select>
+                  <label class="lab-inline"><span>SL%</span><input id="sig-sl-pct" type="number" min="0" max="50" step="1" value="8" class="mono" style="width:46px" /></label>
+                  <label class="lab-inline"><span>TP%</span><input id="sig-tp-pct" type="number" min="0" max="100" step="1" value="20" class="mono" style="width:46px" /></label>
+                  <label class="lab-inline"><input id="sig-sl-trail" type="checkbox" checked /><span>Trail</span></label>
+                  <label class="lab-inline"><span>Time</span><input id="sig-time-stop" type="number" min="0" max="200" step="5" value="0" class="mono" style="width:46px" /></label>
+                  <label class="lab-inline"><span>Fee bp</span><input id="sig-fee-bps" type="number" min="0" max="50" step="1" value="6" class="mono" style="width:44px" /></label>
+                  <button id="btn-run-signals" class="btn btn-primary btn-sm" type="button">Run Signals</button>
+                </div>
+              </div>
+              <div id="sig-kpis" class="sig-kpis"></div>
+              <div class="row-2" style="margin-top:8px">
+                <div id="sig-chart-box"></div>
+                <div id="sig-maemfe-box"></div>
+              </div>
+              <div class="att-tbl-wrap" style="margin-top:8px">
+                <table class="tape-table">
+                  <thead><tr><th>Window</th><th>Exit Reason</th><th class="num">Hold</th><th class="num">Ret</th><th class="num">MAE</th><th class="num">MFE</th><th class="num">Net PnL</th></tr></thead>
+                  <tbody id="sig-trades-tbody"><tr><td colspan="7" class="muted">Click Run Signals.</td></tr></tbody>
+                </table>
+              </div>
+            </section>
           </div>
 
-          <!-- TAB 5: RISK & LOB -->
+          <!-- TAB 7: RISK & LOB -->
           <div class="tab-pane" data-pane="risk" hidden>
             <div class="row-2">
               <section class="panel" aria-labelledby="alloc-heading">

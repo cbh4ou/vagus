@@ -1,20 +1,24 @@
 # Example Strategy Presets
 
-Declarative `StrategySpec` v1.0 JSON presets showcasing both realistic baselines and intentional failure modes (to test overfitting detection and drawdown reporting).
+Declarative `StrategySpec` v1.0 JSON presets (ordered in `manifest.json`) spanning trend rotation, market-neutral long/short, volatility targeting, nested `StrategyNode` ASTs, risk parity, and intentional failure modes on real public Coinbase and Yahoo Finance ETF daily bars.
 
-| Preset | Dataset | Purpose |
-| --- | --- | --- |
-| `crypto_binary_trend_rotation.json` | `crypto_spot_real.jsonl` | **Baseline:** `BTC-USD > SMA(100)` gate with 2% hysteresis → Top-3 inverse-vol momentum, weekly rebalance. |
-| `tradfi_dual_momentum.json` | `tradfi_etfs_real.jsonl` | **Baseline:** Classic `SPY`/`QQQ`/`EFA` top-2 dual momentum rotating defensively to `TLT`/`GLD`/`SHY`. |
-| `crypto_unfiltered_chase_fail.json` | `crypto_spot_real.jsonl` | **Fail case:** Daily Top-3 7-day chase with no trend gate, rank buffer, or deadband (high turnover & drawdown). |
-| `crypto_naive_rsi_fail.json` | `crypto_spot_real.jsonl` | **Fail case:** Unfiltered `RSI(14) < 35` dip buyer illustrating poor risk-adjusted out-of-sample stats. |
+| Preset | Dataset | Archetype | Key Features |
+| --- | --- | --- | --- |
+| `crypto_binary_trend_rotation.json` | `crypto_spot_real.jsonl` | Trend Rotation | `BTC-USD > SMA(100)` gate (2% hysteresis) → Top-3 inverse-vol momentum, weekly rebalance. |
+| `crypto_market_neutral_ls.json` | `crypto_spot_real.jsonl` | Market-Neutral L/S | `FilterRank { LongShort }`, top-3 long / bottom-3 short, 1.4× gross, ~0 net bias, perp margin/liq guards. |
+| `crypto_vol_target_trend.json` | `crypto_spot_real.jsonl` | Vol-Target Trend | `EMA(14/60)` inverse-vol trend with causal 20d realized-vol targeting capped at 35% ann. vol. |
+| `crypto_risk_scaled_ast.json` | `crypto_spot_real.jsonl` | AST `ScaleCap` | `StrategySpec.root` scaling gross exposure across 3 BTC `LogZScoreRisk` bands over a 50d `Breadth` gate. |
+| `tradfi_dual_momentum.json` | `tradfi_etfs_real.jsonl` | Dual Momentum | `SPY`/`QQQ`/`EFA` top-2 momentum rotating defensively into `TLT`/`GLD`/`SHY`. |
+| `tradfi_all_weather_risk_parity.json` | `tradfi_etfs_real.jsonl` | Risk Parity | `StrategySpec.root` `Group { RiskParity }` across `SPY`/`EFA`/`TLT`/`GLD`/`SHY`, 10% vol target, monthly. |
+| `tradfi_macro_regime_barbell.json` | `tradfi_etfs_real.jsonl` | AST Barbell | `CapitalSplit` combining 70% `RelStrength(SPY, SHY)` regime switch with 30% `RollingVol` `ScaleCap`. |
+| `crypto_unfiltered_chase_fail.json` | `crypto_spot_real.jsonl` | Fail Case | Daily Top-3 7d chase with no gate, rank buffer, or deadband (high turnover & drawdown). |
+| `crypto_naive_rsi_fail.json` | `crypto_spot_real.jsonl` | Fail Case | Unfiltered `RSI(14) < 35` dip buyer illustrating unshielded mean-reversion drawdown risk. |
 
 ## Quick Usage
 
 ```sh
-./dist/vagus verify examples/presets/crypto_binary_trend_rotation.json \
-  --data examples/data/crypto_spot_real.jsonl --permutations 50
-./dist/vagus run examples/presets/crypto_binary_trend_rotation.json \
-  --data examples/data/crypto_spot_real.jsonl \
-  --permutations 200 --workers 4
+./dist/vagus run examples/presets/crypto_market_neutral_ls.json \
+  --data examples/data/crypto_spot_real.jsonl --permutations 200 --workers 4
+./dist/vagus verify examples/presets/tradfi_all_weather_risk_parity.json \
+  --data examples/data/tradfi_etfs_real.jsonl --permutations 50
 ```

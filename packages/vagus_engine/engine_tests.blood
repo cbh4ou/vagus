@@ -770,3 +770,32 @@ test "permute_market_view_into and stationary_bootstrap_market_view_into co-perm
         assert vagus_core.approx_eq(dst2.ext_values[t], r_ohlc, 1e-9)
     }
 }
+
+test "run_backtest_ast_mv populates round_trip_trades with MAE, MFE, and hold_bars" {
+    let s1 = gen_synth_series("BTC-PERP", "crypto_perp", 100.0, 90, 901, 0.001, 0.035, 0.5)
+    let list: Vec<vagus_core.BarSeries> = [s1]
+    let m = build_market_view(list.view_of())
+    let root = StrategyNode.IfElse {
+        node_id: "rt_flip",
+        lhs: .Ema { symbol: "BTC-PERP", period: 3 },
+        op: .Gt,
+        rhs: .Ema { symbol: "BTC-PERP", period: 8 },
+        hysteresis_pct: 0.0,
+        true_label: "long",
+        false_label: "short",
+        then_branch: [.Asset { symbol: "BTC-PERP", is_perp: true, leverage: 1.0, side_sign: 1.0 }],
+        else_branch: [.Asset { symbol: "BTC-PERP", is_perp: true, leverage: 1.0, side_sign: -1.0 }],
+    }
+    let spec = mk_demo_spec()
+    spec.initial_equity = 25000.0
+    spec.rebalance_every_bars = 1
+    spec.root = encode_strategy_node(root)
+    let res = run_backtest_ast_mv(spec, root, m)
+    assert !res.round_trip_trades.is_empty()
+    for rt in res.round_trip_trades {
+        assert vagus_core.is_finite(rt.net_pnl) && vagus_core.is_finite(rt.return_frac)
+        assert vagus_core.is_finite(rt.mae_frac) && rt.mae_frac <= 1e-9
+        assert vagus_core.is_finite(rt.mfe_frac) && rt.mfe_frac >= -1e-9
+        assert rt.exit_bar >= rt.entry_bar
+    }
+}

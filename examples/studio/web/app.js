@@ -31,9 +31,14 @@ import {
   resetQuantCaches,
   runQuantAudit,
   runSignalDsl,
+  runSignalStopLab,
   runSweepAndPbo,
+  runWfoLab,
   wireQuantLab,
 } from "./quant_lab.js";
+import { renderTearsheetView, wireTearsheetView } from "./tearsheet_view.js";
+import { renderAttributionLab } from "./attribution_lab.js";
+import { runPermutePreview } from "./research_lab.js";
 
 const REGIME_META = {
   crypto_spot_real: [
@@ -105,6 +110,16 @@ const state = {
   dslHash: null,
   dslResult: null,
   dslMs: null,
+  wfoHash: null,
+  wfoResult: null,
+  wfoMs: null,
+  sigResult: null,
+  attWeightsCacheKey: null,
+  attWeightsData: null,
+  tsAnalyticsKey: null,
+  tsAnalyticsReport: null,
+  tsLogScale: true,
+  tsExportCache: null,
 };
 
 const el = {};
@@ -145,11 +160,16 @@ function bindElements() {
 }
 
 function datasetKeyForPreset(presetId) {
-  return presetId === "tradfi_dual_momentum" ? "tradfi_etfs_real" : "crypto_spot_real";
+  const id = String(presetId || "");
+  return id.includes("tradfi") || id.includes("etf") ? "tradfi_etfs_real" : "crypto_spot_real";
 }
 
 function activeAccountForPreset() {
-  return state.strategy?.id !== "tradfi_dual_momentum" ? state.account : null;
+  const id = String(state.strategy?.id || "");
+  if (id.includes("tradfi") || id.includes("etf") || id.includes("market_neutral") || id.includes("ls")) {
+    return null;
+  }
+  return state.account;
 }
 
 function isSpotOrEtfSymbol(symbol) {
@@ -989,15 +1009,21 @@ async function runActiveStrategy() {
 
 async function runActiveTabData(tab) {
   if (state.client?.mode === "inspector") return;
-  if (tab === "audit") {
+  if (tab === "tearsheet") {
+    await renderTearsheetView(state, selectPreset);
+  } else if (tab === "attribution") {
+    await renderAttributionLab(state);
+  } else if (tab === "audit") {
     await runQuantAudit(state, false);
     await runSweepAndPbo(state, false);
+    if (!state.wfoResult) await runWfoLab(state, false);
   } else if (tab === "mcpt") {
-    await Promise.all([runLabMcptFan(state, false), runDefaultSplitEval(state, false)]);
+    await Promise.all([runLabMcptFan(state, false), runDefaultSplitEval(state, false), runPermutePreview(state)]);
     const lc = document.getElementById("lab-compare-chart");
     if (lc && typeof lc.refresh === "function") lc.refresh();
   } else if (tab === "dsl") {
     await runSignalDsl(state, false);
+    if (!state.sigResult) await runSignalStopLab(state);
   } else if (tab === "risk") {
     if (!state.labLobLoaded) await runLabSampleLob(state);
   } else if (tab === "overview") {
@@ -1284,10 +1310,12 @@ function attachEvents() {
       e.preventDefault();
       togglePlayback();
     } else if (e.key === "1") activateTab("overview");
-    else if (e.key === "2") activateTab("audit");
-    else if (e.key === "3") activateTab("mcpt");
-    else if (e.key === "4") activateTab("dsl");
-    else if (e.key === "5") activateTab("risk");
+    else if (e.key === "2") activateTab("tearsheet");
+    else if (e.key === "3") activateTab("attribution");
+    else if (e.key === "4") activateTab("audit");
+    else if (e.key === "5") activateTab("mcpt");
+    else if (e.key === "6") activateTab("dsl");
+    else if (e.key === "7") activateTab("risk");
   });
 }
 
@@ -1297,6 +1325,7 @@ async function init() {
   attachEvents();
   wireResearchLab(state);
   wireQuantLab(state);
+  wireTearsheetView(state);
 
   state.client = new VagusEngineClient({
     onEvent: (evt) => {

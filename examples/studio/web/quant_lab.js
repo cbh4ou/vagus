@@ -5,7 +5,8 @@
  *   - API / CLI     (copy-paste CLI, MCP, Python C-ABI snippets)
  */
 
-import { escapeHtml, fmtNum, fmtPct, nsToIsoDate } from "./vagus-ui/tokens.js";
+import { escapeHtml, fmtNum, fmtPct, fmtSignedPct, fmtUsd, nsToIsoDate } from "./vagus-ui/tokens.js";
+import { buildMaeMfeSvg } from "./attribution_lab.js";
 
 function $(id) {
   return typeof document !== "undefined" ? document.getElementById(id) : null;
@@ -66,6 +67,13 @@ export function resetQuantCaches(state) {
   state.pboResult = null;
   state.dslHash = null;
   state.dslResult = null;
+  state.wfoHash = null;
+  state.wfoResult = null;
+  state.sigResult = null;
+  state.attWeightsCacheKey = null;
+  state.attWeightsData = null;
+  state.tsAnalyticsKey = null;
+  state.tsAnalyticsReport = null;
 }
 
 export function currentSpecHash(state) {
@@ -269,7 +277,7 @@ function renderPboPanel(pbo, elapsedMs) {
     <line x1="${x0.toFixed(1)}" y1="${pt}" x2="${x0.toFixed(1)}" y2="${pt + ph}" stroke="#e85d5d" stroke-width="1.4" stroke-dasharray="4 3" />
     <line x1="${xm.toFixed(1)}" y1="${pt}" x2="${xm.toFixed(1)}" y2="${pt + ph}" stroke="#f0be4a" stroke-width="2" />
     <text x="${x0.toFixed(1)}" y="${pt - 2}" text-anchor="middle" fill="#e85d5d" font-size="9" font-family="ui-monospace, monospace">0</text>
-    <text x="${xm.toFixed(1)}" y="${pt + 10}" text-anchor="${xm > W * 0.75 ? "end" : "start"}" dx="${xm > W * 0.75 ? -4 : 4}" fill="#f0be4a" font-size="9" font-family="ui-monospace, monospace">med ${pbo.median_logit >= 0 ? "+" : ""}${pbo.median_logit.toFixed(2)}</text>
+    <text x="${xm.toFixed(1)}" y="${pt + 11}" text-anchor="${pbo.median_logit < 0 ? "end" : "start"}" dx="${pbo.median_logit < 0 ? -5 : 5}" fill="#f0be4a" font-size="9" font-family="ui-monospace, monospace">med ${pbo.median_logit >= 0 ? "+" : ""}${pbo.median_logit.toFixed(2)}</text>
     <text x="${pl}" y="${H - 8}" fill="#6f8794" font-size="9" font-family="ui-monospace, monospace">${lo.toFixed(1)}</text>
     <text x="${W - pr}" y="${H - 8}" text-anchor="end" fill="#6f8794" font-size="9" font-family="ui-monospace, monospace">${hi.toFixed(1)}</text>
   `;
@@ -565,7 +573,7 @@ export function openApiSnippetsModal(state) {
   const body = $("api-modal-body");
   if (!modal || !body) return;
   const pid = state.activePresetId || "crypto_binary_trend_rotation";
-  const ds = pid === "tradfi_dual_momentum" ? "tradfi_etfs_real.jsonl" : "crypto_spot_real.jsonl";
+  const ds = (pid.includes("tradfi") || pid.includes("etf")) ? "tradfi_etfs_real.jsonl" : "crypto_spot_real.jsonl";
   const cli = `./dist/vagus run examples/presets/${pid}.json --data examples/data/${ds} --permutations 500
 ./dist/vagus audit examples/presets/${pid}.json --data examples/data/${ds} --checks examples/audit/sample_checks.json
 ./dist/vagus bench examples/presets/${pid}.json --data examples/data/${ds} --permutations 500 --workers 4`;
@@ -596,6 +604,232 @@ pbo = v.cscv_pbo(trial_returns, n_blocks=8)`;
   if (typeof modal.showModal === "function") modal.showModal();
 }
 
+function renderWfoPanel(res, elapsedMs) {
+  const tb = $("wfo-time-badge");
+  if (tb) tb.textContent = elapsedMs != null ? `${elapsedMs} ms` : "";
+  const kBox = $("wfo-kpis");
+  const svg = $("wfo-svg");
+  const tbody = $("wfo-tbody");
+  if (!res || !Array.isArray(res.folds)) {
+    if (kBox) kBox.innerHTML = "";
+    if (svg) svg.innerHTML = "";
+    if (tbody) tbody.innerHTML = `<tr><td colspan="6" class="muted">Click Run WFO to evaluate rolling in-sample / out-of-sample walk-forward folds.</td></tr>`;
+    return;
+  }
+  if (kBox) {
+    const items = [
+      ["Folds", String(res.fold_count)],
+      ["OOS Ret", fmtSignedPct(res.stitched_oos_return_frac, 1)],
+      ["OOS Sharpe", fmtNum(res.stitched_oos_sharpe, 2)],
+      ["OOS MaxDD", fmtPct(-Math.abs(res.stitched_oos_max_dd_frac || 0), 1)],
+      ["Pos Folds", fmtPct(res.positive_fold_frac, 0)],
+      ["Mean OOS SR", fmtNum(res.mean_oos_score, 2)],
+    ];
+    kBox.innerHTML = items.map(([k, v]) => `<div class="kpi-mini"><div class="k-label">${k}</div><div class="k-val mono">${v}</div></div>`).join("");
+  }
+  const eq = Array.isArray(res.stitched_oos_equity) ? res.stitched_oos_equity.map(Number) : [];
+  if (svg && eq.length > 1) {
+    const W = 520, H = 170, pl = 52, pr = 14, pt = 14, pb = 22, pw = W - pl - pr, ph = H - pt - pb;
+    const lo = Math.min(...eq) * 0.96;
+    const hi = Math.max(...eq) * 1.04;
+    const xAt = (i) => pl + (i / Math.max(1, eq.length - 1)) * pw;
+    const yAt = (v) => pt + ((hi - v) / Math.max(1e-9, hi - lo)) * ph;
+    const step = Math.max(1, Math.floor(eq.length / 260));
+    const pts = [];
+    for (let i = 0; i < eq.length; i += step) pts.push(`${pts.length === 0 ? "M" : "L"}${xAt(i).toFixed(1)},${yAt(eq[i]).toFixed(1)}`);
+    pts.push(`L${xAt(eq.length - 1).toFixed(1)},${yAt(eq[eq.length - 1]).toFixed(1)}`);
+    svg.innerHTML = `
+      <rect width="${W}" height="${H}" fill="#05090d" rx="6"/>
+      <line x1="${pl}" y1="${yAt(eq[0]).toFixed(1)}" x2="${W - pr}" y2="${yAt(eq[0]).toFixed(1)}" stroke="#2b4453" stroke-dasharray="4 3"/>
+      <path d="${pts.join("")}" fill="none" stroke="#f0be4a" stroke-width="1.8"/>
+      <text x="${pl - 5}" y="${pt + 8}" text-anchor="end" fill="#6f8794" font-size="8.5" font-family="ui-monospace,monospace">$${(hi / 1000).toFixed(0)}k</text>
+      <text x="${pl - 5}" y="${pt + ph}" text-anchor="end" fill="#6f8794" font-size="8.5" font-family="ui-monospace,monospace">$${(lo / 1000).toFixed(0)}k</text>
+      <text x="${pl + 5}" y="${pt + 10}" fill="#a7bac5" font-size="8.5" font-family="ui-monospace,monospace">Stitched OOS Equity (${eq.length} bars)</text>`;
+  }
+  if (tbody) {
+    tbody.innerHTML = res.folds.map((f) => {
+      const col = f.oos_score >= 0 ? "var(--vagal)" : "var(--coral)";
+      return `<tr><td class="mono">F${f.fold_index}</td><td class="mono muted">${f.train_start}–${f.train_end}</td><td class="mono muted">${f.test_start}–${f.test_end}</td><td class="num mono">${Number(f.chosen_param).toFixed(Number.isInteger(Number(f.chosen_param)) ? 0 : 1)}</td><td class="num mono">${fmtNum(f.train_score, 2)}</td><td class="num mono" style="color:${col}">${fmtNum(f.oos_score, 2)}</td></tr>`;
+    }).join("");
+  }
+}
+
+export async function runWfoLab(state, force = false) {
+  if (!state.strategy || !state.dataset || state.client.mode === "inspector") return;
+  const paramKey = $("wfo-param")?.value || "rebalance_every_bars";
+  const tr = Math.max(100, Number($("wfo-train")?.value || 500));
+  const te = Math.max(60, Number($("wfo-test")?.value || 180));
+  const st = Math.max(60, Number($("wfo-step")?.value || 180));
+  const hash = `${currentSpecHash(state)}::${paramKey}::${tr}::${te}::${st}`;
+  if (!force && state.wfoHash === hash && state.wfoResult) {
+    renderWfoPanel(state.wfoResult, state.wfoMs);
+    return;
+  }
+  const vals = paramKey === "rebalance_every_bars" ? [3, 5, 7, 14]
+    : paramKey === "lookback_bars" ? [14, 21, 30, 60]
+    : paramKey === "fast_len" ? [8, 12, 20]
+    : [40, 60, 100];
+  const tb = $("wfo-time-badge");
+  if (tb) tb.textContent = "Running WFO…";
+  const t0 = performance.now();
+  const res = await state.client.runWfo({
+    strategy: state.strategy,
+    dataset: state.dataset.series,
+    param_key: paramKey,
+    values: vals,
+    train_bars: tr,
+    test_bars: te,
+    step_bars: st,
+    metric: "sharpe",
+  });
+  const ms = Math.round(performance.now() - t0);
+  if (res.data?.ok && res.data.result) {
+    state.wfoHash = hash;
+    state.wfoResult = res.data.result;
+    state.wfoMs = ms;
+    renderWfoPanel(res.data.result, ms);
+  } else {
+    if (tb) tb.textContent = res.data?.error || res.error || "WFO failed";
+  }
+}
+
+function buildSignalTemplate(sym, tpl) {
+  if (tpl === "rsi_mr") {
+    return {
+      entries: { op: "lt", lhs: { op: "rsi", period: 14, x: { op: "close", symbol: sym } }, rhs: { op: "const", value: 30 } },
+      exits: { op: "gt", lhs: { op: "rsi", period: 14, x: { op: "close", symbol: sym } }, rhs: { op: "const", value: 65 } },
+    };
+  }
+  if (tpl === "donchian") {
+    return {
+      entries: { op: "gt", lhs: { op: "donchian_pos", period: 20, symbol: sym }, rhs: { op: "const", value: 0.90 } },
+      exits: { op: "lt", lhs: { op: "donchian_pos", period: 10, symbol: sym }, rhs: { op: "const", value: 0.15 } },
+    };
+  }
+  return {
+    entries: { op: "cross_above", lhs: { op: "ema", period: 12, x: { op: "close", symbol: sym } }, rhs: { op: "ema", period: 48, x: { op: "close", symbol: sym } } },
+    exits: { op: "cross_below", lhs: { op: "ema", period: 12, x: { op: "close", symbol: sym } }, rhs: { op: "ema", period: 48, x: { op: "close", symbol: sym } } },
+  };
+}
+
+export function populateSignalSymbols(state) {
+  const sel = $("sig-symbol");
+  if (!sel || !state.dataset?.series?.length) return;
+  const cur = sel.value;
+  sel.innerHTML = state.dataset.series.map((s) => `<option value="${escapeHtml(s.symbol)}">${escapeHtml(s.symbol)}</option>`).join("");
+  if (cur && state.dataset.series.some((s) => s.symbol === cur)) sel.value = cur;
+}
+
+export async function runSignalStopLab(state) {
+  if (!state.dataset?.series?.length || state.client.mode === "inspector") return;
+  populateSignalSymbols(state);
+  const sym = $("sig-symbol")?.value || state.dataset.series[0].symbol;
+  const tpl = $("sig-template")?.value || "ema_cross";
+  const slPct = Math.max(0, Number($("sig-sl-pct")?.value || 0)) / 100;
+  const tpPct = Math.max(0, Number($("sig-tp-pct")?.value || 0)) / 100;
+  const trail = Boolean($("sig-sl-trail")?.checked);
+  const timeStop = Math.max(0, Math.round(Number($("sig-time-stop")?.value || 0)));
+  const feeBps = Math.max(0, Number($("sig-fee-bps")?.value || 5));
+  const { entries, exits } = buildSignalTemplate(sym, tpl);
+  const tb = $("sig-time-badge");
+  if (tb) tb.textContent = "Running…";
+  const t0 = performance.now();
+  const res = await state.client.runSignals({
+    dataset: state.dataset.series,
+    config: {
+      symbol: sym,
+      initial_cash: 100000.0,
+      fees_frac: feeBps / 10000,
+      slippage_frac: 0.0004,
+      size_mode: "all_cash",
+      size_value: 1.0,
+      sl_stop: slPct,
+      tp_stop: tpPct,
+      sl_trail: trail,
+      time_stop_bars: timeStop,
+      exec_price_mode: "next_open",
+      stop_check_mode: "ohlc",
+      conservative_stop_first: true,
+      annualization_bars: Number(state.strategy?.annualization_bars || 365),
+    },
+    entries,
+    exits,
+  });
+  const ms = Math.round(performance.now() - t0);
+  if (tb) tb.textContent = `${ms} ms`;
+  if (!res.data?.ok || !res.data.result) {
+    const k = $("sig-kpis");
+    if (k) k.innerHTML = `<span style="color:var(--coral)">${escapeHtml(res.data?.error || res.error || "Signal run failed")}</span>`;
+    return;
+  }
+  const r = res.data.result;
+  state.sigResult = r;
+  const m = r.metrics;
+  const trades = r.trades || [];
+  const kBox = $("sig-kpis");
+  if (kBox) {
+    const items = [
+      ["Return", fmtSignedPct(m.total_return_frac, 1)],
+      ["Sharpe", fmtNum(m.sharpe, 2)],
+      ["MaxDD", fmtPct(-Math.abs(m.max_drawdown_frac), 1)],
+      ["Trades", String(trades.length)],
+      ["Win Rate", fmtPct(m.win_rate_frac, 1)],
+      ["PF", fmtNum(m.profit_factor, 2)],
+      ["Fees", fmtUsd(m.total_fees)],
+    ];
+    kBox.innerHTML = items.map(([k, v]) => `<div class="kpi-mini"><div class="k-label">${k}</div><div class="k-val mono">${v}</div></div>`).join("");
+  }
+  // Dual-pane SVG: Price with entry/exit markers + Equity curve
+  const pBox = $("sig-chart-box");
+  const ser = state.dataset.series.find((s) => s.symbol === sym);
+  if (pBox && ser?.bars?.length && r.equity_curve?.length) {
+    const n = Math.min(ser.bars.length, r.equity_curve.length);
+    const closes = ser.bars.slice(0, n).map((b) => Number(b.close));
+    const eq = r.equity_curve.slice(0, n).map(Number);
+    const W = 560, H = 225, pl = 52, pr = 12, pt = 14, pb = 20, gap = 14, topH = 112, botTop = pt + topH + gap, botH = H - pt - pb - gap - topH, pw = W - pl - pr;
+    const xAt = (i) => pl + (i / Math.max(1, n - 1)) * pw;
+    const cLo = Math.min(...closes), cHi = Math.max(...closes);
+    const eLo = Math.min(...eq) * 0.96, eHi = Math.max(...eq) * 1.04;
+    const yC = (v) => pt + ((cHi - v) / Math.max(1e-9, cHi - cLo)) * topH;
+    const yE = (v) => botTop + ((eHi - v) / Math.max(1e-9, eHi - eLo)) * botH;
+    const step = Math.max(1, Math.floor(n / 260));
+    let pc = "", pe = "";
+    for (let i = 0; i < n; i += step) {
+      pc += `${pc ? "L" : "M"}${xAt(i).toFixed(1)},${yC(closes[i]).toFixed(1)}`;
+      pe += `${pe ? "L" : "M"}${xAt(i).toFixed(1)},${yE(eq[i]).toFixed(1)}`;
+    }
+    const marks = trades.slice(-60).map((t) => {
+      const ex = xAt(Math.min(n - 1, t.entry_bar));
+      const ey = yC(closes[Math.min(n - 1, t.entry_bar)]);
+      const xx = xAt(Math.min(n - 1, t.exit_bar));
+      const xy = yC(closes[Math.min(n - 1, t.exit_bar)]);
+      const xCol = t.exit_reason === "sl_stop" ? "#e85d5d" : t.exit_reason === "tp_stop" ? "#2ec4b6" : "#f0a943";
+      return `<polygon points="${ex.toFixed(1)},${(ey - 4).toFixed(1)} ${(ex - 3).toFixed(1)},${(ey + 2).toFixed(1)} ${(ex + 3).toFixed(1)},${(ey + 2).toFixed(1)}" fill="#2ec4b6"/>
+        <circle cx="${xx.toFixed(1)}" cy="${xy.toFixed(1)}" r="2.4" fill="${xCol}"/>`;
+    }).join("");
+    pBox.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="100%">
+      <rect width="${W}" height="${H}" fill="#05090d" rx="6"/>
+      <path d="${pc}" fill="none" stroke="#5b9bd5" stroke-width="1.3"/>
+      ${marks}
+      <line x1="${pl}" y1="${botTop}" x2="${W - pr}" y2="${botTop}" stroke="#1b2b36"/>
+      <path d="${pe}" fill="none" stroke="#f0be4a" stroke-width="1.5"/>
+      <text x="${pl + 5}" y="${pt + 10}" fill="#a7bac5" font-size="8.5" font-family="ui-monospace,monospace">${escapeHtml(sym)} (▲ entry · ● exit)</text>
+      <text x="${pl + 5}" y="${botTop + 10}" fill="#f0be4a" font-size="8.5" font-family="ui-monospace,monospace">Signal Equity</text>
+      <text x="${pl - 5}" y="${botTop + 8}" text-anchor="end" fill="#6f8794" font-size="8.5" font-family="ui-monospace,monospace">$${(eHi / 1000).toFixed(0)}k</text>
+      <text x="${pl - 5}" y="${botTop + botH}" text-anchor="end" fill="#6f8794" font-size="8.5" font-family="ui-monospace,monospace">$${(eLo / 1000).toFixed(0)}k</text>
+    </svg>`;
+  }
+  const mmBox = $("sig-maemfe-box");
+  if (mmBox) mmBox.innerHTML = buildMaeMfeSvg(trades);
+  const tbEl = $("sig-trades-tbody");
+  if (tbEl) {
+    tbEl.innerHTML = trades.slice(-15).reverse().map((t) => {
+      const col = t.net_pnl >= 0 ? "var(--vagal)" : "var(--coral)";
+      return `<tr><td class="mono muted">${nsToIsoDate(t.entry_ts_ns)} → ${nsToIsoDate(t.exit_ts_ns)}</td><td class="mono">${escapeHtml(t.exit_reason)}</td><td class="num mono">${t.hold_bars}b</td><td class="num mono" style="color:${col}">${fmtSignedPct(t.return_frac, 1)}</td><td class="num mono muted">${fmtPct(t.mae_frac, 1)}</td><td class="num mono muted">${fmtPct(t.mfe_frac, 1)}</td><td class="num mono" style="color:${col}">${fmtUsd(t.net_pnl)}</td></tr>`;
+    }).join("") || `<tr><td colspan="7" class="muted">No trades fired.</td></tr>`;
+  }
+}
+
 export function wireQuantLab(state) {
   const btnAudit = $("btn-run-audit");
   if (btnAudit) btnAudit.addEventListener("click", () => runQuantAudit(state, true));
@@ -603,8 +837,12 @@ export function wireQuantLab(state) {
   if (btnSweep) btnSweep.addEventListener("click", () => runSweepAndPbo(state, true));
   const selSweep = $("sweep-param");
   if (selSweep) selSweep.addEventListener("change", () => runSweepAndPbo(state, true));
+  const btnWfo = $("btn-run-wfo");
+  if (btnWfo) btnWfo.addEventListener("click", () => runWfoLab(state, true));
   const btnDsl = $("btn-run-dsl");
   if (btnDsl) btnDsl.addEventListener("click", () => runSignalDsl(state, true));
+  const btnSig = $("btn-run-signals");
+  if (btnSig) btnSig.addEventListener("click", () => runSignalStopLab(state));
   const dslEd = $("dsl-expr-editor");
   if (dslEd) dslEd.addEventListener("input", () => { dslEd.dataset.userEdited = "1"; });
   const btnApi = $("btn-open-api");
