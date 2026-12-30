@@ -676,3 +676,144 @@ pub fn series_beta(lhs: SignalSeries, rhs: SignalSeries, period: u64) -> SignalS
     }
     out
 }
+
+// Causal rolling OLS spread z-score:
+// beta = Cov(y,x)/Var(x), alpha = mean(y) - beta*mean(x),
+// eps_k = y_k - (alpha + beta*x_k), returns (eps_t - mean(eps)) / std(eps).
+pub fn series_spread_zscore(lhs: SignalSeries, rhs: SignalSeries, period: u64) -> SignalSeries {
+    let n = if (lhs.values.len() < rhs.values.len()) { lhs.values.len() } else { rhs.values.len() }
+    let out = signal_series_empty(n)
+    let p = if (period < 2) { 2 } else { period }
+    if (p > n) { return out }
+    let pf = p.to_f64()
+    for t in (p - 1)..n {
+        let ok = true
+        let sx = 0.0
+        let sy = 0.0
+        for k in (t + 1 - p)..=t {
+            if (!lhs.valid[k] || !rhs.valid[k]) { ok = false; break }
+            sy += lhs.values[k]
+            sx += rhs.values[k]
+        }
+        if (!ok) { continue }
+        let mx = sx / pf
+        let my = sy / pf
+        let sxx = 0.0
+        let sxy = 0.0
+        for k in (t + 1 - p)..=t {
+            let dx = rhs.values[k] - mx
+            let dy = lhs.values[k] - my
+            sxx += dx * dx
+            sxy += dx * dy
+        }
+        if (sxx <= 1e-12) { continue }
+        let beta = sxy / sxx
+        let alpha = my - beta * mx
+        let sum_e = 0.0
+        for k in (t + 1 - p)..=t {
+            sum_e += lhs.values[k] - (alpha + beta * rhs.values[k])
+        }
+        let me = sum_e / pf
+        let var_acc = 0.0
+        for k in (t + 1 - p)..=t {
+            let e = lhs.values[k] - (alpha + beta * rhs.values[k])
+            let de = e - me
+            var_acc += de * de
+        }
+        let var_e = var_acc / (pf - 1.0)
+        if (var_e <= 1e-12) { continue }
+        let e_cur = lhs.values[t] - (alpha + beta * rhs.values[t])
+        let z = (e_cur - me) / std.f64.sqrt(var_e)
+        if (vagus_core.is_finite(z)) {
+            out.values[t] = z
+            out.valid[t] = true
+        }
+    }
+    out
+}
+
+// Causal rolling beta-neutralized idiosyncratic residual: y_t - beta_t * x_t.
+pub fn series_beta_resid(lhs: SignalSeries, rhs: SignalSeries, period: u64) -> SignalSeries {
+    let n = if (lhs.values.len() < rhs.values.len()) { lhs.values.len() } else { rhs.values.len() }
+    let out = signal_series_empty(n)
+    let p = if (period < 2) { 2 } else { period }
+    if (p > n) { return out }
+    let pf = p.to_f64()
+    for t in (p - 1)..n {
+        let ok = true
+        let sx = 0.0
+        let sy = 0.0
+        for k in (t + 1 - p)..=t {
+            if (!lhs.valid[k] || !rhs.valid[k]) { ok = false; break }
+            sy += lhs.values[k]
+            sx += rhs.values[k]
+        }
+        if (!ok) { continue }
+        let mx = sx / pf
+        let my = sy / pf
+        let sxx = 0.0
+        let sxy = 0.0
+        for k in (t + 1 - p)..=t {
+            let dx = rhs.values[k] - mx
+            let dy = lhs.values[k] - my
+            sxx += dx * dx
+            sxy += dx * dy
+        }
+        if (sxx <= 1e-12) { continue }
+        let beta = sxy / sxx
+        let r = lhs.values[t] - beta * rhs.values[t]
+        if (vagus_core.is_finite(r)) {
+            out.values[t] = r
+            out.valid[t] = true
+        }
+    }
+    out
+}
+
+// Causal rolling Ornstein-Uhlenbeck AR(1) mean-reversion half-life.
+// Regresses dx_k = a + b * x_{k-1} (phi = 1 + b); for 0 < phi < 1 returns
+// clamp(-ln(2)/ln(phi), 1.0, 250.0), else 999.0.
+pub fn series_ou_halflife(s: SignalSeries, period: u64) -> SignalSeries {
+    let n = s.values.len()
+    let out = signal_series_empty(n)
+    let p = if (period < 3) { 3 } else { period }
+    if (p >= n) { return out }
+    let pf = p.to_f64()
+    for t in p..n {
+        let ok = true
+        let sx = 0.0
+        let sdx = 0.0
+        for k in (t + 1 - p)..=t {
+            if (!s.valid[k] || !s.valid[k - 1]) { ok = false; break }
+            let xp = s.values[k - 1]
+            let dx = s.values[k] - xp
+            sx += xp
+            sdx += dx
+        }
+        if (!ok) { continue }
+        let mx = sx / pf
+        let mdx = sdx / pf
+        let sxx = 0.0
+        let sxy = 0.0
+        for k in (t + 1 - p)..=t {
+            let xp = s.values[k - 1]
+            let dx = s.values[k] - xp
+            let dxm = xp - mx
+            sxx += dxm * dxm
+            sxy += dxm * (dx - mdx)
+        }
+        if (sxx <= 1e-12) { continue }
+        let b = sxy / sxx
+        let phi = 1.0 + b
+        let hl = if (phi > 0.0 && phi < 1.0) {
+            vagus_core.clamp_f64(-std.f64.ln(2.0) / std.f64.ln(phi), 1.0, 250.0)
+        } else {
+            999.0
+        }
+        if (vagus_core.is_finite(hl)) {
+            out.values[t] = hl
+            out.valid[t] = true
+        }
+    }
+    out
+}

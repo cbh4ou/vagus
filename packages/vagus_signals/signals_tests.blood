@@ -417,3 +417,70 @@ test "ta_ext overlap, momentum, volume, volatility, regression, correl/beta/cov,
     let e_sr = parse_expr_formula("stochrsi(close(\"A\"), 14, 5, 3, \"fastd\")")?
     assert expr_key(e_sr) == expr_key(decode_expr(encode_expr(e_sr))?)
 }
+
+test "spread_zscore, beta_resid, and ou_halflife accuracy and zero-variance guards" {
+    let n: u64 = 160
+    let rng = vagus_core.rng_seeded(7331)
+    let xs: Vec<f64> = []
+    let ys: Vec<f64> = []
+    let const_v: Vec<f64> = Vec.filled(n, 42.0)
+    let ou_vals: Vec<f64> = []
+    let exp_vals: Vec<f64> = []
+    let okv: Vec<bool> = Vec.filled(n, true)
+
+    let phi = std.f64.exp(-std.f64.ln(2.0) / 10.0) // true OU half-life = 10.0 bars
+    let ou: f64 = 0.0
+    let ev: f64 = 1.0
+    for i in 0u64..n {
+        let fi = i.to_f64()
+        let x = 100.0 + 0.3 * fi + 4.0 * std.f64.sin(fi * 0.25)
+        let idio = if (i == n - 1) { 5.0 } else { 0.2 * std.f64.cos(fi * 0.7) }
+        xs.push(x)
+        ys.push(2.0 + 1.5 * x + idio)
+
+        ou = phi * ou + rng.next_normal() * 0.5
+        ou_vals.push(ou)
+
+        ev = ev * 1.03
+        exp_vals.push(ev)
+    }
+    let sx = SignalSeries { values: xs, valid: okv.clone() }
+    let sy = SignalSeries { values: ys, valid: okv.clone() }
+    let sc = SignalSeries { values: const_v, valid: okv.clone() }
+    let sou = SignalSeries { values: ou_vals, valid: okv.clone() }
+    let sexp = SignalSeries { values: exp_vals, valid: okv }
+
+    // spread_zscore: shock at final bar yields strong positive z-score
+    let sz = series_spread_zscore(sy, sx, 20)
+    assert sz.valid[n - 1] && sz.values[n - 1] > 2.5
+    assert !series_spread_zscore(sy, sc, 20).valid[n - 1]
+    assert !series_spread_zscore(sc, sc, 20).valid[n - 1]
+
+    // beta_resid on pure linear relation y = 1.5*x (check bar 40: idio = 0.2*cos(28))
+    let br_x: Vec<f64> = []
+    let br_y: Vec<f64> = []
+    let br_ok: Vec<bool> = Vec.filled(40, true)
+    for i in 0u64..40 {
+        let x = 10.0 + i.to_f64() + 2.0 * std.f64.sin(i.to_f64() * 0.5)
+        br_x.push(x)
+        br_y.push(1.5 * x)
+    }
+    let br = series_beta_resid(SignalSeries { values: br_y, valid: br_ok.clone() }, SignalSeries { values: br_x, valid: br_ok }, 20)
+    assert br.valid[39] && vagus_core.approx_eq(br.values[39], 0.0, 1e-9)
+    assert !series_beta_resid(sy, sc, 20).valid[n - 1]
+
+    // ou_halflife: synthetic AR(1) w/ HL=10 recovers finite HL near 10; explosive -> 999.0; const -> invalid
+    let hl = series_ou_halflife(sou, 120)
+    assert hl.valid[n - 1] && hl.values[n - 1] > 4.0 && hl.values[n - 1] < 25.0
+    let hl_exp = series_ou_halflife(sexp, 40)
+    assert hl_exp.valid[n - 1] && vagus_core.approx_eq(hl_exp.values[n - 1], 999.0, 1e-9)
+    assert !series_ou_halflife(sc, 20).valid[n - 1]
+
+    // Formula parser + JSON round-trip for new ops
+    let e_new = parse_expr_formula("spread_zscore(close(\"A\"), close(\"B\"), 20) + beta_resid(close(\"A\"), close(\"B\"), 20) + ou_halflife(close(\"A\"), 30)")?
+    let e_new_rt = decode_expr(encode_expr(e_new))?
+    assert expr_key(e_new) == expr_key(e_new_rt)
+    assert expr_key(e_new).contains("br:spread_zscore:20(")
+    assert expr_key(e_new).contains("br:beta_resid:20(")
+    assert expr_key(e_new).contains("r:ou_halflife:30:")
+}

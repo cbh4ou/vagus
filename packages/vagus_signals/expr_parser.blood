@@ -293,9 +293,10 @@ fn fp_parse_call(mut p: FormulaParser, name: str) -> Expr fails { SignalsError }
         name == "roc" || name == "rocp" || name == "zscore" || name == "pct_rank" ||
         name == "stddev" || name == "var" || name == "sum" || name == "rolling_min" || name == "rolling_max" ||
         name == "dema" || name == "tema" || name == "kama" || name == "midpoint" || name == "cmo" ||
-        name == "mom" || name == "trix" || name == "linearreg" || name == "linearreg_slope" || name == "linearreg_r2") {
+        name == "mom" || name == "trix" || name == "linearreg" || name == "linearreg_slope" || name == "linearreg_r2" ||
+        name == "ou_halflife") {
         let x = fp_parse_or(mut p)?
-        let period: u64 = if (name == "mom" || name == "kama") { 10 } else if (name == "trix") { 15 } else if (name == "dema" || name == "tema") { 20 } else { 14 }
+        let period: u64 = if (name == "mom" || name == "kama") { 10 } else if (name == "trix") { 15 } else if (name == "dema" || name == "tema" || name == "ou_halflife") { 20 } else { 14 }
         let compat = "standard"
         if (fp_consume_comma(mut p)) {
             period = fp_read_u64_arg(mut p, name)?
@@ -307,7 +308,7 @@ fn fp_parse_call(mut p: FormulaParser, name: str) -> Expr fails { SignalsError }
         return .Rolling { func: name.clone(), x: x, period: period, compat: compat }
     }
 
-    if (name == "correl" || name == "beta" || name == "cov") {
+    if (name == "correl" || name == "beta" || name == "cov" || name == "spread_zscore" || name == "beta_resid") {
         let lhs = fp_parse_or(mut p)?
         fp_expect(mut p, .Comma, "','")?
         let rhs = fp_parse_or(mut p)?

@@ -193,13 +193,14 @@ pub fn decode_expr_cursor(c: std.json.Cursor) -> Expr fails { SignalsError } {
             op == "stddev" || op == "var" || op == "zscore" || op == "pct_rank" ||
             op == "rolling_min" || op == "rolling_max" || op == "roc" || op == "rocp" || op == "sum" ||
             op == "dema" || op == "tema" || op == "kama" || op == "midpoint" || op == "cmo" ||
-            op == "mom" || op == "trix" || op == "linearreg" || op == "linearreg_slope" || op == "linearreg_r2") {
+            op == "mom" || op == "trix" || op == "linearreg" || op == "linearreg_slope" || op == "linearreg_r2" ||
+            op == "ou_halflife") {
             let x = require_child(c, "x")?
             let period = c.u64_or("period", 14)?
             let compat = norm_compat(c.str_or("compat", "standard")?)
             return .Rolling { func: op, x: x, period: period, compat: compat }
         }
-        if (op == "correl" || op == "beta" || op == "cov") {
+        if (op == "correl" || op == "beta" || op == "cov" || op == "spread_zscore" || op == "beta_resid") {
             let lhs = require_child(c, "lhs")?
             let rhs = require_child(c, "rhs")?
             let period = c.u64_or("period", 20)?

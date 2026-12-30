@@ -888,6 +888,8 @@ fn eval_expr_memo(m: MarketView, expr: vagus_signals.Expr, mut memo: Map<str, va
                 vagus_signals.series_linearreg_slope(xs, period)
             } else if (func == "linearreg_r2") {
                 vagus_signals.series_linearreg_r2(xs, period)
+            } else if (func == "ou_halflife") {
+                vagus_signals.series_ou_halflife(xs, period)
             } else {
                 vagus_signals.signal_series_empty(n)
             }
@@ -983,6 +985,10 @@ fn eval_expr_memo(m: MarketView, expr: vagus_signals.Expr, mut memo: Map<str, va
                 vagus_signals.series_beta(ls, rs, period)
             } else if (func == "cov") {
                 vagus_signals.series_cov(ls, rs, period)
+            } else if (func == "spread_zscore") {
+                vagus_signals.series_spread_zscore(ls, rs, period)
+            } else if (func == "beta_resid") {
+                vagus_signals.series_beta_resid(ls, rs, period)
             } else {
                 vagus_signals.signal_series_empty(n)
             }
@@ -1347,6 +1353,41 @@ fn rank_score_cached(cache: IndicatorCache, m: MarketView, s: u64, t: u64, metri
     if (c <= 0.0 || p <= 0.0) { .None } else { .Some((c - p) / p) }
 }
 
+fn scale_leg_capped(raw_mags: [f64], target_budget: f64, cap: f64) -> Vec<f64> {
+    let m = raw_mags.len()
+    let out: Vec<f64> = Vec.filled(m, 0.0)
+    if (m == 0 || target_budget <= 1e-12 || cap <= 1e-12) { return out }
+    let capped: Vec<bool> = Vec.filled(m, false)
+    let rem_budget = target_budget
+    for _iter in 0u64..m {
+        let sum_u = 0.0
+        for i in 0u64..m {
+            if (!capped[i]) { sum_u += raw_mags[i] }
+        }
+        if (sum_u <= 1e-12 || rem_budget <= 1e-12) { break }
+        let any_new_cap = false
+        for i in 0u64..m {
+            if (capped[i]) { continue }
+            let cand = rem_budget * (raw_mags[i] / sum_u)
+            if (cand >= cap) {
+                out[i] = cap
+                capped[i] = true
+                rem_budget -= cap
+                any_new_cap = true
+            }
+        }
+        if (!any_new_cap) {
+            for i in 0u64..m {
+                if (!capped[i]) {
+                    out[i] = rem_budget * (raw_mags[i] / sum_u)
+                }
+            }
+            break
+        }
+    }
+    out
+}
+
 fn child_vol_proxy_cached(weights: [f64], cache: IndicatorCache, m: MarketView, t: u64, lookback: u64) -> f64 {
     let acc_var = 0.0
     for i in 0u64..m.n_syms {
@@ -1577,6 +1618,81 @@ pub fn eval_node_at_cached(
             }
 
             let nc = cand_syms.len()
+            if (mode == .ZScoreNeutral) {
+                let g_exp = vagus_core.max_f64(gross_exposure, 0.0)
+                let cap_w = if (max_asset_weight > 0.0) { max_asset_weight } else { g_exp }
+                let new_active: Vec<str> = []
+                if (nc >= 2 && g_exp > 1e-12) {
+                    let ncf = nc.to_f64()
+                    let sum_sc = 0.0
+                    for i in 0u64..nc { sum_sc += cand_scores[i] }
+                    let mu_sc = sum_sc / ncf
+                    let var_acc = 0.0
+                    for i in 0u64..nc {
+                        let d = cand_scores[i] - mu_sc
+                        var_acc += d * d
+                    }
+                    let sd_sc = std.f64.sqrt(var_acc / ncf)
+                    if (sd_sc > 1e-12) {
+                        let zs: Vec<f64> = Vec.with_capacity(nc)
+                        let sum_z = 0.0
+                        for i in 0u64..nc {
+                            let zv = vagus_core.clamp_f64((cand_scores[i] - mu_sc) / sd_sc, -3.0, 3.0)
+                            zs.push(zv)
+                            sum_z += zv
+                        }
+                        let mz = sum_z / ncf
+                        for i in 0u64..nc { zs[i] = zs[i] - mz }
+                        if (inverse_vol) {
+                            let sum_zv = 0.0
+                            for i in 0u64..nc {
+                                let v = vagus_core.max_f64(cached_ret_vol(cache, m, cand_indices[i], t, lookback) ?? 0.02, 1e-6)
+                                zs[i] = zs[i] / v
+                                sum_zv += zs[i]
+                            }
+                            let mzv = sum_zv / ncf
+                            for i in 0u64..nc { zs[i] = zs[i] - mzv }
+                        }
+                        let pos_idx: Vec<u64> = []
+                        let pos_mag: Vec<f64> = []
+                        let neg_idx: Vec<u64> = []
+                        let neg_mag: Vec<f64> = []
+                        for i in 0u64..nc {
+                            if (zs[i] > 1e-12) {
+                                pos_idx.push(cand_indices[i])
+                                pos_mag.push(zs[i])
+                                new_active.push(cand_syms[i].clone())
+                            } else if (zs[i] < -1e-12) {
+                                neg_idx.push(cand_indices[i])
+                                neg_mag.push(-zs[i])
+                                new_active.push(cand_syms[i].clone())
+                            }
+                        }
+                        if (!pos_idx.is_empty() && !neg_idx.is_empty()) {
+                            let max_pos = pos_idx.len().to_f64() * cap_w
+                            let max_neg = neg_idx.len().to_f64() * cap_w
+                            let leg_budget = vagus_core.min_f64(0.5 * g_exp, vagus_core.min_f64(max_pos, max_neg))
+                            let pw = scale_leg_capped(pos_mag.view_of(), leg_budget, cap_w)
+                            let nw = scale_leg_capped(neg_mag.view_of(), leg_budget, cap_w)
+                            for i in 0u64..pos_idx.len() { zeros[pos_idx[i]] = pw[i] }
+                            for i in 0u64..neg_idx.len() { zeros[neg_idx[i]] = -nw[i] }
+                        }
+                    }
+                }
+                state.active_ranks.insert(node_id.clone(), new_active)
+                let inertia = vagus_core.clamp_f64(weight_inertia, 0.0, 0.99)
+                if (inertia > 0.0) {
+                    if (state.last_weights.lookup(node_id) is .Some(prev_w)) {
+                        if (prev_w.len() == n) {
+                            for si in 0u64..n {
+                                zeros[si] = inertia * prev_w[si] + (1.0 - inertia) * zeros[si]
+                            }
+                        }
+                    }
+                }
+                state.last_weights.insert(node_id.clone(), zeros.clone())
+                return EvalOutput { weights: zeros, regime_label: "zscore_neutral" }
+            }
             if (nc == 0) {
                 if (!fallback_symbol.is_empty()) {
                     if (cache_sym_lookup(cache, fallback_symbol) is .Some(fsi)) {
@@ -1679,6 +1795,7 @@ pub fn eval_node_at_cached(
                         }
                     }
                 },
+                .ZScoreNeutral => {},
             }
 
             state.active_ranks.insert(node_id.clone(), new_active)
