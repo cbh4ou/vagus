@@ -19,7 +19,21 @@ import {
   setBuilderTab,
   validateStrategySpec,
 } from "./studio_builder.js";
-import { refreshResearchLab, wireResearchLab } from "./research_lab.js";
+import {
+  refreshResearchLab,
+  runDefaultSplitEval,
+  runLabMcptFan,
+  runLabSampleLob,
+  wireResearchLab,
+} from "./research_lab.js";
+import {
+  renderDslPresetChips,
+  resetQuantCaches,
+  runQuantAudit,
+  runSignalDsl,
+  runSweepAndPbo,
+  wireQuantLab,
+} from "./quant_lab.js";
 
 const REGIME_META = {
   crypto_spot_real: [
@@ -78,12 +92,25 @@ const state = {
   labSelectedBench: new Set(["ew"]),
   labRunCache: new Map(),
   labMcptBands: null,
+  labSplitLoaded: false,
+  labLobLoaded: false,
+  activeTab: "overview",
+  auditHash: null,
+  auditReport: null,
+  auditMs: null,
+  sweepHash: null,
+  sweepResult: null,
+  pboResult: null,
+  pboMs: null,
+  dslHash: null,
+  dslResult: null,
+  dslMs: null,
 };
 
 const el = {};
 
 const ELEMENT_IDS = [
-  "preset-select", "compare-select", "compare-strip", "btn-upload-data",
+  "preset-select", "version-badge", "btn-upload-data",
   "file-upload-input", "drop-overlay", "btn-tab-visual", "btn-tab-json",
   "visual-builder", "json-builder", "vb-rebal", "vb-slip", "vb-sleeves",
   "vb-msg", "btn-vb-apply", "inst-exp-bm", "inst-vol-bm", "inst-after-tax",
@@ -93,19 +120,24 @@ const ELEMENT_IDS = [
   "btn-step-fwd", "speed-select", "regime-strip", "scrubber", "bar-date",
   "bar-index", "regime-chip", "brake-panel", "brake-tag", "mr-floor-slider",
   "mr-floor-val", "hwm-halt-slider", "hwm-halt-val", "kill-row",
-  "kill-switch-toggle", "btn-apply-risk", "gauges-tag", "g-mr-val",
+  "kill-switch-toggle", "btn-apply-risk", "g-mr-val",
   "g-mr-fill", "g-mr-mark", "g-mr-floor-note", "g-liq-val", "g-liq-fill",
   "g-liq-mark", "g-liq-floor-note", "g-dd-val", "g-dd-fill", "g-dd-mark",
   "g-dd-halt-note", "g-gross-lev", "g-net-exp", "strategy-editor",
   "editor-msg", "btn-validate-json", "btn-apply-json", "hero-tag",
-  "hero-chart", "kpi-1-label", "kpi-1-val", "kpi-2-label", "kpi-2-val",
-  "kpi-3-label", "kpi-3-val", "kpi-4-label", "kpi-4-val", "kpi-5-label",
-  "kpi-5-val", "alloc-tag", "alloc-bar", "alloc-tbody", "perp-tag",
+  "run-latency-badge", "hero-chart",
+  "kpi-1-label", "kpi-1-val", "kpi-1-sub",
+  "kpi-2-label", "kpi-2-val", "kpi-2-sub",
+  "kpi-3-label", "kpi-3-val", "kpi-3-sub",
+  "kpi-4-label", "kpi-4-val", "kpi-4-sub",
+  "kpi-5-label", "kpi-5-val", "kpi-5-sub",
+  "kpi-6-val", "kpi-6-sub",
+  "alloc-tag", "alloc-bar", "alloc-tbody", "perp-tag",
   "perp-heading", "perp-svg", "mcpt-time-badge", "mcpt-perms-select",
   "mcpt-svg", "mcpt-empty", "mcpt-pval", "mcpt-obs", "mcpt-dsr",
   "mcpt-verdict", "tape-tag", "tape-tbody", "tape-empty", "footer-source",
-  "btn-export-svg", "svg-modal", "svg-modal-body", "btn-download-svg",
-  "btn-close-svg",
+  "btn-export-svg", "btn-sim-kill", "svg-modal", "svg-modal-body",
+  "btn-download-svg", "btn-close-svg",
 ];
 
 function bindElements() {
@@ -240,24 +272,21 @@ function updateModeUI(mode, detail) {
   if (mode === "http_ws") {
     el["mode-text"].textContent = "Blood HTTP/WS";
     el["disconnect-banner"].hidden = true;
-    el["gauges-tag"].textContent = "Live engine";
-    el["gauges-tag"].className = "panel-tag live";
-    el["hero-tag"].textContent = "Blood BacktestResult";
+    el["hero-tag"].textContent = "vagus serve";
     el["hero-tag"].className = "panel-tag live";
+    el["mcpt-empty"].hidden = true;
   } else if (mode === "wasm") {
-    el["mode-text"].textContent = "Blood Wasm · client-side";
+    el["mode-text"].textContent = "Wasm32 · VGBN v1";
     el["disconnect-banner"].hidden = true;
-    el["gauges-tag"].textContent = "Live Wasm";
-    el["gauges-tag"].className = "panel-tag live";
-    el["hero-tag"].textContent = "Blood Wasm output";
+    el["hero-tag"].textContent = "Wasm32";
     el["hero-tag"].className = "panel-tag live";
+    el["mcpt-empty"].hidden = true;
   } else {
-    el["mode-text"].textContent = "Data Inspector (no engine)";
+    el["mode-text"].textContent = "No engine";
     el["disconnect-banner"].hidden = false;
-    el["gauges-tag"].textContent = "Inspector preview";
-    el["gauges-tag"].className = "panel-tag preview";
-    el["hero-tag"].textContent = "Real bars only — no backtest";
+    el["hero-tag"].textContent = "Fixture bars";
     el["hero-tag"].className = "panel-tag preview";
+    el["mcpt-empty"].hidden = false;
   }
   el["mode-pill"].title = detail || "";
 }
@@ -433,9 +462,9 @@ function renderGauges(m) {
   el["g-liq-floor-note"].textContent = `min ${Math.round(m.minLiqBuf * 100)}%`;
 
   el["g-dd-val"].textContent = fmtPct(m.drawdownFrac, 1);
-  el["g-dd-fill"].style.width = `${Math.max(0, Math.min(100, (m.drawdownFrac / 0.5) * 100))}%`;
+  el["g-dd-fill"].style.width = `${Math.max(0, Math.min(100, m.drawdownFrac * 100))}%`;
   el["g-dd-fill"].style.background = m.drawdownFrac >= m.hwmHalt ? "var(--coral)" : m.drawdownFrac >= m.hwmHalt * 0.55 ? "var(--amber)" : "var(--vagal)";
-  el["g-dd-mark"].style.left = `${Math.max(0, Math.min(100, (m.hwmHalt / 0.5) * 100))}%`;
+  el["g-dd-mark"].style.left = `${Math.max(0, Math.min(100, m.hwmHalt * 100))}%`;
   el["g-dd-halt-note"].textContent = `halt ${Math.round(m.hwmHalt * 100)}%`;
   el["g-gross-lev"].textContent = `${m.grossLev.toFixed(2)}×`;
   el["g-net-exp"].textContent = `${m.netExp >= 0 ? "+" : ""}${m.netExp.toFixed(2)}×`;
@@ -443,18 +472,34 @@ function renderGauges(m) {
 
 function renderKpis(m) {
   const isEng = m.source === "engine";
-  el["kpi-1-label"].textContent = isEng ? "Equity" : `${m.primarySymbol} close`;
+  const bt = state.engineRun?.backtest;
+  const bm = bt?.metrics;
+  const initEq = Number(bt?.initial_equity || state.strategy?.initial_equity || 100000);
+
+  el["kpi-1-label"].textContent = isEng ? "Final equity" : `${m.primarySymbol} close`;
   el["kpi-1-val"].textContent = isEng || m.equity >= 1000 ? fmtUsd(m.equity) : fmtNum(m.equity, 2);
+  el["kpi-1-sub"].textContent = isEng && initEq > 0 ? `${(m.equity / initEq).toFixed(2)}× from ${fmtUsd(initEq)}` : "fixture";
+
   el["kpi-2-label"].textContent = isEng ? "Total return" : `${m.primarySymbol} return`;
   el["kpi-2-val"].textContent = fmtSignedPct(m.returnFrac, 1);
   el["kpi-2-val"].style.color = m.returnFrac >= 0 ? "var(--vagal)" : "var(--coral)";
-  el["kpi-3-label"].textContent = isEng ? "Drawdown" : "Asset drawdown";
-  el["kpi-3-val"].textContent = fmtPct(m.drawdownFrac, 1);
-  el["kpi-3-val"].style.color = m.drawdownFrac >= m.hwmHalt ? "var(--coral)" : "var(--ink-primary)";
-  el["kpi-4-label"].textContent = isEng ? "Sharpe (Blood)" : "Sharpe (engine)";
-  el["kpi-4-val"].textContent = isEng && m.sharpe !== null ? fmtNum(m.sharpe, 2) : "—";
-  el["kpi-5-label"].textContent = isEng ? "HWM" : "Asset peak";
+  el["kpi-2-sub"].textContent = isEng && bm ? `CAGR ${fmtSignedPct(bm.cagr_frac, 1)}` : "—";
+
+  el["kpi-3-label"].textContent = "Sharpe / Sortino";
+  el["kpi-3-val"].textContent = isEng && bm ? `${fmtNum(bm.sharpe, 2)} / ${fmtNum(bm.sortino, 2)}` : "—";
+  el["kpi-3-sub"].textContent = isEng && bm ? `Calmar ${fmtNum(bm.calmar, 2)} · Vol ${fmtPct(bm.annual_vol_frac, 1)}` : "—";
+
+  el["kpi-4-label"].textContent = "Max drawdown";
+  el["kpi-4-val"].textContent = isEng && bm ? `-${fmtPct(bm.max_drawdown_frac, 1)}` : fmtPct(m.drawdownFrac, 1);
+  el["kpi-4-val"].style.color = (isEng && bm ? bm.max_drawdown_frac : m.drawdownFrac) >= m.hwmHalt ? "var(--coral)" : "var(--ink-primary)";
+  el["kpi-4-sub"].textContent = isEng && bm ? `${bm.max_drawdown_bars} bars uw` : "—";
+
+  el["kpi-5-label"].textContent = isEng ? "Peak / HWM" : "Asset peak";
   el["kpi-5-val"].textContent = isEng || m.peakEquity >= 1000 ? fmtUsd(m.peakEquity) : fmtNum(m.peakEquity, 2);
+  el["kpi-5-sub"].textContent = isEng ? `Cur DD ${fmtPct(m.drawdownFrac, 1)}` : "—";
+
+  el["kpi-6-val"].textContent = isEng && bm ? `${bm.trade_count} / ${fmtNum(bm.profit_factor, 2)}` : "—";
+  el["kpi-6-sub"].textContent = isEng && bm ? `Win ${fmtPct(bm.win_rate_frac, 1)} · ${Number(bm.avg_trade_return_bps || 0).toFixed(0)} bps` : "—";
 }
 
 function renderHeroChart() {
@@ -469,8 +514,8 @@ function renderHeroChart() {
     const timestamps = bt.equity_curve.map((p) => p.ts_ns);
     const strategies = [{
       id: state.activePresetId || "strategy",
-      name: "Strategy Equity",
-      color: "#2ec4b6",
+      name: state.strategy?.name || "Strategy",
+      color: "#f0be4a",
       curve: bt.equity_curve.map((p) => Number(p.equity)),
       metrics: bt.metrics,
     }];
@@ -565,28 +610,7 @@ function renderHeroChart() {
 }
 
 function renderCompareStrip() {
-  const strip = el["compare-strip"];
-  const aBt = state.engineRun?.backtest;
-  const bBt = state.compareRun?.backtest;
-  if (!strip || !aBt || !bBt || !state.comparePresetId) {
-    if (strip) {
-      strip.hidden = true;
-      strip.innerHTML = "";
-    }
-    return;
-  }
-  const dRet = (aBt.metrics?.total_return_frac ?? 0) - (bBt.metrics?.total_return_frac ?? 0);
-  const dSr = (aBt.metrics?.sharpe ?? 0) - (bBt.metrics?.sharpe ?? 0);
-  const dDd = (aBt.metrics?.max_drawdown_frac ?? 0) - (bBt.metrics?.max_drawdown_frac ?? 0);
-  const pTxt = (v) => (Number.isFinite(v) ? v.toFixed(4) : "—");
-  strip.innerHTML = `
-    <span><strong>A vs B:</strong></span>
-    <span>ΔReturn <strong style="color:${dRet >= 0 ? "var(--vagal)" : "var(--coral)"}">${fmtSignedPct(dRet, 1)}</strong></span>
-    <span>ΔSharpe <strong style="color:${dSr >= 0 ? "var(--vagal)" : "var(--coral)"}">${dSr >= 0 ? "+" : ""}${dSr.toFixed(2)}</strong></span>
-    <span>ΔMDD <strong style="color:${dDd <= 0 ? "var(--vagal)" : "var(--coral)"}">${fmtSignedPct(dDd, 1)}</strong></span>
-    <span>p-val: <strong>${pTxt(state.engineRun?.mcpt?.p_value)}</strong> vs <strong>${pTxt(state.compareRun?.mcpt?.p_value)}</strong></span>
-  `;
-  strip.hidden = false;
+  // N-strategy comparison moved to Tab 3 (MCPT & Splits).
 }
 
 function renderInstitutionalPanel() {
@@ -933,12 +957,14 @@ async function runActiveStrategy() {
       state.engineRegimes = [];
       state.positionsByBar = [];
     }
-    const modeLabel = res.source === "wasm" ? (res.fastPath === "vgbn" ? "Blood Wasm · VGBN" : "Blood Wasm") : res.source;
+    const modeLabel = res.source === "wasm" ? (res.fastPath === "vgbn" ? "Wasm32 · VGBN v1" : "Wasm32") : res.source;
     el["editor-msg"].className = "editor-msg ok";
-    el["editor-msg"].textContent = `${modeLabel} · ${perms} perms in ${elapsedMs} ms`;
+    el["editor-msg"].textContent = `${modeLabel} · ${elapsedMs} ms`;
     el["vb-msg"].className = "editor-msg ok";
     el["vb-msg"].textContent = `${modeLabel} · ${elapsedMs} ms`;
-    el["mcpt-time-badge"].textContent = `${modeLabel} · ${perms} perms in ${elapsedMs} ms`;
+    el["mcpt-time-badge"].textContent = `${modeLabel} · ${perms} perms · ${elapsedMs} ms`;
+    if (el["run-latency-badge"]) el["run-latency-badge"].textContent = `${modeLabel} · ${perms} perms · ${elapsedMs} ms`;
+    if (el["mode-text"] && res.source === "wasm") el["mode-text"].textContent = `${modeLabel} · ${elapsedMs} ms`;
   } else {
     state.engineRun = null;
     state.engineRegimes = [];
@@ -950,11 +976,44 @@ async function runActiveStrategy() {
     el["vb-msg"].className = "editor-msg err";
     el["vb-msg"].textContent = res.result?.error || res.error || "Run failed";
     el["mcpt-time-badge"].textContent = "";
+    if (el["run-latency-badge"]) el["run-latency-badge"].textContent = "";
   }
-  await runCompareStrategy();
+  resetQuantCaches(state);
+  state.labSplitLoaded = false;
+  state.labMcptBands = null;
   renderRegimeStrip();
   renderFrame();
   refreshResearchLab(state, datasetKeyForPreset).catch(() => {});
+  runActiveTabData(state.activeTab).catch(() => {});
+}
+
+async function runActiveTabData(tab) {
+  if (state.client?.mode === "inspector") return;
+  if (tab === "audit") {
+    await runQuantAudit(state, false);
+    await runSweepAndPbo(state, false);
+  } else if (tab === "mcpt") {
+    await Promise.all([runLabMcptFan(state, false), runDefaultSplitEval(state, false)]);
+    const lc = document.getElementById("lab-compare-chart");
+    if (lc && typeof lc.refresh === "function") lc.refresh();
+  } else if (tab === "dsl") {
+    await runSignalDsl(state, false);
+  } else if (tab === "risk") {
+    if (!state.labLobLoaded) await runLabSampleLob(state);
+  } else if (tab === "overview") {
+    if (el["hero-chart"] && typeof el["hero-chart"].refresh === "function") el["hero-chart"].refresh();
+  }
+}
+
+function activateTab(tab) {
+  state.activeTab = tab;
+  document.querySelectorAll(".wb-tab").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.tab === tab);
+  });
+  document.querySelectorAll(".tab-pane").forEach((pane) => {
+    pane.hidden = pane.dataset.pane !== tab;
+  });
+  runActiveTabData(tab).catch(() => {});
 }
 
 async function handleDataFile(file) {
@@ -1064,30 +1123,35 @@ async function selectPreset(presetId) {
   state.compareRun = null;
   state.labRunCache.clear();
   state.labMcptBands = null;
+  state.labSplitLoaded = false;
   state.labSelectedStrats = new Set([preset.id]);
   state.positionsByBar = [];
   state.engineRegimes = [];
-
-  const compatible = state.presets.filter((p) => p.id !== preset.id && datasetKeyForPreset(p.id) === dsName);
-  if (!compatible.some((p) => p.id === state.comparePresetId)) state.comparePresetId = "";
-  el["compare-select"].innerHTML = [`<option value="">None</option>`]
-    .concat(compatible.map((p) => `<option value="${p.id}" ${p.id === state.comparePresetId ? "selected" : ""}>${p.name}</option>`))
-    .join("");
+  resetQuantCaches(state);
+  const dslEd = document.getElementById("dsl-expr-editor");
+  if (dslEd) delete dslEd.dataset.userEdited;
+  renderDslPresetChips(state);
 
   syncControlsFromStrategy();
   renderVisualBuilder(state, el);
   renderRegimeStrip();
-  el["footer-source"].textContent = `Preset: ${preset.id} · Data: ${ds.sourceUrl}`;
+  el["footer-source"].textContent = `${preset.id} · ${ds.sourceUrl}`;
   await runActiveStrategy();
 }
 
 function attachEvents() {
-  el["preset-select"].addEventListener("change", (e) => selectPreset(e.target.value));
-  el["compare-select"].addEventListener("change", async (e) => {
-    state.comparePresetId = e.target.value || "";
-    await runCompareStrategy();
-    renderFrame();
+  document.querySelectorAll(".wb-tab").forEach((btn) => {
+    btn.addEventListener("click", () => activateTab(btn.dataset.tab));
   });
+  el["preset-select"].addEventListener("change", (e) => selectPreset(e.target.value));
+  if (el["btn-sim-kill"]) {
+    el["btn-sim-kill"].addEventListener("click", () => {
+      const next = !el["kill-switch-toggle"].checked;
+      el["kill-switch-toggle"].checked = next;
+      el["kill-switch-toggle"].dispatchEvent(new Event("change"));
+      el["btn-sim-kill"].textContent = next ? "Disarm kill switch" : "Simulate kill switch";
+    });
+  }
   el["btn-upload-data"].addEventListener("click", () => el["file-upload-input"].click());
   el["file-upload-input"].addEventListener("change", async (e) => {
     const file = e.target.files?.[0];
@@ -1219,7 +1283,11 @@ function attachEvents() {
     if (e.code === "Space") {
       e.preventDefault();
       togglePlayback();
-    }
+    } else if (e.key === "1") activateTab("overview");
+    else if (e.key === "2") activateTab("audit");
+    else if (e.key === "3") activateTab("mcpt");
+    else if (e.key === "4") activateTab("dsl");
+    else if (e.key === "5") activateTab("risk");
   });
 }
 
@@ -1228,6 +1296,7 @@ async function init() {
   bindElements();
   attachEvents();
   wireResearchLab(state);
+  wireQuantLab(state);
 
   state.client = new VagusEngineClient({
     onEvent: (evt) => {
@@ -1245,6 +1314,7 @@ async function init() {
   });
 
   const conn = await state.client.connect();
+  if (conn.version && el["version-badge"]) el["version-badge"].textContent = `v${conn.version.split(" ")[0]}`;
   updateModeUI(conn.mode, conn.detail);
   try {
     state.presets = await state.client.loadPresets(conn.presetsPayload || null);

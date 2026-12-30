@@ -475,6 +475,22 @@ fn handle_api_lob_replay(body: str) -> (u16, str, str) {
     rpc_status(vagus_rpc.handle_lob_replay_json(body))
 }
 
+fn handle_api_audit(body: str) -> (u16, str, str) {
+    rpc_status(vagus_rpc.handle_audit_json(body))
+}
+
+fn handle_api_cscv_pbo(body: str) -> (u16, str, str) {
+    rpc_status(vagus_rpc.handle_cscv_pbo_json(body))
+}
+
+fn handle_api_sweep(body: str) -> (u16, str, str) {
+    rpc_status(vagus_rpc.handle_sweep_json(body))
+}
+
+fn handle_api_eval_expr(body: str) -> (u16, str, str) {
+    rpc_status(vagus_rpc.handle_eval_expr_json(body))
+}
+
 fn handle_dashboard_svg(query: str, dirs: ServerDirs) -> (u16, str, str) needs { std.sys.Fs } {
     let preset = query_param(query, "preset") ?? default_preset_id(dirs.presets)
     let ks_str = query_param(query, "kill_switch") ?? "0"
@@ -766,6 +782,26 @@ fn handle_connection(fd: std.os.Fd, dirs: ServerDirs) needs { std.sys.Net, std.s
     }
     if (req.method == "POST" && req.path == "/api/lob_replay") {
         let (st, reason, body) = handle_api_lob_replay(req.body)
+        let _ok = send_json(fd, st, reason, body)
+        return
+    }
+    if (req.method == "POST" && req.path == "/api/audit") {
+        let (st, reason, body) = handle_api_audit(req.body)
+        let _ok = send_json(fd, st, reason, body)
+        return
+    }
+    if (req.method == "POST" && req.path == "/api/cscv_pbo") {
+        let (st, reason, body) = handle_api_cscv_pbo(req.body)
+        let _ok = send_json(fd, st, reason, body)
+        return
+    }
+    if (req.method == "POST" && req.path == "/api/sweep") {
+        let (st, reason, body) = handle_api_sweep(req.body)
+        let _ok = send_json(fd, st, reason, body)
+        return
+    }
+    if (req.method == "POST" && req.path == "/api/eval_expr") {
+        let (st, reason, body) = handle_api_eval_expr(req.body)
         let _ok = send_json(fd, st, reason, body)
         return
     }

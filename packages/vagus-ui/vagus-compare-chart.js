@@ -85,6 +85,10 @@ export class VagusCompareChart extends BaseElement {
     this._draw();
   }
 
+  refresh() {
+    this._draw();
+  }
+
   disconnectedCallback() {
     if (this._resizeObs) {
       this._resizeObs.disconnect();
@@ -446,8 +450,10 @@ export class VagusCompareChart extends BaseElement {
       yMin -= 1;
       yMax += 1;
     } else if (this._scale !== "log" || this._unit === "pct") {
+      const rawMin = yMin;
       const padY = (yMax - yMin) * 0.06;
       yMin -= padY;
+      if (this._unit === "usd" && rawMin >= 0 && yMin < 0) yMin = 0;
       yMax += padY;
     }
 
@@ -546,8 +552,9 @@ export class VagusCompareChart extends BaseElement {
       const endActive = cursor !== null ? Math.min(cursor, s.curve.length - 1) : s.curve.length - 1;
       if (this._data?.showDrawdownFill && s === visible[0] && endActive > 0) {
         const grad = ctx.createLinearGradient(0, PAD.t, 0, PAD.t + eqH);
-        grad.addColorStop(0, "rgba(46, 196, 182, 0.19)");
-        grad.addColorStop(1, "rgba(46, 196, 182, 0.01)");
+        const fillRgb = s.color === "#f0be4a" ? "240, 190, 74" : "46, 196, 182";
+        grad.addColorStop(0, `rgba(${fillRgb}, 0.16)`);
+        grad.addColorStop(1, `rgba(${fillRgb}, 0.01)`);
         ctx.fillStyle = grad;
         ctx.beginPath();
         ctx.moveTo(xAt(0), PAD.t + eqH);
@@ -560,7 +567,7 @@ export class VagusCompareChart extends BaseElement {
       }
       ctx.save();
       ctx.strokeStyle = s.color;
-      ctx.lineWidth = s.kind === "Strategy" ? 1.9 : 1.3;
+      ctx.lineWidth = s.kind === "Strategy" ? (s === visible[0] ? 2.1 : 1.7) : 1.3;
       if (s.dashed) ctx.setLineDash([5, 4]);
       if (cursor !== null && endActive < s.curve.length - 1) {
         ctx.globalAlpha = 0.25;
