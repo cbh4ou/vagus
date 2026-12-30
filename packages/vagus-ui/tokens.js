@@ -138,6 +138,34 @@ export function fmtPct(frac, digits = 2, signed = false) {
   return `${sign}${p.toFixed(digits)}%`;
 }
 
+export function fmtSignedPct(frac, digits = 1) {
+  return fmtPct(frac, digits, true);
+}
+
+export function toBigIntNs(ts) {
+  if (ts === null || ts === undefined || ts === "") return 0n;
+  try {
+    return typeof ts === "bigint" ? ts : BigInt(String(ts));
+  } catch {
+    return 0n;
+  }
+}
+
+export function fmtRelativeNs(tsNs, baseNs = 0n) {
+  try {
+    const delta = Number(toBigIntNs(tsNs) - toBigIntNs(baseNs));
+    if (!Number.isFinite(delta)) return "—";
+    const abs = Math.abs(delta);
+    const sign = delta < 0 ? "-" : "";
+    if (abs >= 1e9) return `${sign}${(abs / 1e9).toFixed(2)}s`;
+    if (abs >= 1e6) return `${sign}${(abs / 1e6).toFixed(2)}ms`;
+    if (abs >= 1e3) return `${sign}${(abs / 1e3).toFixed(1)}µs`;
+    return `${sign}${Math.round(abs)}ns`;
+  } catch {
+    return "—";
+  }
+}
+
 export function fmtUsd(v, digits = 0) {
   const n = Number(v);
   if (!Number.isFinite(n)) return "—";

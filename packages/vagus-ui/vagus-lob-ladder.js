@@ -4,7 +4,7 @@
  * and maker/taker fill tape from `vagus_lob_replay_json`.
  */
 
-import { BASE_CSS, BaseElement, escapeHtml, fmtNum, fmtUsd } from "./tokens.js";
+import { BASE_CSS, BaseElement, escapeHtml, fmtNum, fmtRelativeNs, fmtUsd } from "./tokens.js";
 
 export class VagusLobLadder extends BaseElement {
   constructor() {
@@ -96,12 +96,15 @@ export class VagusLobLadder extends BaseElement {
       })
       .join("");
 
-    const fillsHtml = (r.fills || [])
+    const fillsArr = r.fills || [];
+    const baseTs = fillsArr.length ? fillsArr[0].ts_ns : 0;
+    const fillsHtml = fillsArr
       .map((f) => {
         const sideCls = f.side === "Buy" ? "pos" : "neg";
         const role = f.is_maker ? "maker" : "taker";
+        const relTime = fmtRelativeNs(f.ts_ns, baseTs);
         return `<tr>
-          <td class="mono muted">${f.ts_ns}</td>
+          <td class="mono muted" title="${escapeHtml(f.ts_ns)} ns">${relTime}</td>
           <td class="mono ${sideCls}">${escapeHtml(f.side)}</td>
           <td class="num mono">${fmtNum(f.price, 2)}</td>
           <td class="num mono">${fmtNum(f.qty, 3)}</td>
@@ -133,7 +136,7 @@ export class VagusLobLadder extends BaseElement {
           <table class="data-table">
             <thead>
               <tr>
-                <th>ts_ns</th>
+                <th>Time (Δt)</th>
                 <th>Side</th>
                 <th class="num">Price</th>
                 <th class="num">Qty</th>

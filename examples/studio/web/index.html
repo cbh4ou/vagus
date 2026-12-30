@@ -251,16 +251,6 @@
                 <h2 id="hero-heading">Equity curve &amp; regime playback</h2>
                 <span id="hero-tag" class="panel-tag preview">Inspecting real bar history</span>
               </div>
-              <div class="chart-toolbar" role="toolbar" aria-label="Chart display controls">
-                <div class="seg-group" aria-label="Y-axis scale">
-                  <button id="btn-scale-linear" class="seg-btn active" type="button" data-scale="linear">Linear</button>
-                  <button id="btn-scale-log" class="seg-btn" type="button" data-scale="log">Log</button>
-                </div>
-                <div class="seg-group" aria-label="Value unit">
-                  <button id="btn-unit-usd" class="seg-btn active" type="button" data-unit="usd">$</button>
-                  <button id="btn-unit-pct" class="seg-btn" type="button" data-unit="pct">% Return</button>
-                </div>
-              </div>
             </div>
 
             <div class="equity-kpis">
@@ -286,11 +276,7 @@
               </div>
             </div>
 
-            <div class="chart-box chart-box-dual">
-              <canvas id="equity-canvas" aria-label="Synchronized equity curve and underwater drawdown chart"></canvas>
-              <div id="chart-tooltip" class="chart-tooltip mono" hidden></div>
-            </div>
-            <div id="chart-legend" class="chart-legend"></div>
+            <vagus-compare-chart id="hero-chart" aria-label="Synchronized equity curve and underwater drawdown chart"></vagus-compare-chart>
             <div id="compare-strip" class="compare-strip mono" hidden></div>
           </section>
 
@@ -373,7 +359,7 @@
                   <h2 id="mcpt-heading">MCPT null distribution</h2>
                   <span id="mcpt-time-badge" class="panel-tag live mono"></span>
                 </div>
-                <select id="mcpt-perms-select" class="perms-select mono" aria-label="MCPT permutations">
+                <select id="mcpt-perms-select" class="perms-select mono" aria-label="Histogram MCPT permutations" title="Permutation count for the hero MCPT null histogram">
                   <option value="50">50 perms</option>
                   <option value="200" selected>200 perms</option>
                   <option value="500">500 perms</option>
@@ -450,8 +436,8 @@
               <div class="lab-subhead">
                 <h3>N-Strategy &amp; Custom Benchmark Compare + MCPT Fan / Paths</h3>
                 <div class="lab-actions">
-                  <label class="lab-inline">
-                    <span>Perms</span>
+                  <label class="lab-inline" title="Simulation count for MCPT fan ribbons">
+                    <span>Fan sims</span>
                     <input id="lab-mcpt-perms" type="number" min="10" max="500" step="10" value="40" class="mono" />
                   </label>
                   <label class="lab-inline">
