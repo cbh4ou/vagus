@@ -17,9 +17,13 @@ import {
   nsToIsoDate,
 } from "./tokens.js";
 
-const PAD = { l: 68, r: 22, t: 16, b: 22, gap: 18 };
+const PAD = { l: 78, r: 34, t: 22, b: 24, gap: 20 };
 
 export class VagusCompareChart extends BaseElement {
+  static get observedAttributes() {
+    return ["scale", "unit"];
+  }
+
   constructor() {
     super();
     this._data = null;
@@ -34,6 +38,42 @@ export class VagusCompareChart extends BaseElement {
     if (typeof this.attachShadow === "function") {
       this.attachShadow({ mode: "open" });
       this._renderShell();
+    }
+  }
+
+  attributeChangedCallback(name, _oldVal, newVal) {
+    if (name === "scale" && (newVal === "linear" || newVal === "log")) {
+      this._scale = newVal;
+    } else if (name === "unit" && (newVal === "usd" || newVal === "pct")) {
+      this._unit = newVal;
+    } else {
+      return;
+    }
+    this._syncToolbar();
+    this._draw();
+  }
+
+  get scale() {
+    return this._scale;
+  }
+
+  set scale(v) {
+    if (v === "linear" || v === "log") {
+      this._scale = v;
+      this._syncToolbar();
+      this._draw();
+    }
+  }
+
+  get unit() {
+    return this._unit;
+  }
+
+  set unit(v) {
+    if (v === "usd" || v === "pct") {
+      this._unit = v;
+      this._syncToolbar();
+      this._draw();
     }
   }
 
@@ -58,8 +98,8 @@ export class VagusCompareChart extends BaseElement {
 
   set data(val) {
     this._data = val || null;
-    if (val?.scale) this._scale = val.scale;
-    if (val?.unit) this._unit = val.unit;
+    if (val?.scale === "linear" || val?.scale === "log") this._scale = val.scale;
+    if (val?.unit === "usd" || val?.unit === "pct") this._unit = val.unit;
     if (typeof val?.showMcptFan === "boolean") this._showFan = val.showMcptFan;
     if (typeof val?.showMcptSpaghetti === "boolean") this._showSpaghetti = val.showMcptSpaghetti;
     this._syncToolbar();
@@ -91,6 +131,7 @@ export class VagusCompareChart extends BaseElement {
         }
         .tooltip[hidden] { display: none; }
         .tt-row { display: flex; justify-content: space-between; gap: 10px; }
+        .tt-holdings { margin-top: 5px; padding-top: 4px; border-top: 1px solid #1e303b; font-size: 10px; color: var(--vagus-secondary); white-space: normal; }
         .legend { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
         .chip {
           display: inline-flex; align-items: center; gap: 6px;
@@ -274,7 +315,7 @@ export class VagusCompareChart extends BaseElement {
 
     const wrap = sr.getElementById("metrics-wrap");
     const body = sr.getElementById("metrics-body");
-    if (!all.length) {
+    if (!all.length || this._data?.hideTable) {
       wrap.hidden = true;
       return;
     }
@@ -360,6 +401,25 @@ export class VagusCompareChart extends BaseElement {
 
     const xAt = (i) => PAD.l + (i / Math.max(1, n - 1)) * plotW;
 
+    // Optional translucent regime bands (with crisp top-edge labels on wide spans)
+    const regimes = Array.isArray(this._data?.regimes) ? this._data.regimes : [];
+    for (const r of regimes) {
+      const x0 = xAt(Math.max(0, Number(r.start || 0)));
+      const x1 = xAt(Math.min(n - 1, Math.max(Number(r.start || 0) + 1, Number(r.end || n) - 1)));
+      const rw = Math.max(1, x1 - x0);
+      ctx.fillStyle = r.color || "rgba(111, 135, 148, 0.06)";
+      ctx.fillRect(x0, PAD.t, rw, eqH);
+      ctx.fillStyle = String(r.color || "rgba(111,135,148,0.06)").replace(/0\.\d+\)$/, "0.04)");
+      ctx.fillRect(x0, ddTop, rw, ddH);
+      if (rw >= 62 && r.name) {
+        ctx.font = "10px system-ui, sans-serif";
+        ctx.fillStyle = "rgba(180, 204, 218, 0.56)";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "bottom";
+        ctx.fillText(String(r.name).replace(/_/g, " "), x0 + rw / 2, PAD.t - 5);
+      }
+    }
+
     let yMin = Infinity;
     let yMax = -Infinity;
     const pushRange = (arr) => {
@@ -391,12 +451,16 @@ export class VagusCompareChart extends BaseElement {
       yMax += padY;
     }
 
+    const haltFrac = Number.isFinite(this._data?.haltThreshold) && this._data.haltThreshold > 0
+      ? Number(this._data.haltThreshold)
+      : null;
     let ddMin = -0.05;
     const ddSeries = visible.map((s) => {
       const dd = computeDrawdown(s.curve);
       for (const v of dd) if (v < ddMin) ddMin = v;
       return { s, dd };
     });
+    if (haltFrac !== null) ddMin = Math.min(ddMin, -haltFrac * 1.16);
     ddMin = Math.max(-1.0, ddMin * 1.12);
 
     // Gridlines
@@ -474,15 +538,44 @@ export class VagusCompareChart extends BaseElement {
       }
     }
 
-    // Strategy & Benchmark lines
+    // Strategy & Benchmark lines (dim future past optional cursorIndex)
+    const rawCursor = this._data?.cursorIndex;
+    const cursor = Number.isInteger(rawCursor) ? Math.max(0, Math.min(n - 1, rawCursor)) : null;
     for (const s of visible) {
       const base = Number(s.curve[0] || 1);
+      const endActive = cursor !== null ? Math.min(cursor, s.curve.length - 1) : s.curve.length - 1;
+      if (this._data?.showDrawdownFill && s === visible[0] && endActive > 0) {
+        const grad = ctx.createLinearGradient(0, PAD.t, 0, PAD.t + eqH);
+        grad.addColorStop(0, "rgba(46, 196, 182, 0.19)");
+        grad.addColorStop(1, "rgba(46, 196, 182, 0.01)");
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.moveTo(xAt(0), PAD.t + eqH);
+        for (let i = 0; i <= endActive; i += 1) {
+          ctx.lineTo(xAt(i), this._yProject(this._valTransform(s.curve[i], base), yMin, yMax, PAD.t, eqH));
+        }
+        ctx.lineTo(xAt(endActive), PAD.t + eqH);
+        ctx.closePath();
+        ctx.fill();
+      }
       ctx.save();
       ctx.strokeStyle = s.color;
       ctx.lineWidth = s.kind === "Strategy" ? 1.9 : 1.3;
       if (s.dashed) ctx.setLineDash([5, 4]);
+      if (cursor !== null && endActive < s.curve.length - 1) {
+        ctx.globalAlpha = 0.25;
+        ctx.beginPath();
+        for (let i = endActive; i < s.curve.length; i += 1) {
+          const x = xAt(i);
+          const y = this._yProject(this._valTransform(s.curve[i], base), yMin, yMax, PAD.t, eqH);
+          if (i === endActive) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
       ctx.beginPath();
-      for (let i = 0; i < s.curve.length; i += 1) {
+      for (let i = 0; i <= endActive; i += 1) {
         const x = xAt(i);
         const y = this._yProject(this._valTransform(s.curve[i], base), yMin, yMax, PAD.t, eqH);
         if (i === 0) ctx.moveTo(x, y);
@@ -500,19 +593,50 @@ export class VagusCompareChart extends BaseElement {
     ctx.moveTo(PAD.l, ddTop + ddH);
     ctx.lineTo(PAD.l + plotW, ddTop + ddH);
     ctx.stroke();
+    ctx.font = "10px system-ui, sans-serif";
     ctx.fillStyle = "#7f97a6";
+    ctx.textAlign = "left";
+    ctx.fillText("Underwater drawdown (%)", PAD.l + 4, ddTop - 5);
+    ctx.font = "10px ui-monospace, monospace";
     ctx.textAlign = "right";
     ctx.fillText("0%", PAD.l - 6, ddTop + 4);
     ctx.fillText(`${(ddMin * 100).toFixed(0)}%`, PAD.l - 6, ddTop + ddH + 2);
 
     for (const { s, dd } of ddSeries) {
+      const endActive = cursor !== null ? Math.min(cursor, dd.length - 1) : dd.length - 1;
+      if (this._data?.showDrawdownFill && s === visible[0] && endActive > 0) {
+        const ddGrad = ctx.createLinearGradient(0, ddTop, 0, ddTop + ddH);
+        ddGrad.addColorStop(0, "rgba(232, 93, 93, 0.06)");
+        ddGrad.addColorStop(1, "rgba(232, 93, 93, 0.34)");
+        ctx.fillStyle = ddGrad;
+        ctx.beginPath();
+        ctx.moveTo(xAt(0), ddTop);
+        for (let i = 0; i <= endActive; i += 1) {
+          ctx.lineTo(xAt(i), ddTop + (dd[i] / ddMin) * ddH);
+        }
+        ctx.lineTo(xAt(endActive), ddTop);
+        ctx.closePath();
+        ctx.fill();
+      }
       ctx.save();
-      ctx.strokeStyle = s.color;
-      ctx.globalAlpha = s.kind === "Strategy" ? 0.9 : 0.55;
-      ctx.lineWidth = s.kind === "Strategy" ? 1.25 : 1.0;
+      ctx.strokeStyle = s.color === "#2ec4b6" && this._data?.showDrawdownFill ? "#e85d5d" : s.color;
+      ctx.globalAlpha = s.kind === "Strategy" ? 0.92 : 0.6;
+      ctx.lineWidth = s.kind === "Strategy" ? 1.35 : 1.0;
       if (s.dashed) ctx.setLineDash([4, 3]);
+      if (cursor !== null && endActive < dd.length - 1) {
+        ctx.globalAlpha = 0.22;
+        ctx.beginPath();
+        for (let i = endActive; i < dd.length; i += 1) {
+          const x = xAt(i);
+          const y = ddTop + (dd[i] / ddMin) * ddH;
+          if (i === endActive) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+        ctx.globalAlpha = s.kind === "Strategy" ? 0.92 : 0.6;
+      }
       ctx.beginPath();
-      for (let i = 0; i < dd.length; i += 1) {
+      for (let i = 0; i <= endActive; i += 1) {
         const x = xAt(i);
         const y = ddTop + (dd[i] / ddMin) * ddH;
         if (i === 0) ctx.moveTo(x, y);
@@ -520,6 +644,51 @@ export class VagusCompareChart extends BaseElement {
       }
       ctx.stroke();
       ctx.restore();
+    }
+
+    // Optional HWM halt threshold line on drawdown pane
+    if (haltFrac !== null && -haltFrac >= ddMin) {
+      const hy = ddTop + (-haltFrac / ddMin) * ddH;
+      ctx.save();
+      ctx.strokeStyle = "rgba(255, 107, 129, 0.78)";
+      ctx.lineWidth = 1.1;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(PAD.l, hy);
+      ctx.lineTo(PAD.l + plotW, hy);
+      ctx.stroke();
+      ctx.restore();
+      ctx.fillStyle = "#ff8fa3";
+      ctx.textAlign = "right";
+      ctx.fillText(`halt -${Math.round(haltFrac * 100)}%`, PAD.l + plotW - 4, hy - 4);
+    }
+
+    // Optional synchronized playback cursor line across both panes
+    if (cursor !== null) {
+      const cx = xAt(cursor);
+      ctx.save();
+      ctx.strokeStyle = "rgba(230, 238, 245, 0.62)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(cx, PAD.t);
+      ctx.lineTo(cx, PAD.t + eqH);
+      ctx.moveTo(cx, ddTop);
+      ctx.lineTo(cx, ddTop + ddH);
+      ctx.stroke();
+      ctx.restore();
+      if (visible[0] && cursor < visible[0].curve.length) {
+        const base = Number(visible[0].curve[0] || 1);
+        ctx.fillStyle = visible[0].color;
+        ctx.beginPath();
+        ctx.arc(cx, this._yProject(this._valTransform(visible[0].curve[cursor], base), yMin, yMax, PAD.t, eqH), 3.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      if (ddSeries[0] && cursor < ddSeries[0].dd.length) {
+        ctx.fillStyle = this._data?.showDrawdownFill ? "#e85d5d" : ddSeries[0].s.color;
+        ctx.beginPath();
+        ctx.arc(cx, ddTop + (ddSeries[0].dd[cursor] / ddMin) * ddH, 2.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
 
     // Date axis labels
@@ -560,10 +729,15 @@ export class VagusCompareChart extends BaseElement {
         const p50Str = this._unit === "pct" ? `${this._valTransform(p50, base).toFixed(1)}%` : fmtUsd(p50, 0);
         rows.push(`<div class="tt-row muted"><span>MCPT p50</span><span>${p50Str}</span></div>`);
       }
+      if (typeof this._data?.holdingsAtBar === "function") {
+        const extra = this._data.holdingsAtBar(this._hoverIdx);
+        if (extra) rows.push(`<div class="tt-holdings">${escapeHtml(extra)}</div>`);
+      }
       tt.innerHTML = rows.join("");
       tt.hidden = false;
-      const rightSide = hx < w * 0.55;
-      tt.style.left = rightSide ? `${Math.min(w - 220, hx + 14)}px` : `${Math.max(8, hx - 216)}px`;
+      const ttW = tt.offsetWidth || 235;
+      const flipLeft = hx + 16 + ttW > w - 10;
+      tt.style.left = flipLeft ? `${Math.max(8, hx - ttW - 14)}px` : `${Math.min(w - ttW - 8, hx + 14)}px`;
     } else {
       tt.hidden = true;
     }

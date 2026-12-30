@@ -693,178 +693,11 @@ input[type="range"].slider {
   gap: 8px;
 }
 
-.chart-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.seg-group {
-  display: inline-flex;
-  background: var(--bg-sunken);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  padding: 2px;
-  gap: 2px;
-}
-
-.seg-btn {
-  background: transparent;
-  border: none;
-  border-radius: 4px;
-  padding: 3px 8px;
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--ink-muted);
-  cursor: pointer;
-}
-
-.seg-btn:hover {
-  color: var(--ink-primary);
-}
-
-.seg-btn.active {
-  background: var(--vagal-soft);
-  color: var(--vagal);
-}
-
-.chart-box {
-  position: relative;
-  width: 100%;
-  height: 270px;
-  background: var(--bg-sunken);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  overflow: hidden;
-}
-
-.chart-box-dual {
-  height: 392px;
-}
-
-.chart-box canvas {
-  display: block;
-  width: 100%;
-  height: 100%;
-  cursor: crosshair;
-}
-
-.chart-tooltip {
-  position: absolute;
-  top: 12px;
-  left: 12px;
-  pointer-events: none;
-  z-index: 5;
-  min-width: 224px;
-  max-width: 295px;
-  padding: 9px 11px;
-  background: rgba(9, 15, 20, 0.94);
-  border: 1px solid var(--border-strong);
-  border-radius: 8px;
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
-  font-size: 11px;
-  line-height: 1.45;
-  color: var(--ink-primary);
-  backdrop-filter: blur(6px);
-}
-
-.chart-tooltip[hidden] {
-  display: none;
-}
-
-.tt-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-  padding-bottom: 5px;
-  margin-bottom: 5px;
-  border-bottom: 1px solid rgba(43, 68, 83, 0.65);
-}
-
-.tt-date {
-  font-weight: 600;
-  color: var(--ink-primary);
-}
-
-.tt-regime {
-  font-size: 10px;
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: rgba(46, 196, 182, 0.14);
-  color: var(--vagal);
-  border: 1px solid rgba(46, 196, 182, 0.35);
-}
-
-.tt-row {
-  display: flex;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.tt-label {
-  color: var(--ink-muted);
-}
-
-.tt-holdings {
-  margin-top: 6px;
-  padding-top: 5px;
-  border-top: 1px solid rgba(43, 68, 83, 0.65);
-  font-size: 10.5px;
-  color: var(--ink-secondary);
-  white-space: normal;
-}
-
-.chart-legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 8px;
-  font-size: 11px;
-  color: var(--ink-secondary);
-}
-
-.legend-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-button.legend-chip {
-  background: var(--bg-sunken);
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  padding: 3px 9px;
-  color: var(--ink-secondary);
-  font-size: 11px;
-  cursor: pointer;
-}
-
-button.legend-chip:hover {
-  border-color: var(--border-strong);
-  color: var(--ink-primary);
-}
-
-button.legend-chip.off {
-  opacity: 0.42;
-  text-decoration: line-through;
-}
-
 .swatch {
   width: 11px;
   height: 3px;
   border-radius: 2px;
   display: inline-block;
-}
-
-.swatch.dashed {
-  background: repeating-linear-gradient(90deg, currentColor 0 4px, transparent 4px 7px);
-  height: 2px;
-}
-
-.swatch.dotted {
-  background: repeating-linear-gradient(90deg, currentColor 0 2px, transparent 2px 5px);
-  height: 2px;
 }
 
 /* ── Two-column stage rows ── */
@@ -1303,6 +1136,35 @@ button.legend-chip.off {
 /* ── v0.2 Visual Builder, Compare Strip, Institutional Anatomy & Dropzone ── */
 .builder-head {
   align-items: center;
+}
+
+.seg-group {
+  display: inline-flex;
+  background: var(--bg-sunken);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 2px;
+  gap: 2px;
+}
+
+.seg-btn {
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-muted);
+  cursor: pointer;
+}
+
+.seg-btn:hover {
+  color: var(--ink-primary);
+}
+
+.seg-btn.active {
+  background: var(--vagal-soft);
+  color: var(--vagal);
 }
 
 .visual-builder {

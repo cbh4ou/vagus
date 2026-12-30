@@ -19,18 +19,12 @@
  *   so dates stay exact via BigInt.
  */
 
+import { nsToIsoDate, toBigIntNs } from "./vagus-ui/tokens.js";
+
+export { nsToIsoDate };
+
 export const DEFAULT_API_BASE = resolveDefaultApiBase();
 export const DEFAULT_WS_URL = resolveDefaultWsUrl(DEFAULT_API_BASE);
-
-const NS_PER_MS = 1_000_000n;
-const TS_FIELDS = new Set([
-  "ts_ns",
-  "open_ts_ns",
-  "close_ts_ns",
-  "as_of_ts_ns",
-  "start_ts_ns",
-  "end_ts_ns",
-]);
 
 function resolveDefaultApiBase() {
   if (typeof window === "undefined") return "http://127.0.0.1:8787";
@@ -69,21 +63,6 @@ export function parseJsonLossless(text) {
 }
 
 /**
- * Convert a nanosecond timestamp (string | BigInt | number) to "YYYY-MM-DD".
- */
-export function nsToIsoDate(ts) {
-  if (ts === null || ts === undefined || ts === "") return "—";
-  try {
-    const ns = typeof ts === "bigint" ? ts : BigInt(String(ts));
-    const ms = Number(ns / NS_PER_MS);
-    if (!Number.isFinite(ms)) return "—";
-    return new Date(ms).toISOString().slice(0, 10);
-  } catch {
-    return "—";
-  }
-}
-
-/**
  * Serialize JSON while converting BigInt values and quoted 16–19 digit integer
  * timestamp fields (`*_ts_ns`) back into unquoted JSON `i64` integers so Blood
  * decoders parse timestamps losslessly.
@@ -117,11 +96,6 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 2500) {
 export const VGBN_VERSION = 1;
 export const VGBN_HEADER_BYTES = 28;
 
-function toBigIntTs(ts) {
-  if (typeof ts === "bigint") return ts;
-  return BigInt(String(ts));
-}
-
 /**
  * Encode `BarSeries[]` (+ optional `ExternalSeries[]`) into an exact little-endian,
  * 8-byte-aligned `VGBN v1` binary columnar container matching `docs/binary_abi.md`.
@@ -139,7 +113,7 @@ export function encodeMarketVgbn(seriesList, extList = []) {
   const tsSet = new Set();
   for (const s of validSeries) {
     for (const b of s.bars) {
-      tsSet.add(toBigIntTs(b.close_ts_ns).toString());
+      tsSet.add(toBigIntNs(b.close_ts_ns).toString());
     }
   }
   const tsList = Array.from(tsSet, (x) => BigInt(x)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
@@ -216,12 +190,12 @@ export function encodeMarketVgbn(seriesList, extList = []) {
     let listed = false;
     for (let t = 0; t < nBars; t += 1) {
       const targetTs = tsList[t];
-      while (bi < bars.length && toBigIntTs(bars[bi].close_ts_ns) < targetTs) {
+      while (bi < bars.length && toBigIntNs(bars[bi].close_ts_ns) < targetTs) {
         lastClose = Number(bars[bi].close || lastClose);
         listed = lastClose > 0;
         bi += 1;
       }
-      if (bi < bars.length && toBigIntTs(bars[bi].close_ts_ns) === targetTs) {
+      if (bi < bars.length && toBigIntNs(bars[bi].close_ts_ns) === targetTs) {
         const b = bars[bi];
         const o = Number(b.open);
         const h = Number(b.high);
@@ -261,7 +235,7 @@ export function encodeMarketVgbn(seriesList, extList = []) {
       let lastVal = Number.NaN;
       for (let t = 0; t < nBars; t += 1) {
         const targetTs = tsList[t];
-        while (ei < eTs.length && toBigIntTs(eTs[ei]) <= targetTs) {
+        while (ei < eTs.length && toBigIntNs(eTs[ei]) <= targetTs) {
           const v = Number(eVal[ei]);
           if (Number.isFinite(v)) lastVal = v;
           ei += 1;
@@ -476,7 +450,7 @@ export class VagusEngineClient {
   }
 
   /**
-   * Load the three canonical preset JSON specs (from `vagus serve` or local files).
+   * Load canonical preset JSON specs (from `vagus serve` or local files).
    */
   async loadPresets(cachedPayload = null) {
     if (cachedPayload && Array.isArray(cachedPayload)) {
@@ -591,12 +565,34 @@ export class VagusEngineClient {
     };
   }
 
-  supportsBinaryRun() {
-    return this.mode === "wasm" && typeof this.wasmExports?.vagus_run_bin === "function";
+  async _callEndpoint(httpPath, wasmFn, payload, timeoutMs = 30_000) {
+    if (this.mode === "http_ws") {
+      try {
+        const res = await fetchWithTimeout(
+          `${this.apiBase}${httpPath}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: stringifyBigIntFields(payload),
+          },
+          timeoutMs
+        );
+        const text = await res.text();
+        if (!res.ok) return { source: "http_ws", data: null, error: `HTTP ${res.status}: ${text}` };
+        return { source: "http_ws", data: parseJsonLossless(text) };
+      } catch (err) {
+        return { source: "http_ws", data: null, error: String(err) };
+      }
+    }
+    if (this.mode === "wasm") {
+      const out = this._invokeWasmJson(wasmFn, payload);
+      return { source: out.source, data: out.result, error: out.error };
+    }
+    return { source: "unavailable", data: null, error: "Disconnected from Blood engine." };
   }
 
   /**
-   * Call POST /api/plan on `vagus serve` or invoke Wasm export if available.
+   * Call POST /api/plan on `vagus serve` or invoke `vagus_plan_json` on Wasm.
    */
   async planRebalance({ strategy, account, dataset, prices, target_weights, venues, kill_switch }) {
     const bodyObj = { strategy, account };
@@ -605,128 +601,24 @@ export class VagusEngineClient {
     if (target_weights) bodyObj.target_weights = target_weights;
     if (venues) bodyObj.venues = venues;
     if (typeof kill_switch === "boolean") bodyObj.kill_switch = kill_switch;
-
-    if (this.mode === "http_ws") {
-      try {
-        const res = await fetchWithTimeout(
-          `${this.apiBase}/api/plan`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: stringifyBigIntFields(bodyObj),
-          },
-          10_000
-        );
-        const text = await res.text();
-        if (!res.ok) {
-          return { source: "http_ws", plan: null, error: `HTTP ${res.status}: ${text}` };
-        }
-        return { source: "http_ws", plan: parseJsonLossless(text) };
-      } catch (err) {
-        return { source: "http_ws", plan: null, error: String(err) };
-      }
-    }
-
-    if (this.mode === "wasm") {
-      const out = this._invokeWasmJson("vagus_plan_json", bodyObj);
-      return { source: out.source, plan: out.result, error: out.error };
-    }
-
-    return {
-      source: "unavailable",
-      plan: null,
-      error: "Disconnected from Blood engine.",
-    };
+    const out = await this._callEndpoint("/api/plan", "vagus_plan_json", bodyObj, 10_000);
+    return { source: out.source, plan: out.data, error: out.error };
   }
 
-  async runMcptCurves(payload) {
-    if (this.mode === "http_ws") {
-      try {
-        const res = await fetchWithTimeout(
-          `${this.apiBase}/api/mcpt_curves`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: stringifyBigIntFields(payload),
-          },
-          60_000
-        );
-        const text = await res.text();
-        if (!res.ok) return { source: "http_ws", data: null, error: `HTTP ${res.status}: ${text}` };
-        return { source: "http_ws", data: parseJsonLossless(text) };
-      } catch (err) {
-        return { source: "http_ws", data: null, error: String(err) };
-      }
-    }
-    if (this.mode === "wasm") {
-      const out = this._invokeWasmJson("vagus_mcpt_curves_json", payload);
-      return { source: out.source, data: out.result, error: out.error };
-    }
-    return { source: "unavailable", data: null, error: "Disconnected from Blood engine." };
+  runMcptCurves(payload) {
+    return this._callEndpoint("/api/mcpt_curves", "vagus_mcpt_curves_json", payload, 60_000);
   }
 
-  async runSplitEval(payload) {
-    if (this.mode === "http_ws") {
-      try {
-        const res = await fetchWithTimeout(
-          `${this.apiBase}/api/split_eval`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: stringifyBigIntFields(payload),
-          },
-          30_000
-        );
-        const text = await res.text();
-        if (!res.ok) return { source: "http_ws", data: null, error: `HTTP ${res.status}: ${text}` };
-        return { source: "http_ws", data: parseJsonLossless(text) };
-      } catch (err) {
-        return { source: "http_ws", data: null, error: String(err) };
-      }
-    }
-    if (this.mode === "wasm") {
-      const out = this._invokeWasmJson("vagus_split_eval_json", payload);
-      return { source: out.source, data: out.result, error: out.error };
-    }
-    return { source: "unavailable", data: null, error: "Disconnected from Blood engine." };
+  runSplitEval(payload) {
+    return this._callEndpoint("/api/split_eval", "vagus_split_eval_json", payload, 30_000);
   }
 
-  async runAnalytics(payload) {
-    if (this.mode === "http_ws") {
-      try {
-        const res = await fetchWithTimeout(
-          `${this.apiBase}/api/analytics`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: stringifyBigIntFields(payload),
-          },
-          15_000
-        );
-        const text = await res.text();
-        if (!res.ok) return { source: "http_ws", data: null, error: `HTTP ${res.status}: ${text}` };
-        return { source: "http_ws", data: parseJsonLossless(text) };
-      } catch (err) {
-        return { source: "http_ws", data: null, error: String(err) };
-      }
-    }
-    if (this.mode === "wasm") {
-      const out = this._invokeWasmJson("vagus_analytics_json", payload);
-      return { source: out.source, data: out.result, error: out.error };
-    }
-    return { source: "unavailable", data: null, error: "Disconnected from Blood engine." };
+  runAnalytics(payload) {
+    return this._callEndpoint("/api/analytics", "vagus_analytics_json", payload, 15_000);
   }
 
-  async runLobReplay(payload) {
-    if (this.mode === "wasm") {
-      const out = this._invokeWasmJson("vagus_lob_replay_json", payload);
-      return { source: out.source, data: out.result, error: out.error };
-    }
-    return {
-      source: this.mode,
-      data: null,
-      error: "L2 replay runs in client-side Wasm mode (`vagus_lob_replay_json`).",
-    };
+  runLobReplay(payload) {
+    return this._callEndpoint("/api/lob_replay", "vagus_lob_replay_json", payload, 15_000);
   }
 
   /**
@@ -899,11 +791,4 @@ export class VagusEngineClient {
       return { source: out.source, result: null, error: `Invalid JSON from ${fnName}: ${String(err)}` };
     }
   }
-}
-
-function readCStringLen(memory, ptr) {
-  const view = new Uint8Array(memory.buffer, ptr);
-  let i = 0;
-  while (i < view.length && view[i] !== 0) i += 1;
-  return i;
 }

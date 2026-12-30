@@ -118,13 +118,26 @@ export class VagusSplitExplorer extends BaseElement {
       this._renderParamInputs();
     });
     this.shadowRoot.getElementById("btn-run").addEventListener("click", () => {
+      const p1 = Number(this._params.p1 || 0);
+      const p2 = Number(this._params.p2 || 0);
+      const p3 = Number(this._params.p3 || 0);
+      const named =
+        this._splitter === "is_oos"
+          ? { train_bars: p1 }
+          : this._splitter === "rolling"
+            ? { train_bars: p1, test_bars: p2, step_bars: p3 }
+            : this._splitter === "expanding"
+              ? { min_train_bars: p1, test_bars: p2, step_bars: p3 }
+              : { folds: p1, purge_bars: p2, embargo_bars: p3 };
       this.dispatchEvent(
         new CustomEvent("vagus-split-run", {
           detail: {
             splitter: this._splitter,
-            param1: Number(this._params.p1 || 0),
-            param2: Number(this._params.p2 || 0),
-            param3: Number(this._params.p3 || 0),
+            ...named,
+            // Legacy positional aliases retained for backward compatibility.
+            param1: p1,
+            param2: p2,
+            param3: p3,
           },
           bubbles: true,
           composed: true,
