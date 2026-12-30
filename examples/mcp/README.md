@@ -1,82 +1,55 @@
-# Vagus MCP Prototype Builder Guide
+# Vagus MCP Guide
 
-Connect Claude Code, Cursor, or OpenCode to `vagus mcp` over stdio so an AI agent can author, validate, backtest, MCPT-test, and rebalance strategies against the exact same capability-isolated (`caps: []`) Blood core used by the CLI and Web Studio.
+Connect Claude Code, Cursor, or OpenCode to `vagus mcp` over stdio to validate, backtest, audit, MCPT-test, and rebalance strategies against Vagus's pure `caps: []` core ([`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md)).
 
-## 1. Build the MCP Binary
+## Setup
 
-```sh
-blood build vagus_mcp.main -o ~/.local/bin/vagus-mcp
-```
-
-Or use the unified CLI entry point if you have `vagus` on your `PATH`:
+Build `dist/vagus` (`blood build vagus_cli.main -o dist/vagus`) and configure your client using [mcp.example.json](mcp.example.json):
 
 ```sh
-vagus mcp
-```
-
-## 2. Configure Your Client
-
-Copy [mcp.example.json](mcp.example.json) into your client's MCP configuration.
-
-### Claude Code (`.mcp.json` or `claude mcp add`)
-
-```sh
+# Claude Code
 claude mcp add vagus -- vagus mcp
 ```
 
-### Cursor (`.cursor/mcp.json`)
+Cursor (`.cursor/mcp.json`) / OpenCode (`opencode.json`): run `"command": "vagus", "args": ["mcp"]` (or `"command": ["vagus", "mcp"]`).
 
-```json
-{
-  "mcpServers": {
-    "vagus": {
-      "command": "vagus",
-      "args": ["mcp"]
-    }
-  }
-}
-```
+| Env Var | Default | Purpose |
+| --- | --- | --- |
+| `VAGUS_PRESETS_DIR` | `examples/presets` | Directory searched by `list_presets` and `preset` fallback. |
+| `VAGUS_DATA_DIR` | `examples/data` | Default dataset directory when `data_path` is omitted. |
 
-### OpenCode (`opencode.json`)
+## Common Agent Options
 
-```json
-{
-  "mcp": {
-    "vagus": {
-      "type": "local",
-      "command": ["vagus", "mcp"],
-      "enabled": true
-    }
-  }
-}
-```
+- **`preset`:** Optional preset name (without `.json`) resolved from `VAGUS_PRESETS_DIR`.
+- **`external_series` / `external_path`:** Optional aligned `ExternalSeries[]` (co-permuted in MCPT/audit).
+- **`compact: true` (opt-in):** Trims per-bar curves/trades/sample paths into token-light summary JSON.
+- **`envelope: "v2"` (opt-in):** Wraps replies in `{"ok":true,"tool":"<name>","data":<payload>}` or `{"ok":false,"error":"..."}` on errors.
 
-## 3. Core Tools Exposed
+## Tools (12)
 
-All tool inputs and outputs follow the canonical v1.0 contract in [docs/schemas.md](../../docs/schemas.md).
+Schemas follow [`docs/schemas.md`](../../docs/schemas.md).
 
 | Tool | Purpose |
 | --- | --- |
-| `list_presets` | List bundled strategy presets in `examples/presets/`. |
-| `validate_strategy` | Validate a `StrategySpec` JSON object, string, or file path against canonical v1.0 schema invariants. |
-| `run_backtest` | Run a zero-lookahead multi-sleeve causal backtest (`.json`, `.jsonl`, or `.csv` `data_path`, plus optional `external_series` / `external_path` or mixed JSONL) and return `BacktestResult` (+ optional inline MCPT). |
-| `run_mcpt` | Run seeded IS-MCPT (co-permuting `ExternalSeries`) returning `McptResult` (`p_value`, `deflated_sharpe`, bootstrap CIs, histogram). |
-| `run_mcpt_curves` | Run IS-MCPT with per-bar percentile fan bands (`p05–p95`) and sampled simulation paths, or WF-MCPT, co-permuting `ExternalSeries`. |
-| `run_split_eval` | Evaluate a strategy across `is_oos`, `rolling`, `expanding`, or `purged_embargo` CV splits with stitched OOS equity and `ExternalSeries`. |
-| `run_analytics` | Compute return analytics (`Sharpe`, `Sortino`, `Omega`, `Ulcer Index`, `UPI`, `Tail Ratio`, `Kelly`, `VaR/CVaR`, `Alpha/Beta`, monthly returns, rolling Sharpe). |
-| `run_audit` | Run a user-configured `AuditCheckSpec[]` checklist (`checks` or `checks_path`) with zero hardcoded policies and full `ExternalSeries` / co-permutation support. |
-| `compute_cscv_pbo` | Compute exact CSCV / Probability of Backtest Overfitting over a `trial_returns` matrix. |
-| `permute_bars` | Generate synchronized multi-asset resampled bars (`bar_perm`, `block_perm`, or `stationary_bootstrap`). |
-| `plan_rebalance` | Feed a `StrategySpec` and `AccountState` through the Vagal Brake to emit a sequenced `ExecutionPlan` (`Phase 1` `reduce_only` closes → `Phase 3` opens; supports `kill_switch`). |
-| `render_dashboard_svg` | Render a 4-panel dark-mode `1200×720` Portfolio Dashboard SVG. |
+| `list_presets` | List preset JSON files in `VAGUS_PRESETS_DIR`. |
+| `validate_strategy` | Validate `StrategySpec` object, JSON string, or `strategy_path`. |
+| `run_backtest` | Zero-lookahead backtest (`.json`/`.jsonl`/`.csv` + optional `ExternalSeries`/`permutations`/`compact`). |
+| `run_mcpt` | Seeded IS-MCPT (`p_value`, DSR, CIs, histogram; co-permutes `ExternalSeries`). |
+| `run_mcpt_curves` | IS-MCPT with `p05–p95` fan bands & sample paths, or WF-MCPT. |
+| `run_split_eval` | CV split eval (`is_oos`, `rolling`, `expanding`, `purged_embargo`) with named split params (`train_bars`, `test_bars`, `step_bars`, `min_train_bars`, `folds`, `purge_bars`, `embargo_bars`; deprecated `param1..3` fallback). |
+| `run_analytics` | Return analytics (`Sharpe`, `Sortino`, `Omega`, `UPI`, `Tail Ratio`, `Kelly`, `VaR/CVaR`, `Alpha/Beta`, monthly returns). |
+| `run_audit` | User-configured `AuditCheckSpec[]` (`checks` or `checks_path`; empty fails unless `allow_empty: true`). |
+| `compute_cscv_pbo` | Exact CSCV / Probability of Backtest Overfitting over `trial_returns`. |
+| `permute_bars` | Resampled bars (`bar_perm`, `block_perm`, `stationary_bootstrap`). |
+| `plan_rebalance` | Vagal-Brake-guarded `ExecutionPlan` (`kill_switch` supported). |
+| `render_dashboard_svg` | 4-panel dark-mode `1200×720` Portfolio Dashboard SVG. |
 
-## 4. Example Agent Prompts
+## Example Prompts
 
-- *"Load `examples/presets/crypto_binary_trend_rotation.json` and `examples/data/crypto_spot_real.jsonl`. Validate the spec, run a backtest, and tell me which regime drove the largest drawdown."*
-- *"Run `run_mcpt` on `examples/presets/crypto_naive_rsi_fail.json` with `seed: 20260503`, `permutations: 500`, and `alpha: 0.05`. Summarize why the observed Sharpe fails to clear the null distribution."*
-- *"Using `examples/data/account_sample.json`, call `plan_rebalance` once with `kill_switch: false` and once with `kill_switch: true`. Confirm every intent in the kill-switch plan has `reduce_only: true`."*
+- *"Validate `examples/presets/crypto_binary_trend_rotation.json` and run `run_backtest` with `compact: true` on `examples/data/crypto_spot_real.jsonl`."*
+- *"Run `run_mcpt` on `examples/presets/crypto_naive_rsi_fail.json` (`seed: 20260503`, `permutations: 500`, `envelope: "v2"`)."*
+- *"Call `plan_rebalance` using `examples/data/account_sample.json` with `kill_switch: false` and `kill_switch: true`."*
 
-## 5. Safety Boundaries
+## Safety
 
-- `vagus_mcp` holds only `[.Fs, .Stdio, .Clock, .Env]` — no network socket, no exchange keys, and no live order routing.
-- Strategy math, risk governance, and statistical tests execute inside pure `caps: []` Blood packages, so agent-proposed parameters cannot escape the sandbox or bypass Vagal Brake invariants.
+`vagus_mcp` holds only `[.Clock, .Env, .Fs, .Stdio]` — no network sockets, exchange keys, or live order routing.
