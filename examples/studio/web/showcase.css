@@ -402,18 +402,19 @@ select {
 /* ── Desk Switcher Tabs ── */
 .sc-desk-tabs {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 8px;
   margin-bottom: 18px;
 }
 
 .sc-desk-tab {
   text-align: left;
-  padding: 12px 14px;
+  padding: 11px 12px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border);
   background: var(--bg-surface);
   cursor: pointer;
+  min-width: 0;
   transition: border-color 180ms var(--ease-out), background-color 180ms var(--ease-out), transform 160ms var(--ease-out);
 }
 
@@ -424,15 +425,21 @@ select {
 }
 
 .sc-desk-tab-title {
-  font-size: 13.5px;
+  font-size: 12.8px;
   font-weight: 600;
   color: var(--ink-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .sc-desk-tab-sub {
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--ink-muted);
   margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .sc-desk-panel {
@@ -938,9 +945,22 @@ select {
   background: var(--coral-soft);
 }
 
-.sc-tag.tradfi {
+.sc-tag.equity_pod {
+  border-color: rgba(46, 196, 182, 0.45);
+  color: var(--vagal);
+  background: var(--vagal-soft);
+}
+
+.sc-tag.rates_credit {
   border-color: rgba(91, 155, 213, 0.45);
   color: var(--spot);
+}
+
+.sc-tag.macro_cta,
+.sc-tag.tradfi {
+  border-color: rgba(240, 190, 74, 0.45);
+  color: var(--gold);
+  background: var(--gold-soft);
 }
 
 .sc-tag.crypto {

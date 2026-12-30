@@ -343,12 +343,35 @@ function buildDslPresets(dataset) {
   const syms = (dataset?.series || []).map((s) => s.symbol);
   const s1 = syms[0] || "BTC-USD";
   const s2 = syms[1] || s1;
+  const has = (sym) => syms.includes(sym);
+  const pairY = has("HYG") ? "HYG" : has("XLK") ? "XLK" : has("ETH-USD") ? "ETH-USD" : s2;
+  const pairX = has("IEF") ? "IEF" : has("SPY") ? "SPY" : has("BTC-USD") ? "BTC-USD" : s1;
+  const residY = has("XLK") ? "XLK" : has("EFA") ? "EFA" : s2;
+  const residX = has("SPY") ? "SPY" : s1;
   return [
     {
-      label: `SMA(RSI(14), 10)`,
-      name: `sma10_rsi14_${s1}`,
-      formula: `sma(rsi(close("${s1}"), 14), 10)`,
-      expr: { op: "sma", period: 10, x: { op: "rsi", period: 14, x: { op: "close", symbol: s1 } } },
+      label: `beta_resid(${residY}, ${residX}, 60)`,
+      name: `beta_resid_${residY}_${residX}`,
+      formula: `beta_resid(rocp(close("${residY}"), 1), rocp(close("${residX}"), 1), 60)`,
+      expr: { op: "beta_resid", period: 60, lhs: { op: "rocp", period: 1, x: { op: "close", symbol: residY } }, rhs: { op: "rocp", period: 1, x: { op: "close", symbol: residX } } },
+    },
+    {
+      label: `spread_zscore(${pairY}, ${pairX}, 60)`,
+      name: `spread_z_${pairY}_${pairX}`,
+      formula: `spread_zscore(close("${pairY}"), close("${pairX}"), 60)`,
+      expr: { op: "spread_zscore", period: 60, lhs: { op: "close", symbol: pairY }, rhs: { op: "close", symbol: pairX } },
+    },
+    {
+      label: `ou_halflife(${s1}, 60)`,
+      name: `ou_hl_${s1}`,
+      formula: `ou_halflife(close("${s1}"), 60)`,
+      expr: { op: "ou_halflife", period: 60, x: { op: "close", symbol: s1 } },
+    },
+    {
+      label: `htf("1w", SMA12(${s1}))`,
+      name: `htf_1w_sma12_${s1}`,
+      formula: `htf("1w", sma(close("${s1}"), 12))`,
+      expr: { op: "htf", timeframe: "1w", x: { op: "sma", period: 12, x: { op: "close", symbol: s1 } } },
     },
     {
       label: `ZScore(ROC(20), 60)`,
@@ -357,34 +380,16 @@ function buildDslPresets(dataset) {
       expr: { op: "zscore", period: 60, x: { op: "roc", period: 20, x: { op: "close", symbol: s1 } } },
     },
     {
-      label: `EMA12(${s2} / ${s1})`,
-      name: `rel_strength`,
-      formula: `ema(close("${s2}") / close("${s1}"), 12)`,
-      expr: { op: "ema", period: 12, x: { op: "div", lhs: { op: "close", symbol: s2 }, rhs: { op: "close", symbol: s1 } } },
-    },
-    {
-      label: `CrossAbove(EMA12, EMA48)`,
-      name: `xover_${s1}`,
-      formula: `cross_above(ema(close("${s1}"), 12), ema(close("${s1}"), 48))`,
-      expr: { op: "cross_above", lhs: { op: "ema", period: 12, x: { op: "close", symbol: s1 } }, rhs: { op: "ema", period: 48, x: { op: "close", symbol: s1 } } },
-    },
-    {
-      label: `HTF(1w, SMA12)`,
-      name: `htf_1w_sma12_${s1}`,
-      formula: `htf("1w", sma(close("${s1}"), 12))`,
-      expr: { op: "htf", timeframe: "1w", x: { op: "sma", period: 12, x: { op: "close", symbol: s1 } } },
-    },
-    {
-      label: `LinRegR2(30)`,
+      label: `linearreg_r2(${s1}, 30)`,
       name: `linreg_r2_30_${s1}`,
       formula: `linearreg_r2(close("${s1}"), 30)`,
       expr: { op: "linearreg_r2", period: 30, x: { op: "close", symbol: s1 } },
     },
     {
-      label: `Correl(${s2}, ${s1}, 60)`,
+      label: `correl(${pairY}, ${pairX}, 60)`,
       name: `correl_60`,
-      formula: `correl(close("${s2}"), close("${s1}"), 60)`,
-      expr: { op: "correl", period: 60, lhs: { op: "close", symbol: s2 }, rhs: { op: "close", symbol: s1 } },
+      formula: `correl(close("${pairY}"), close("${pairX}"), 60)`,
+      expr: { op: "correl", period: 60, lhs: { op: "close", symbol: pairY }, rhs: { op: "close", symbol: pairX } },
     },
   ];
 }
@@ -648,7 +653,10 @@ export function openApiSnippetsModal(state) {
   const body = $("api-modal-body");
   if (!modal || !body) return;
   const pid = state.activePresetId || "crypto_binary_trend_rotation";
-  const ds = (pid.includes("tradfi") || pid.includes("etf")) ? "tradfi_etfs_real.jsonl" : "crypto_spot_real.jsonl";
+  const activePreset = (state.presets || []).find((p) => p.id === pid);
+  const metaDs = activePreset?._meta?.dataset || state.dataset?.name;
+  const ds = metaDs ? `${String(metaDs).replace(/\.jsonl$/i, "")}.jsonl`
+    : (pid.includes("tradfi") || pid.includes("etf")) ? "tradfi_etfs_real.jsonl" : "crypto_spot_real.jsonl";
   const cli = `./dist/vagus run examples/presets/${pid}.json --data examples/data/${ds} --permutations 500
 ./dist/vagus audit examples/presets/${pid}.json --data examples/data/${ds} --checks examples/audit/sample_checks.json
 ./dist/vagus bench examples/presets/${pid}.json --data examples/data/${ds} --permutations 500 --workers 4`;

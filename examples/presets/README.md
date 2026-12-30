@@ -1,26 +1,29 @@
 # Example Strategy Presets
 
-Declarative `StrategySpec` v1.0 JSON presets (ordered in `manifest.json`) spanning trend rotation, market-neutral long/short, volatility targeting, nested `StrategyNode` ASTs, risk parity, and intentional failure modes on real public Coinbase and Yahoo Finance ETF daily bars.
+Declarative `StrategySpec` v1.0 JSON presets curated in `manifest.json` across 5 institutional desks (`equity_pod`, `rates_credit`, `macro_cta`, `crypto`, `fail`), evaluated on real adjusted public daily bars (`examples/data/`).
 
-| Preset | Dataset | Archetype | Key Features |
-| --- | --- | --- | --- |
-| `crypto_binary_trend_rotation.json` | `crypto_spot_real.jsonl` | Trend Rotation | `BTC-USD > SMA(100)` gate (2% hysteresis) → Top-3 inverse-vol momentum, weekly rebalance. |
-| `crypto_market_neutral_ls.json` | `crypto_spot_real.jsonl` | Market-Neutral L/S | `FilterRank { LongShort }`, top-3 long / bottom-3 short, 1.4× gross, ~0 net bias, perp margin/liq guards. |
-| `crypto_vol_target_trend.json` | `crypto_spot_real.jsonl` | Vol-Target Trend | `EMA(14/60)` inverse-vol trend with causal 20d realized-vol targeting capped at 35% ann. vol. |
-| `crypto_risk_scaled_ast.json` | `crypto_spot_real.jsonl` | AST `ScaleCap` | `StrategySpec.root` scaling gross exposure across 3 BTC `LogZScoreRisk` bands over a 50d `Breadth` gate. |
-| `crypto_custom_expr_rank_ast.json` | `crypto_spot_real.jsonl` | Expr Rank | `FilterRank` w/ inline DSL `rank_expr` (`zscore(roc(close("$SYM"), 21), 60)`), `filter_expr` (`close("$SYM") > sma(..., 50)`), inverse-vol Top-3 & `RiskConfig` SL/TP/trailing/time stops. |
-| `tradfi_dual_momentum.json` | `tradfi_etfs_real.jsonl` | Dual Momentum | `SPY`/`QQQ`/`EFA` top-2 momentum rotating defensively into `TLT`/`GLD`/`SHY`. |
-| `tradfi_all_weather_risk_parity.json` | `tradfi_etfs_real.jsonl` | Risk Parity | `StrategySpec.root` `Group { RiskParity }` across `SPY`/`EFA`/`TLT`/`GLD`/`SHY`, 10% vol target, monthly. |
-| `tradfi_macro_regime_barbell.json` | `tradfi_etfs_real.jsonl` | AST Barbell | `CapitalSplit` combining 70% `RelStrength(SPY, SHY)` regime switch with 30% `RollingVol` `ScaleCap`. |
-| `tradfi_hrp_htf_optimizer.json` | `tradfi_etfs_real.jsonl` | HRP + HTF | `IfElse` on causal `htf("1w", close("SPY") > sma(close("SPY"), 20))` routing into `Group { Hrp }` (6 ETFs) or defensive `Group { MinVariance }` (`TLT`/`GLD`/`SHY`). |
-| `crypto_unfiltered_chase_fail.json` | `crypto_spot_real.jsonl` | Fail Case | Daily Top-3 7d chase with no gate, rank buffer, or deadband (high turnover & drawdown). |
-| `crypto_naive_rsi_fail.json` | `crypto_spot_real.jsonl` | Fail Case | Unfiltered `RSI(14) < 35` dip buyer illustrating unshielded mean-reversion drawdown risk. |
+| Preset | Group | Dataset | Signal / AST Summary | Final Eq | Ret % | CAGR % | Sharpe | MDD % | Trades | Halted | MCPT p (N=80) |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | :---: | ---: |
+| `eqmn_residual_momentum.json` | `equity_pod` | `equities_sectors_real.jsonl` | `ZScoreNeutral` (`inv_vol`, `1.6x` gross, weekly, 10% halt): `sma(beta_resid(rocp($SYM,1), rocp(SPY,1), 60), 63)` | `$108,264.34` | `+8.26%` | `+1.00%` | `0.248` | `11.74%` | `328` | Yes | `0.0617` |
+| `eqmn_short_term_reversal.json` | `equity_pod` | `equities_sectors_real.jsonl` | `ZScoreNeutral` (`1.4x` gross, 2d, `0.45` inertia, 10% halt): `-zscore(rocp($SYM,5), 60) / natr($SYM,20)` | `$104,946.53` | `+4.95%` | `+0.61%` | `0.173` | `10.11%` | `3,100` | Yes | `0.1111` |
+| `eqmn_low_beta_bab.json` | `equity_pod` | `equities_sectors_real.jsonl` | `ZScoreNeutral` (`inv_vol`, `1.4x` gross, monthly, 10% halt): `-beta(rocp($SYM,1), rocp(SPY,1), 120)` | `$95,106.11` | `-4.89%` | `-0.63%` | `-0.094` | `16.14%` | `122` | Yes | `0.2593` |
+| `fi_rates_curve_credit_rv.json` | `rates_credit` | `rates_credit_real.jsonl` | `CapitalSplit`: 55% `IfElse(spread_zscore(HYG,IEF,60) > -1)` `Hrp`/`MinVariance` + 45% curve RV `ZScoreNeutral` (`rocp(63)/natr(20)`) | `$96,045.27` | `-3.95%` | `-0.50%` | `-0.190` | `15.40%` | `841` | No | `0.9877` |
+| `fi_breakeven_credit_spread.json` | `rates_credit` | `rates_credit_real.jsonl` | `ZScoreNeutral` (`inv_vol`, `1.4x` gross, monthly): `rocp($SYM,42) * linearreg_r2($SYM,42) / natr($SYM,20)` | `$90,263.70` | `-9.74%` | `-1.28%` | `-0.438` | `13.50%` | `748` | No | `0.7654` |
+| `cta_multi_horizon_trend.json` | `macro_cta` | `cta_macro_real.jsonl` | `ZScoreNeutral` (`inv_vol`, `1.6x` gross, monthly): `(rocp21+rocp63+rocp126)/(3*natr20)` | `$126,834.49` | `+26.83%` | `+3.03%` | `0.350` | `24.69%` | `965` | No | `0.3333` |
+| `tradfi_hrp_htf_optimizer.json` | `macro_cta` | `tradfi_etfs_real.jsonl` | `IfElse(htf("1w", SPY > sma(SPY,20)))` → `Group { Hrp }` (6 ETFs) vs `Group { MinVariance }` (`TLT`/`GLD`/`SHY`) | `$113,619.15` | `+13.62%` | `+1.61%` | `1.123` | `3.93%` | `34` | No | `0.5185` |
+| `crypto_binary_trend_rotation.json` | `crypto` | `crypto_spot_real.jsonl` | `BTC-USD > SMA(100)` gate (2% hysteresis) → Top-3 inverse-vol momentum, weekly rebalance | `$379,155.70` | `+279.16%` | `+24.98%` | `0.711` | `49.78%` | `547` | No | **`0.0123` (PASS)** |
+| `crypto_market_neutral_ls.json` | `crypto` | `crypto_spot_real.jsonl` | `FilterRank { LongShort }`, top-3 long / bottom-3 short, `1.4x` gross, perp margin/liq guards | `$206,160.00` | `+106.16%` | `+12.87%` | `0.553` | `54.42%` | `1,567` | No | `0.0864` |
+| `crypto_naive_rsi_fail.json` | `fail` | `crypto_spot_real.jsonl` | Unfiltered `RSI(14) < 35` dip buyer (intentional failure baseline) | `$175,533.98` | `+75.53%` | `+9.87%` | `0.508` | `37.32%` | `2,361` | No | `0.2840` |
+
+*All numbers measured directly via `./dist/vagus run <preset> --data <dataset> --permutations 0` and `./dist/vagus bench <preset> --data <dataset> --permutations 80 --runs 1 --workers 4` at `initial_equity=$100,000` (with realistic ETF short-borrow APR `0.4–0.5%`, `1.5 bps` slippage, and Reg-T `15%` maintenance margin on short-enabled ETF pods). Only `crypto_binary_trend_rotation` passes strict `α = 0.05` IS-MCPT (`p = 0.0123`); `eqmn_residual_momentum` (`p = 0.0617`) and `crypto_market_neutral_ls` (`p = 0.0864`) are borderline. Additional legacy/experimental presets remain on disk outside `manifest.json`.*
 
 ## Quick Usage
 
 ```sh
-./dist/vagus run examples/presets/crypto_market_neutral_ls.json \
-  --data examples/data/crypto_spot_real.jsonl --permutations 200 --workers 4
-./dist/vagus verify examples/presets/tradfi_all_weather_risk_parity.json \
-  --data examples/data/tradfi_etfs_real.jsonl --permutations 50
+./dist/vagus run examples/presets/eqmn_residual_momentum.json \
+  --data examples/data/equities_sectors_real.jsonl --permutations 200 --workers 4
+./dist/vagus bench examples/presets/cta_multi_horizon_trend.json \
+  --data examples/data/cta_macro_real.jsonl --permutations 80 --workers 4
+./dist/vagus verify examples/presets/fi_rates_curve_credit_rv.json \
+  --data examples/data/rates_credit_real.jsonl --permutations 50
 ```

@@ -300,6 +300,7 @@ export class VagusEngineClient {
     this._decoder = new TextDecoder();
     this._encoder = new TextEncoder();
     this._vgbnCache = new WeakMap();
+    this._datasetCache = new Map();
   }
 
   getOrEncodeVgbn(seriesList) {
@@ -514,12 +515,21 @@ export class VagusEngineClient {
 
   /**
    * Load anonymized sample dataset fixtures from `examples/data/`.
+   * Supports any real dataset (`rates_credit_real`, `equities_sectors_real`,
+   * `cta_macro_real`, `tradfi_etfs_real`, `crypto_spot_real`, etc.) with
+   * per-dataset caching.
    */
   async loadDataset(datasetName) {
-    const file = datasetName === "tradfi_etfs_real" ? "tradfi_etfs_real.jsonl" : "crypto_spot_real.jsonl";
+    const cleanName = String(datasetName || "crypto_spot_real").replace(/\.jsonl$/i, "");
+    if (this._datasetCache.has(cleanName)) {
+      return this._datasetCache.get(cleanName);
+    }
+    const file = `${cleanName}.jsonl`;
     const candidates = makeRelativeRoots().map((r) => `${r}/data/${file}`);
     const { text, url } = await fetchFirstOk(candidates);
-    return { name: datasetName, sourceUrl: url, series: parseJsonlLossless(text) };
+    const loaded = { name: cleanName, sourceUrl: url, series: parseJsonlLossless(text) };
+    this._datasetCache.set(cleanName, loaded);
+    return loaded;
   }
 
   async loadAccountSnapshot() {
