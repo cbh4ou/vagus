@@ -82,7 +82,7 @@ const state = {
   presetFilter: "all",
   heroCanvas: null,
   heroMode: "mcpt_density",
-  heroMcptSeed: 20260606,
+  heroMcptSeedOffset: 0,
   heroMcptCache: new Map(),
   fiSurfaceCanvas: null,
   miHeatCanvas: null,
@@ -518,14 +518,15 @@ function buildLobSceneFromReplay(req, res) {
 
 // ── Hero Real-Engine Canvas Stage ────────────────────────────────────────
 async function loadHeroMcpt(force = false) {
-  const stratId = $("hero-mcpt-strategy")?.value || "tradfi_hrp_htf_optimizer";
-  const cacheKey = `${stratId}::${state.heroMcptSeed}`;
+  const stratId = $("hero-mcpt-strategy")?.value || "crypto_binary_trend_rotation";
+  const preset = getPreset(stratId);
+  if (!preset || !state.client || state.client.mode !== "wasm") return;
+  const seed = (Number(preset?.mcpt?.seed) || 20260501) + state.heroMcptSeedOffset;
+  const cacheKey = `${stratId}::${seed}`;
   if (!force && state.heroMcptCache.has(cacheKey)) {
     state.heroCanvas?.setSceneData(state.heroMcptCache.get(cacheKey));
     return;
   }
-  const preset = getPreset(stratId);
-  if (!preset || !state.client || state.client.mode !== "wasm") return;
   const isTradfi = stratId.includes("tradfi");
   const { ds } = await ensureDataset(isTradfi ? "tradfi" : "crypto");
   const btn = $("hero-mcpt-rerun");
@@ -535,9 +536,9 @@ async function loadHeroMcpt(force = false) {
       strategy: preset,
       dataset: ds.series,
       method: "is_mcpt",
-      permutations: 40,
-      block_size: 5,
-      seed: state.heroMcptSeed,
+      permutations: 80,
+      block_size: Number(preset?.mcpt?.block_size) || 5,
+      seed,
       max_sample_curves: 36,
       metric: "sharpe",
       alpha: 0.05,
@@ -552,7 +553,7 @@ async function loadHeroMcpt(force = false) {
       }
     }
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = "Permute 40×"; }
+    if (btn) { btn.disabled = false; btn.textContent = "Permute 80×"; }
   }
 }
 
@@ -575,7 +576,7 @@ function setupHeroCanvas() {
 
   state.heroCanvas = new BloodFieldCanvas(canvas, {
     getClient: () => state.client,
-    initialParams: { mode: "vol_surface", skew: -0.18, base_vol: 0.24, metric: "gamma" },
+    initialParams: { mode: "vol_surface", skew: -0.18, smile: 0.65, base_vol: 0.24, metric: "iv" },
   });
 
   async function applyHeroMode(mode) {
@@ -592,6 +593,7 @@ function setupHeroCanvas() {
       state.heroCanvas.setParams({
         mode: "vol_surface",
         skew: Number($("hero-vol-skew").value),
+        smile: Number($("hero-vol-smile").value),
         base_vol: Number($("hero-vol-base").value),
         metric: $("hero-vol-metric").value,
       });
@@ -609,24 +611,28 @@ function setupHeroCanvas() {
   // Mode 1: Real MCPT strategy + Permute button
   $("hero-mcpt-strategy")?.addEventListener("change", () => loadHeroMcpt(false));
   $("hero-mcpt-rerun")?.addEventListener("click", () => {
-    state.heroMcptSeed = (state.heroMcptSeed + 7919) % 99999991;
+    state.heroMcptSeedOffset = (state.heroMcptSeedOffset + 7919) % 99999991;
     loadHeroMcpt(true);
   });
 
   // Mode 2: Real Black-Scholes surface controls
   const updateVol = () => {
     const skew = Number($("hero-vol-skew").value);
+    const smile = Number($("hero-vol-smile").value);
     const baseVol = Number($("hero-vol-base").value);
     $("hero-vol-skew-val").textContent = skew.toFixed(2);
+    $("hero-vol-smile-val").textContent = smile.toFixed(2);
     $("hero-vol-base-val").textContent = `${Math.round(baseVol * 100)}%`;
     state.heroCanvas.setParams({
       mode: "vol_surface",
       skew,
+      smile,
       base_vol: baseVol,
       metric: $("hero-vol-metric").value,
     });
   };
   $("hero-vol-skew")?.addEventListener("input", updateVol);
+  $("hero-vol-smile")?.addEventListener("input", updateVol);
   $("hero-vol-base")?.addEventListener("input", updateVol);
   $("hero-vol-metric")?.addEventListener("change", updateVol);
 

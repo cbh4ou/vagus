@@ -375,6 +375,8 @@ priv fn render_vol_surface(
                 local_iv
             } else if (metric == "delta") {
                 g.delta
+            } else if (metric == "theta") {
+                g.theta
             } else {
                 g.gamma * s0 * 10.0
             }
@@ -596,6 +598,8 @@ priv fn scene_vol_surface_json(
                 local_iv
             } else if (metric == "delta") {
                 g.delta
+            } else if (metric == "theta") {
+                g.theta
             } else {
                 g.gamma
             }
@@ -1011,4 +1015,9 @@ test "field_render produces deterministic opaque RGBA for all 3 modes and reacts
         if (l1[i] != l2[i]) { ldiff = true }
     }
     assert ldiff
+}
+
+test "scene_vol_surface_json supports theta metric" {
+    let out = handle_scene_data_json("{\"mode\":\"vol_surface\",\"metric\":\"theta\"}")
+    assert out.contains("\"ok\":true") && out.contains("\"metric\":\"theta\"")
 }

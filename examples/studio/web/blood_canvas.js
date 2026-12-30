@@ -942,25 +942,76 @@ export class BloodFieldCanvas {
     }
   }
 
-  _drawOverlayVol(data) {
+  _project3D(mvp, x, y, z) {
+    const cx = mvp[0] * x + mvp[4] * y + mvp[8] * z + mvp[12];
+    const cy = mvp[1] * x + mvp[5] * y + mvp[9] * z + mvp[13];
+    const cw = mvp[3] * x + mvp[7] * y + mvp[11] * z + mvp[15];
+    if (!Number.isFinite(cw) || cw <= 0.05) return null;
+    return {
+      x: (cx / cw * 0.5 + 0.5) * this.cssW,
+      y: (0.5 - cy / cw * 0.5) * this.cssH,
+    };
+  }
+
+  _drawOverlayVol(data, mvp) {
     const ctx = this.octx;
     if (!ctx) return;
     const W = this.cssW, H = this.cssH;
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.clearRect(0, 0, W, H);
-    if (W < 280) return;
+    if (W < 260) return;
 
-    const lbl = (data.metric || "gamma").toUpperCase();
-    const peakTxt = `${lbl} peak ${Number(data.vmax || 0).toFixed(data.vmax < 1 ? 4 : 2)}`;
+    const metric = data.metric || "gamma";
+    const lbl = metric.toUpperCase();
+    const vmin = Number(data.vmin || 0);
+    const vmax = Number(data.vmax || 0);
+    let rangeTxt;
+    if (metric === "iv") {
+      rangeTxt = `IV ${(vmin * 100).toFixed(1)}%–${(vmax * 100).toFixed(1)}%`;
+    } else if (metric === "theta") {
+      rangeTxt = `THETA ${vmin.toFixed(1)}..${vmax.toFixed(1)}/yr`;
+    } else if (metric === "gamma") {
+      rangeTxt = `GAMMA ${vmin.toFixed(4)}–${vmax.toFixed(4)}`;
+    } else {
+      rangeTxt = `${lbl} ${vmin.toFixed(2)}–${vmax.toFixed(2)}`;
+    }
+
     ctx.font = '500 10.5px "JetBrains Mono", ui-monospace, monospace';
     ctx.textAlign = "right";
-    ctx.fillStyle = "rgba(218, 232, 244, 0.72)";
-    ctx.fillText(peakTxt, W - 12, 18);
+    ctx.fillStyle = "rgba(218, 232, 244, 0.78)";
+    ctx.fillText(rangeTxt, W - 12, 18);
 
     if (W >= 500) {
       ctx.textAlign = "left";
-      ctx.fillStyle = "rgba(154, 174, 194, 0.56)";
-      ctx.fillText("Black-Scholes · K/S 0.74–1.26 · T 0.06–2.0y", 12, 18);
+      ctx.fillStyle = "rgba(154, 174, 194, 0.62)";
+      ctx.fillText("Black-Scholes · K/S 0.74–1.26 · T 22d–2.0y", 12, 18);
+    }
+
+    // 3D-projected axis labels along the two front (camera-facing) floor edges (z = -0.18)
+    // K/S runs along x ∈ [-0.975, +0.975] at y = +0.98; Tenor T runs along y ∈ [-0.825, +0.825] at x = +1.10.
+    if (mvp) {
+      const labels = [
+        { pos: [-0.92,  1.00, -0.18], text: "0.74 K/S", color: "rgba(182, 200, 216, 0.82)" },
+        { pos: [ 0.0,   1.02, -0.18], text: "ATM 1.00", color: "rgba(46, 196, 182, 0.94)" },
+        { pos: [ 0.90,  1.00, -0.18], text: "1.26",     color: "rgba(182, 200, 216, 0.82)" },
+        { pos: [ 1.12, -0.78, -0.18], text: "22d",      color: "rgba(240, 190, 74, 0.92)" },
+        { pos: [ 1.14,  0.0,  -0.18], text: "1.0y",     color: "rgba(182, 200, 216, 0.82)" },
+        { pos: [ 1.10,  0.74, -0.18], text: "2.0y",     color: "rgba(182, 200, 216, 0.82)" },
+      ];
+      ctx.font = '500 10px "JetBrains Mono", ui-monospace, monospace';
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.lineJoin = "round";
+      for (const item of labels) {
+        const pt = this._project3D(mvp, item.pos[0], item.pos[1], item.pos[2]);
+        if (!pt || pt.x < 18 || pt.x > W - 18 || pt.y < 28 || pt.y > H - 10) continue;
+        ctx.strokeStyle = "rgba(7, 9, 13, 0.90)";
+        ctx.lineWidth = 3;
+        ctx.strokeText(item.text, pt.x, pt.y);
+        ctx.fillStyle = item.color;
+        ctx.fillText(item.text, pt.x, pt.y);
+      }
+      ctx.textBaseline = "alphabetic";
     }
   }
 
@@ -992,7 +1043,7 @@ export class BloodFieldCanvas {
 
     if (data.mode === "vol_surface") {
       const aspect = this.canvas.width / Math.max(1, this.canvas.height);
-      const dist = 3.55;
+      const dist = 3.85;
       const ex = dist * Math.cos(this.params.pitch) * Math.cos(this.params.yaw);
       const ey = dist * Math.cos(this.params.pitch) * Math.sin(this.params.yaw);
       const ez = dist * Math.sin(this.params.pitch) + 0.25;
@@ -1023,7 +1074,7 @@ export class BloodFieldCanvas {
       gl.disable(gl.BLEND);
       gl.disable(gl.DEPTH_TEST);
 
-      this._drawOverlayVol(data);
+      this._drawOverlayVol(data, mvp);
     } else if (data.mode === "mcpt_density") {
       gl.disable(gl.DEPTH_TEST);
       gl.useProgram(this.mcptProg);

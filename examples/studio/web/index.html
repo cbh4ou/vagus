@@ -91,30 +91,36 @@
                 <label class="sc-slider-inline" for="hero-mcpt-strategy">
                   <span>Strategy</span>
                   <select id="hero-mcpt-strategy" class="sc-btn sc-btn-sm mono" aria-label="Strategy for MCPT permutation test">
-                    <option value="tradfi_hrp_htf_optimizer">TradFi · HRP + HTF</option>
+                    <option value="crypto_binary_trend_rotation">Crypto · Trend Rotation</option>
                     <option value="crypto_market_neutral_ls">Perp · Market-Neutral L/S</option>
-                    <option value="tradfi_dual_momentum">TradFi · Dual Momentum</option>
-                    <option value="crypto_unfiltered_chase_fail">Fail Case · Unfiltered Chase</option>
+                    <option value="tradfi_hrp_htf_optimizer">TradFi · HRP + HTF</option>
+                    <option value="crypto_naive_rsi_fail">Fail Case · Naive RSI</option>
                   </select>
                 </label>
-                <button id="hero-mcpt-rerun" class="sc-btn sc-btn-sm" type="button">Permute 40×</button>
+                <button id="hero-mcpt-rerun" class="sc-btn sc-btn-sm" type="button">Permute 80×</button>
               </div>
 
-              <div id="hero-ctrl-vol" hidden style="display:flex; width:100%; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap">
+              <div id="hero-ctrl-vol" hidden style="display:flex; width:100%; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap">
                 <label class="sc-slider-inline" for="hero-vol-skew">
                   <span>Skew</span>
-                  <input id="hero-vol-skew" type="range" min="-0.45" max="0.25" step="0.02" value="-0.18" style="width:82px" />
+                  <input id="hero-vol-skew" type="range" min="-0.46" max="0.24" step="0.02" value="-0.18" style="width:64px" />
                   <span id="hero-vol-skew-val" class="mono">-0.18</span>
+                </label>
+                <label class="sc-slider-inline" for="hero-vol-smile">
+                  <span>Smile</span>
+                  <input id="hero-vol-smile" type="range" min="0.00" max="1.40" step="0.05" value="0.65" style="width:62px" />
+                  <span id="hero-vol-smile-val" class="mono">0.65</span>
                 </label>
                 <label class="sc-slider-inline" for="hero-vol-base">
                   <span>Vol σ</span>
-                  <input id="hero-vol-base" type="range" min="0.10" max="0.60" step="0.02" value="0.24" style="width:76px" />
+                  <input id="hero-vol-base" type="range" min="0.10" max="0.60" step="0.02" value="0.24" style="width:62px" />
                   <span id="hero-vol-base-val" class="mono">24%</span>
                 </label>
                 <select id="hero-vol-metric" class="sc-btn sc-btn-sm mono" aria-label="Surface metric">
+                  <option value="iv" selected>Local IV</option>
                   <option value="gamma">Gamma</option>
                   <option value="vega">Vega</option>
-                  <option value="iv">Local IV</option>
+                  <option value="theta">Theta</option>
                   <option value="delta">Delta</option>
                 </select>
               </div>
