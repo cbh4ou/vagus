@@ -1,4 +1,4 @@
-# Vagus Canonical JSON Contract Schemas (`v1`, Vagus `0.3.0`)
+# Vagus Canonical JSON Contract Schemas (`v1`, Vagus `0.4.0`)
 
 Single canonical wire contract serialized via `@derive(std.Json)` across all 13 Blood packages (`vagus_{core,signals,risk,engine,stats,report,lob,audit,rpc,abi,cli,server,mcp}`).
 
@@ -33,6 +33,10 @@ Full runnable examples live in [`examples/presets/`](../examples/presets/README.
 | `root` | raw JSON `str` | no | Optional nested `StrategyNode` AST override (`omit_empty`) |
 
 **`SleeveSpec`:** `id: str`, `name: str`, `kind: str` (`"trend_ema"` \| `"breakout_donchian"` \| `"mean_rev_rsi"` \| `"vol_carry"` \| `"buy_and_hold"` \| `"custom"`), `asset_class: str` (`"crypto_perp"` \| `"crypto_spot"` \| `"equity"` \| `"etf"` \| `"fx"` \| `"commodity"`), `symbols: Vec<str>`, `weight_frac: f64`, `enabled: bool`, `params: Vec<{ key: str, value: f64 }>`.
+
+### Formula DSL & `StrategyNode.FilterRank` Expressions
+- Anywhere an `Expr` is decoded (`decode_expr_cursor`, `eval_expr` `"expr"` / `"formula"`), callers may pass either a recursive JSON `Expr` object or a human-readable formula string parsed by `parse_expr_formula` (literals, unary `-`/`!`, binary `+ - * / ^`, comparisons `> >= < <=`, logical `&& ||`, parens, and TA/math calls such as `close`, `sma`, `ema`, `rsi`, `roc`, `zscore`, `atr`, `adx`, `macd`, `bbands`, `shift`/`lag`, `cross_above`/`cross_below`, `ext`/`external`, `abs`, `log`, `sqrt`, `sign`, `min`, `max`).
+- `StrategyNode.FilterRank` accepts optional `rank_expr: str = ""` and `filter_expr: str = ""` (formula string, or JSON object string starting with `{`). Placeholders `"$SYM"` and `"SELF"` are substituted per universe symbol via `substitute_expr_symbol`, precomputed in `IndicatorCache`, and evaluated strictly causally (boolean filter expressions default to `> 0.5` when `filter_min == 0.0`).
 
 ---
 
@@ -104,7 +108,13 @@ Mixed JSONL files may interleave `BarSeries` and `ExternalSeries` records; RPC/M
 | `max_drawdown_halt_pct`, `min_notional_usd` | `f64` | no | Optional overrides (`0.0` disables) |
 | `max_order_notional_usd` | `f64` | no | Phase 3 per-order cap (never clips Phase 1 flattens) |
 | `daily_loss_limit_frac` | `f64` | no | Session loss halt threshold (`reduce_only` flatten) |
+| `stop_loss_frac` | `f64` | no | Per-position stop-loss fraction (`0.0` disables; exit reason `sl_stop`) |
+| `take_profit_frac` | `f64` | no | Per-position take-profit fraction (`0.0` disables; exit reason `tp_stop`) |
+| `trailing_stop_frac` | `f64` | no | Per-position trailing-stop fraction off favorable extreme (`0.0` disables; `trailing_stop`) |
+| `time_stop_bars` | `u64` | no | Max bars held before forced exit (`0` disables; `time_stop`) |
 | `kill_switch` | `bool` | no | Forces Phase 1 `reduce_only` market `IOC` flattens only |
+
+Stop evaluation is conservative (`sl_stop` → `trailing_stop` → `tp_stop` → `time_stop`, gap-open aware after entry bar, slippage + taker fees applied, bit-exact `< 1e-12` parity between `run_backtest_ast_mv` and `run_backtest_score_only`).
 
 ---
 
@@ -157,6 +167,10 @@ Mixed JSONL files may interleave `BarSeries` and `ExternalSeries` records; RPC/M
 ## 8. Statistical Validation, Audit & Microstructure Contracts
 
 ### `McptResult` & `McptCurveBands` (`vagus_stats`)
+- **`ext_perm_mode` (optional request field, default `"lockstep"`):**
+  - `"lockstep"`: permutes `ExternalSeries` with the exact same index map as OHLCV.
+  - `"circular_shift"`: leaves OHLCV intact and circularly shifts each `ExternalSeries` by a random offset in `[min_shift .. n_bars - min_shift]`.
+  - `"independent"`: permutes OHLCV with `seed` and `ExternalSeries` independently with `mix_seed(seed, 0x9E3779B9)`.
 - **`McptResult`:** `schema_version`, `strategy_id`, `method` (`"bar_return_perm"` \| `"sign_flip"` \| `"block_bootstrap"`), `metric`, `seed: u64`, `permutations: u64`, `block_size: u64`, `observed_score`, `null_mean`, `null_std`, `null_p50`, `null_p95`, `null_p99`, `exceed_count: u64`, `p_value` (`(exceed_count + 1) / (permutations + 1)`), `deflated_sharpe`, `ci_lower_95`, `ci_upper_95`, `passed: bool`, `alpha: f64`, `histogram: Vec<HistogramBin>`, `null_scores_sample: Vec<f64>`, `wf_summary: Option<WalkForwardSummary>`.
 - **`McptCurveBands`:** `n_bars: u64`, `timestamps: Vec<i64>`, `observed_curve: Vec<f64>`, `p05`/`p25`/`p50`/`p75`/`p95: Vec<f64>`, `sample_curves: Vec<Vec<f64>>`.
 
@@ -171,8 +185,12 @@ Mixed JSONL files may interleave `BarSeries` and `ExternalSeries` records; RPC/M
 `n_trials`, `n_bars`, `n_blocks`, `combinations`, `pbo`, `prob_oos_loss`, `mean_is_sharpe`, `mean_oos_sharpe`, `median_logit`, `logits: Vec<f64>`.
 
 ### `AuditCheckSpec` & `AuditReport` (`vagus_audit`)
-- **`AuditCheckSpec`:** `kind` (`"prefix_invariance"` \| `"min_trades"` \| `"min_bars"` \| `"psr"` \| `"min_trl"` \| `"dsr"` \| `"permutation"` \| `"split_eval"` \| `"friction_stress"` \| `"tail_concentration"` \| `"param_sensitivity"`), `label`, `cuts`, `tol`, `min_value`, `max_value`, `sr_benchmark_annual`, `confidence`, `n_trials`, `trial_sr_var`, `method`, `permutations`, `block_size`, `mean_block_len`, `seed`, `metric`, `splitter`, `param1..3`, `min_pos_fold_frac`, `fee_mult`, `slip_mult`, `drop_top_frac`, `param_key`, `base_value`, `delta_frac`.
+- **`AuditCheckSpec`:** `kind` (`"prefix_invariance"` \| `"min_trades"` \| `"min_bars"` \| `"psr"` \| `"min_trl"` \| `"dsr"` \| `"permutation"` \| `"split_eval"` \| `"friction_stress"` \| `"tail_concentration"` \| `"param_sensitivity"`), `label`, `cuts`, `tol`, `min_value`, `max_value`, `sr_benchmark_annual`, `confidence`, `n_trials`, `trial_sr_var`, `method`, `ext_perm_mode` (default `"lockstep"`), `permutations`, `block_size`, `mean_block_len`, `seed`, `metric`, `splitter`, `param1..3`, `min_pos_fold_frac`, `fee_mult`, `slip_mult`, `drop_top_frac`, `param_key`, `base_value`, `delta_frac`, `values: Vec<f64>` (when `kind == "dsr"` with `trial_sr_var <= 0.0`, non-empty `param_key`, and `values.len() >= 2`, computes empirical per-bar SR variance directly via `run_param_grid` and logs `trial_sr_var_used=...` in `detail`).
 - **`AuditReport`:** `schema_version`, `strategy_id`, `checks_run`, `passed_count`, `failed_count`, `all_passed`, `results: Vec<{ kind, label, passed, observed, threshold, detail }>`.
+
+### `vagus_options_json` (Black-Scholes Pricing & Greeks)
+- Request: `{ "spot": f64, "strike": f64, "t_years": f64, "rate": f64 = 0.0, "kind": "call" | "put", "vol": f64?, "market_price": f64? }`.
+- Response: `{ "ok": true, "price": f64, "iv": f64, "delta": f64, "gamma": f64, "theta": f64, "vega": f64, "rho": f64 }`.
 
 ### `LobReplayResult` (`vagus_lob`)
 `symbol`, `events_processed`, `final_snapshot: LobSnapshot`, `fills: Vec<LobFill>`, `orders: Vec<LobOrder>`, `top_bids: Vec<BookLevel>`, `top_asks: Vec<BookLevel>`.

@@ -943,6 +943,27 @@ fn ensure_ret_vol_cached(mut cache: IndicatorCache, m: MarketView, s: u64, perio
     }
 }
 
+fn is_bool_expr(e: vagus_signals.Expr) -> bool {
+    match e {
+        .Compare { op: _, lhs: _, rhs: _ } => true,
+        .BoolOp { op: _, lhs: _, rhs: _ } => true,
+        _ => false,
+    }
+}
+
+fn compile_symbol_expr(raw: str, sym: str) -> Option<vagus_signals.Expr> {
+    let trimmed = raw.trim()
+    if (trimmed.is_empty()) { return .None }
+    let parsed = if (trimmed.starts_with("{")) {
+        try vagus_signals.decode_expr(trimmed)
+    } else {
+        try vagus_signals.parse_expr_formula(trimmed)
+    }
+    let .Ok(base) = parsed else { return .None }
+    let e1 = vagus_signals.substitute_expr_symbol(base, "$$SYM", sym)
+    .Some(vagus_signals.substitute_expr_symbol(e1, "SELF", sym))
+}
+
 fn populate_cache_for_node(mut cache: IndicatorCache, m: MarketView, node: StrategyNode) {
     match node {
         .Cash => {},
@@ -969,20 +990,40 @@ fn populate_cache_for_node(mut cache: IndicatorCache, m: MarketView, node: Strat
             for ch in active_branch { populate_cache_for_node(mut cache, m, ch) }
             for ch in park_branch { populate_cache_for_node(mut cache, m, ch) }
         },
-        .FilterRank { node_id: _, universe, filter_metric, filter_min: _, rank_metric, mode: _, top_k: _, rank_buffer_mult: _, gross_exposure: _, max_asset_weight: _, weight_inertia: _, lookback, fallback_symbol: _, bottom_k: _, net_bias_frac: _, inverse_vol } => {
+        .FilterRank { node_id, universe, filter_metric, filter_min: _, rank_metric, mode: _, top_k: _, rank_buffer_mult: _, gross_exposure: _, max_asset_weight: _, weight_inertia: _, lookback, fallback_symbol: _, bottom_k: _, net_bias_frac: _, inverse_vol, rank_expr, filter_expr } => {
             let lb = if (lookback < 2) { 2 } else { lookback }
+            let has_rank_expr = !rank_expr.trim().is_empty()
+            let has_filter_expr = !filter_expr.trim().is_empty()
             for sym in universe {
                 if (is_cash_symbol(sym)) { continue }
                 let .Some(si) = cache_sym_lookup(cache, sym) else { continue }
-                if (rank_metric == "sharpe" || rank_metric == "risk_adj_mom" || rank_metric == "inv_vol" || inverse_vol) {
+                if (inverse_vol || (!has_rank_expr && (rank_metric == "sharpe" || rank_metric == "risk_adj_mom" || rank_metric == "inv_vol"))) {
                     ensure_ret_vol_cached(mut cache, m, si, lb)
                 }
-                if (rank_metric == "rsi") {
+                if (has_rank_expr) {
+                    let rk = "fr_r:${node_id}:${sym}"
+                    if (!cache.series.contains(rk)) {
+                        if (compile_symbol_expr(rank_expr, sym) is .Some(ex)) {
+                            let ss = eval_expr(m, ex)
+                            cache.series.insert(rk, CachedSeries { values: ss.values, valid: ss.valid })
+                        }
+                    }
+                } else if (rank_metric == "rsi") {
                     ensure_ind_cached(mut cache, m, .Rsi { symbol: sym.clone(), period: lb })
                 } else if (rank_metric == "donchian") {
                     ensure_ind_cached(mut cache, m, .DonchianPos { symbol: sym.clone(), period: lb })
                 }
-                if (filter_metric.enabled) {
+                if (has_filter_expr) {
+                    let fkn = "fr_f:${node_id}:${sym}"
+                    let fkb = "fr_fb:${node_id}:${sym}"
+                    if (!cache.series.contains(fkn) && !cache.series.contains(fkb)) {
+                        if (compile_symbol_expr(filter_expr, sym) is .Some(fx)) {
+                            let ss = eval_expr(m, fx)
+                            let target_k = if (is_bool_expr(fx)) { fkb } else { fkn }
+                            cache.series.insert(target_k, CachedSeries { values: ss.values, valid: ss.valid })
+                        }
+                    }
+                } else if (filter_metric.enabled) {
                     let flb = if (filter_metric.period < 2) { 2 } else { filter_metric.period }
                     if (filter_metric.metric == "sharpe" || filter_metric.metric == "risk_adj_mom" || filter_metric.metric == "inv_vol") {
                         ensure_ret_vol_cached(mut cache, m, si, flb)
@@ -1273,16 +1314,30 @@ pub fn eval_node_at_cached(
             let lbl = if (scale >= 0.75) { "risk_on" } else if (scale >= 0.25) { "scaled" } else { "parked" }
             EvalOutput { weights: zeros, regime_label: lbl }
         },
-        .FilterRank { node_id, universe, filter_metric, filter_min, rank_metric, mode, top_k, rank_buffer_mult, gross_exposure, max_asset_weight, weight_inertia, lookback, fallback_symbol, bottom_k, net_bias_frac, inverse_vol } => {
+        .FilterRank { node_id, universe, filter_metric, filter_min, rank_metric, mode, top_k, rank_buffer_mult, gross_exposure, max_asset_weight, weight_inertia, lookback, fallback_symbol, bottom_k, net_bias_frac, inverse_vol, rank_expr, filter_expr } => {
             let cand_syms: Vec<str> = []
             let cand_scores: Vec<f64> = []
             let cand_indices: Vec<u64> = []
+            let has_rank_expr = !rank_expr.trim().is_empty()
+            let has_filter_expr = !filter_expr.trim().is_empty()
 
             for sym in universe {
                 if (is_cash_symbol(sym)) { continue }
                 let .Some(si) = cache_sym_lookup(cache, sym) else { continue }
                 if (market_close(m, si, t) <= 0.0) { continue }
-                if (filter_metric.enabled) {
+                if (has_filter_expr) {
+                    let fkb = "fr_fb:${node_id}:${sym}"
+                    let fkn = "fr_f:${node_id}:${sym}"
+                    if (cache.series.get_view(fkb) is .Some(fcs)) {
+                        if (t >= fcs.valid.len() || !fcs.valid[t]) { continue }
+                        let pass = if (filter_min == 0.0) { fcs.values[t] > 0.5 } else { fcs.values[t] >= filter_min }
+                        if (!pass) { continue }
+                    } else if (cache.series.get_view(fkn) is .Some(fcs)) {
+                        if (t >= fcs.valid.len() || !fcs.valid[t] || fcs.values[t] < filter_min) { continue }
+                    } else {
+                        continue
+                    }
+                } else if (filter_metric.enabled) {
                     let fv = rank_score_cached(cache, m, si, t, filter_metric.metric, filter_metric.period)
                     if (fv is .Some(v)) {
                         if (v < filter_min) { continue }
@@ -1290,7 +1345,17 @@ pub fn eval_node_at_cached(
                         continue
                     }
                 }
-                if (rank_score_cached(cache, m, si, t, rank_metric, lookback) is .Some(sc)) {
+                let sc_opt: Option<f64> = if (has_rank_expr) {
+                    let rk = "fr_r:${node_id}:${sym}"
+                    if (cache.series.get_view(rk) is .Some(rcs)) {
+                        if (t < rcs.valid.len() && rcs.valid[t]) { .Some(rcs.values[t]) } else { .None }
+                    } else {
+                        .None
+                    }
+                } else {
+                    rank_score_cached(cache, m, si, t, rank_metric, lookback)
+                }
+                if (sc_opt is .Some(sc)) {
                     cand_syms.push(sym.clone())
                     cand_scores.push(sc)
                     cand_indices.push(si)

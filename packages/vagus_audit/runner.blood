@@ -16,6 +16,7 @@ pub struct AuditCheckSpec {
     pub n_trials: u64 = 1,
     pub trial_sr_var: f64 = 0.0,
     pub method: str = "stationary_bootstrap",
+    pub ext_perm_mode: str = "lockstep",
     pub permutations: u64 = 100,
     pub block_size: u64 = 5,
     pub mean_block_len: f64 = 10.0,
@@ -30,6 +31,7 @@ pub struct AuditCheckSpec {
     pub slip_mult: f64 = 2.0,
     pub drop_top_frac: f64 = 0.01,
     pub param_key: str = "",
+    pub values: Vec<f64> = [],
     pub base_value: f64 = 0.0,
     pub delta_frac: f64 = 0.15,
 }
@@ -140,14 +142,23 @@ fn eval_single_check_mv(
     }
 
     if (c.kind == "dsr") {
-        let dsr = vagus_signals.deflated_sharpe_empirical(obs_sr_bar, c.n_trials, c.trial_sr_var, obs_rets.len(), sk, ek)
+        let trial_var = c.trial_sr_var
+        if (trial_var <= 0.0 && !c.param_key.is_empty() && c.values.len() >= 2) {
+            let grid = vagus_stats.run_param_grid(spec, m, c.param_key, c.values.view_of(), "sharpe")
+            let sr_bars: Vec<f64> = Vec.with_capacity(grid.rows.len())
+            for row in grid.rows {
+                sr_bars.push(row.score / ann_sqrt)
+            }
+            trial_var = vagus_signals.variance(sr_bars.view_of(), true)
+        }
+        let dsr = vagus_signals.deflated_sharpe_empirical(obs_sr_bar, c.n_trials, trial_var, obs_rets.len(), sk, ek)
         return AuditCheckOutcome {
             kind: c.kind.clone(),
             label: lbl,
             passed: dsr >= c.min_value,
             observed: dsr,
             threshold: c.min_value,
-            detail: "n_trials=${c.n_trials}, trial_sr_var=${c.trial_sr_var}",
+            detail: "n_trials=${c.n_trials}, trial_sr_var_used=${trial_var}",
         }
     }
 
@@ -159,11 +170,11 @@ fn eval_single_check_mv(
         for i in 0u64..n_perms {
             let sd = vagus_core.mix_seed(c.seed, i)
             if (c.method == "bar_perm") {
-                vagus_engine.permute_market_view_into(m, mut dst_m, sd, 1)
+                vagus_engine.permute_market_view_mode_into(m, mut dst_m, sd, 1, c.ext_perm_mode)
             } else if (c.method == "block_perm") {
-                vagus_engine.permute_market_view_into(m, mut dst_m, sd, c.block_size)
+                vagus_engine.permute_market_view_mode_into(m, mut dst_m, sd, c.block_size, c.ext_perm_mode)
             } else {
-                vagus_engine.stationary_bootstrap_market_view_into(m, mut dst_m, sd, c.mean_block_len)
+                vagus_engine.stationary_bootstrap_market_view_mode_into(m, mut dst_m, sd, c.mean_block_len, c.ext_perm_mode)
             }
             let sc = vagus_engine.run_backtest_score_only(spec, root, dst_m, c.metric)
             if (sc >= obs_score) { exceed += 1 }
@@ -176,7 +187,7 @@ fn eval_single_check_mv(
             passed: p_val <= max_p,
             observed: p_val,
             threshold: max_p,
-            detail: "method=${c.method}, perms=${n_perms}, exceed=${exceed}",
+            detail: "method=${c.method}, ext_perm_mode=${c.ext_perm_mode}, perms=${n_perms}, exceed=${exceed}",
         }
     }
 

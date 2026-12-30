@@ -17,7 +17,7 @@
           </div>
           <div class="brand-title">
             <h1>Vagus</h1>
-            <span id="version-badge" class="ver-pill mono">v0.3.0</span>
+            <span id="version-badge" class="ver-pill mono">v0.4.0</span>
           </div>
         </div>
 
@@ -358,7 +358,14 @@
                   <span id="audit-summary-badge" class="audit-pill mono">—</span>
                   <span id="audit-time-badge" class="panel-tag live mono"></span>
                 </div>
-                <button id="btn-run-audit" class="btn btn-primary btn-sm" type="button">Re-run audit</button>
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                  <label class="lab-inline"><span>Ext perm</span><select id="audit-ext-perm" class="perms-select mono" aria-label="External series permutation mode">
+                    <option value="lockstep" selected>lockstep</option>
+                    <option value="circular_shift">circular_shift</option>
+                    <option value="independent">independent</option>
+                  </select></label>
+                  <button id="btn-run-audit" class="btn btn-primary btn-sm" type="button">Re-run audit</button>
+                </div>
               </div>
               <div class="audit-table-wrap">
                 <table class="tape-table">
@@ -528,13 +535,17 @@
                   <h2 id="dsl-heading">Causal Signal DSL</h2>
                   <span id="dsl-time-badge" class="panel-tag live mono"></span>
                 </div>
-                <div style="display:flex;gap:8px;align-items:center">
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                  <div class="seg-group" role="group" aria-label="Signal DSL input mode">
+                    <button id="btn-dsl-formula" class="seg-btn active" type="button">Formula</button>
+                    <button id="btn-dsl-json" class="seg-btn" type="button">JSON</button>
+                  </div>
                   <span id="dsl-msg" class="editor-msg" role="status"></span>
                   <button id="btn-run-dsl" class="btn btn-primary btn-sm" type="button">Evaluate</button>
                 </div>
               </div>
               <div id="dsl-preset-chips" class="lab-chip-list" style="margin-bottom:10px"></div>
-              <textarea id="dsl-expr-editor" class="json-editor" style="min-height:110px" spellcheck="false" aria-label="Signal DSL expression JSON"></textarea>
+              <textarea id="dsl-expr-editor" class="json-editor dsl-formula" style="min-height:82px" spellcheck="false" aria-label="Signal DSL expression"></textarea>
               <div id="dsl-stats" class="dsl-stats"></div>
               <div class="dsl-canvas-wrap">
                 <canvas id="dsl-canvas"></canvas>

@@ -1,0 +1,113 @@
+{
+  "schema_version": "1.0",
+  "id": "crypto_custom_expr_rank_ast",
+  "name": "AST · Expr Rank + Stops",
+  "description": "Declarative StrategyNode AST using inline Signal DSL formula strings inside FilterRank (rank_expr: 21d ROC z-scored over 60d, filter_expr: close > SMA(50)) with inverse-vol weighting, rank hysteresis, and multi-asset RiskConfig SL/TP/trailing/time stops.",
+  "timeframe": "1d",
+  "annualization_bars": 365.0,
+  "initial_equity": 100000.0,
+  "quote_currency": "USD",
+  "rebalance_every_bars": 7,
+  "fill_timing": "next_open",
+  "slippage_bps": 5.0,
+  "sleeves": [
+    {
+      "id": "ast_expr_rank_meta",
+      "name": "AST Expr FilterRank + Stops",
+      "kind": "custom",
+      "asset_class": "crypto_spot",
+      "symbols": [
+        "BTC-USD",
+        "ETH-USD",
+        "SOL-USD",
+        "LINK-USD",
+        "AAVE-USD",
+        "ADA-USD",
+        "DOGE-USD",
+        "XRP-USD",
+        "LTC-USD",
+        "AVAX-USD"
+      ],
+      "weight_frac": 1.0,
+      "enabled": true,
+      "params": [
+        { "key": "lookback_bars", "value": 21.0 },
+        { "key": "top_k", "value": 3.0 }
+      ]
+    }
+  ],
+  "root": {
+    "FilterRank": {
+      "node_id": "expr_top3_invvol",
+      "universe": [
+        "BTC-USD",
+        "ETH-USD",
+        "SOL-USD",
+        "LINK-USD",
+        "AAVE-USD",
+        "ADA-USD",
+        "DOGE-USD",
+        "XRP-USD",
+        "LTC-USD",
+        "AVAX-USD"
+      ],
+      "filter_metric": { "metric": "roc", "period": 21, "enabled": false },
+      "filter_min": 0.0,
+      "rank_metric": "sharpe",
+      "mode": "Top",
+      "top_k": 3,
+      "rank_buffer_mult": 1.5,
+      "gross_exposure": 1.0,
+      "max_asset_weight": 0.5,
+      "weight_inertia": 0.15,
+      "lookback": 21,
+      "fallback_symbol": "",
+      "bottom_k": 0,
+      "net_bias_frac": 0.0,
+      "inverse_vol": true,
+      "rank_expr": "zscore(roc(close(\"$SYM\"), 21), 60)",
+      "filter_expr": "close(\"$SYM\") > sma(close(\"$SYM\"), 50)"
+    }
+  },
+  "risk": {
+    "max_gross_leverage": 1.0,
+    "max_net_leverage": 1.0,
+    "max_symbol_weight_frac": 0.50,
+    "max_sleeve_weight_frac": 1.0,
+    "target_annual_vol_frac": 0.0,
+    "vol_lookback_bars": 20,
+    "max_drawdown_halt_frac": 0.85,
+    "drawdown_throttle_start_frac": 0.70,
+    "drawdown_throttle_min_scale": 0.50,
+    "max_turnover_frac_per_bar": 1.0,
+    "min_trade_notional": 25.0,
+    "margin_ratio_floor": 1.0,
+    "min_liq_buffer_frac": 0.50,
+    "drift_deadband_frac": 0.02,
+    "stop_loss_frac": 0.10,
+    "take_profit_frac": 0.35,
+    "trailing_stop_frac": 0.15,
+    "time_stop_bars": 60,
+    "kill_switch": false
+  },
+  "venues": [
+    { "symbol": "BTC-USD", "venue": "coinbase_spot", "asset_class": "crypto_spot", "allow_short": false, "tick_size": 0.01, "lot_size": 1e-5, "min_qty": 0.0001, "min_notional": 10.0, "maker_fee_bps": 4.0, "taker_fee_bps": 8.0, "max_leverage": 1.0, "funding_interval_hours": 0, "maintenance_margin_rate": 0.0 },
+    { "symbol": "ETH-USD", "venue": "coinbase_spot", "asset_class": "crypto_spot", "allow_short": false, "tick_size": 0.01, "lot_size": 0.0001, "min_qty": 0.001, "min_notional": 10.0, "maker_fee_bps": 4.0, "taker_fee_bps": 8.0, "max_leverage": 1.0, "funding_interval_hours": 0, "maintenance_margin_rate": 0.0 },
+    { "symbol": "SOL-USD", "venue": "coinbase_spot", "asset_class": "crypto_spot", "allow_short": false, "tick_size": 0.01, "lot_size": 0.001, "min_qty": 0.01, "min_notional": 10.0, "maker_fee_bps": 4.0, "taker_fee_bps": 8.0, "max_leverage": 1.0, "funding_interval_hours": 0, "maintenance_margin_rate": 0.0 },
+    { "symbol": "LINK-USD", "venue": "coinbase_spot", "asset_class": "crypto_spot", "allow_short": false, "tick_size": 0.001, "lot_size": 0.01, "min_qty": 0.1, "min_notional": 10.0, "maker_fee_bps": 4.0, "taker_fee_bps": 8.0, "max_leverage": 1.0, "funding_interval_hours": 0, "maintenance_margin_rate": 0.0 },
+    { "symbol": "AAVE-USD", "venue": "coinbase_spot", "asset_class": "crypto_spot", "allow_short": false, "tick_size": 0.01, "lot_size": 0.001, "min_qty": 0.01, "min_notional": 10.0, "maker_fee_bps": 4.0, "taker_fee_bps": 8.0, "max_leverage": 1.0, "funding_interval_hours": 0, "maintenance_margin_rate": 0.0 },
+    { "symbol": "ADA-USD", "venue": "coinbase_spot", "asset_class": "crypto_spot", "allow_short": false, "tick_size": 0.0001, "lot_size": 1.0, "min_qty": 1.0, "min_notional": 10.0, "maker_fee_bps": 4.0, "taker_fee_bps": 8.0, "max_leverage": 1.0, "funding_interval_hours": 0, "maintenance_margin_rate": 0.0 },
+    { "symbol": "DOGE-USD", "venue": "coinbase_spot", "asset_class": "crypto_spot", "allow_short": false, "tick_size": 1e-5, "lot_size": 1.0, "min_qty": 1.0, "min_notional": 10.0, "maker_fee_bps": 4.0, "taker_fee_bps": 8.0, "max_leverage": 1.0, "funding_interval_hours": 0, "maintenance_margin_rate": 0.0 },
+    { "symbol": "XRP-USD", "venue": "coinbase_spot", "asset_class": "crypto_spot", "allow_short": false, "tick_size": 0.0001, "lot_size": 0.1, "min_qty": 1.0, "min_notional": 10.0, "maker_fee_bps": 4.0, "taker_fee_bps": 8.0, "max_leverage": 1.0, "funding_interval_hours": 0, "maintenance_margin_rate": 0.0 },
+    { "symbol": "LTC-USD", "venue": "coinbase_spot", "asset_class": "crypto_spot", "allow_short": false, "tick_size": 0.01, "lot_size": 0.001, "min_qty": 0.01, "min_notional": 10.0, "maker_fee_bps": 4.0, "taker_fee_bps": 8.0, "max_leverage": 1.0, "funding_interval_hours": 0, "maintenance_margin_rate": 0.0 },
+    { "symbol": "AVAX-USD", "venue": "coinbase_spot", "asset_class": "crypto_spot", "allow_short": false, "tick_size": 0.01, "lot_size": 0.01, "min_qty": 0.01, "min_notional": 10.0, "maker_fee_bps": 4.0, "taker_fee_bps": 8.0, "max_leverage": 1.0, "funding_interval_hours": 0, "maintenance_margin_rate": 0.0 }
+  ],
+  "mcpt": {
+    "method": "bar_return_perm",
+    "metric": "sharpe",
+    "seed": 20260604,
+    "permutations": 200,
+    "block_size": 5,
+    "alpha": 0.05
+  }
+}

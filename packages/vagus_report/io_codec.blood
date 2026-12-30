@@ -309,6 +309,10 @@ pub fn parse_risk_cursor(c: std.json.Cursor) -> vagus_core.RiskConfig fails { va
             min_notional_usd: c.f64_or("min_notional_usd", 0.0)?,
             max_order_notional_usd: c.f64_or("max_order_notional_usd", 0.0)?,
             daily_loss_limit_frac: c.f64_or("daily_loss_limit_frac", 0.0)?,
+            stop_loss_frac: c.f64_or("stop_loss_frac", 0.0)?,
+            take_profit_frac: c.f64_or("take_profit_frac", 0.0)?,
+            trailing_stop_frac: c.f64_or("trailing_stop_frac", 0.0)?,
+            time_stop_bars: c.u64_or("time_stop_bars", 0)?,
         }
     } catch {
         std.json.Bad { .. } => fail .BadJson { msg: "invalid RiskConfig JSON" }

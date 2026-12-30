@@ -24,7 +24,7 @@ function buildDefaultChecks(strategy) {
     { kind: "min_trl", label: "MinTRL @95%", sr_benchmark_annual: 0.0, confidence: 0.95 },
     { kind: "dsr", label: "DSR (N=20)", n_trials: 20, trial_sr_var: 0.0, min_value: 0.90 },
     { kind: "dsr", label: "DSR (N=50)", n_trials: 50, trial_sr_var: 0.0, min_value: 0.90 },
-    { kind: "permutation", label: "Stat. bootstrap (L=10d)", method: "stationary_bootstrap", permutations: 30, mean_block_len: 10.0, seed: 20260101, metric: "sharpe", max_value: 0.05 },
+    { kind: "permutation", label: "Stat. bootstrap (L=10d)", method: "stationary_bootstrap", permutations: 30, mean_block_len: 10.0, seed: 20260101, metric: "sharpe", ext_perm_mode: $("audit-ext-perm")?.value || "lockstep", max_value: 0.05 },
     { kind: "split_eval", label: "Purged 6-fold CV", splitter: "purged_embargo", param1: 6, param2: 15, param3: 15, min_value: 0.50, min_pos_fold_frac: 0.50 },
     { kind: "friction_stress", label: "Friction 2×", fee_mult: 2.0, slip_mult: 2.0, min_value: 0.50 },
     { kind: "friction_stress", label: "Friction 3×", fee_mult: 3.0, slip_mult: 3.0, min_value: 0.30 },
@@ -345,45 +345,89 @@ function buildDslPresets(dataset) {
     {
       label: `SMA(RSI(14), 10)`,
       name: `sma10_rsi14_${s1}`,
+      formula: `sma(rsi(close("${s1}"), 14), 10)`,
       expr: { op: "sma", period: 10, x: { op: "rsi", period: 14, x: { op: "close", symbol: s1 } } },
-    },
-    {
-      label: `EMA(12) - EMA(48)`,
-      name: `macd_${s1}`,
-      expr: { op: "sub", lhs: { op: "ema", period: 12, x: { op: "close", symbol: s1 } }, rhs: { op: "ema", period: 48, x: { op: "close", symbol: s1 } } },
     },
     {
       label: `ZScore(ROC(20), 60)`,
       name: `z_roc20_${s1}`,
+      formula: `zscore(roc(close("${s1}"), 20), 60)`,
       expr: { op: "zscore", period: 60, x: { op: "roc", period: 20, x: { op: "close", symbol: s1 } } },
-    },
-    {
-      label: `CrossAbove(EMA5, EMA20)`,
-      name: `xover_${s1}`,
-      expr: { op: "cross_above", lhs: { op: "ema", period: 5, x: { op: "close", symbol: s1 } }, rhs: { op: "ema", period: 20, x: { op: "close", symbol: s1 } } },
     },
     {
       label: `EMA12(${s2} / ${s1})`,
       name: `rel_strength`,
+      formula: `ema(close("${s2}") / close("${s1}"), 12)`,
       expr: { op: "ema", period: 12, x: { op: "div", lhs: { op: "close", symbol: s2 }, rhs: { op: "close", symbol: s1 } } },
     },
+    {
+      label: `CrossAbove(EMA12, EMA48)`,
+      name: `xover_${s1}`,
+      formula: `cross_above(ema(close("${s1}"), 12), ema(close("${s1}"), 48))`,
+      expr: { op: "cross_above", lhs: { op: "ema", period: 12, x: { op: "close", symbol: s1 } }, rhs: { op: "ema", period: 48, x: { op: "close", symbol: s1 } } },
+    },
   ];
+}
+
+function getDslMode(state) {
+  return state.dslMode === "json" ? "json" : "formula";
+}
+
+function setDslMode(state, mode, autoEval = false) {
+  const next = mode === "json" ? "json" : "formula";
+  const prev = getDslMode(state);
+  const editor = $("dsl-expr-editor");
+  const btnF = $("btn-dsl-formula");
+  const btnJ = $("btn-dsl-json");
+  if (editor && prev !== next) {
+    if (prev === "formula") state.dslFormulaDraft = editor.value;
+    else state.dslJsonDraft = editor.value;
+  }
+  state.dslMode = next;
+  if (btnF) btnF.classList.toggle("active", next === "formula");
+  if (btnJ) btnJ.classList.toggle("active", next === "json");
+  if (editor) {
+    editor.classList.toggle("dsl-formula", next === "formula");
+    editor.style.minHeight = next === "formula" ? "82px" : "110px";
+    const presets = buildDslPresets(state.dataset);
+    if (next === "formula") {
+      editor.value = state.dslFormulaDraft ?? presets[0].formula;
+    } else {
+      editor.value = state.dslJsonDraft ?? JSON.stringify({ name: presets[0].name, expr: presets[0].expr }, null, 2);
+    }
+  }
+  renderDslPresetChips(state);
+  if (autoEval) runSignalDsl(state, true);
 }
 
 export function renderDslPresetChips(state) {
   const box = $("dsl-preset-chips");
   const editor = $("dsl-expr-editor");
   if (!box) return;
+  const mode = getDslMode(state);
   const presets = buildDslPresets(state.dataset);
-  box.innerHTML = presets.map((p, i) => `<button class="chip-btn mono" type="button" data-dsl-idx="${i}">${escapeHtml(p.label)}</button>`).join("");
-  if (editor && !editor.dataset.userEdited) {
-    editor.value = JSON.stringify({ name: presets[0].name, expr: presets[0].expr }, null, 2);
+  const dsKey = state.customDatasetLabel || state.dataset?.name || "";
+  if (editor && (!editor.dataset.userEdited || (state.dslLastDatasetKey && state.dslLastDatasetKey !== dsKey && !editor.dataset.userEdited))) {
+    editor.value = mode === "formula"
+      ? presets[0].formula
+      : JSON.stringify({ name: presets[0].name, expr: presets[0].expr }, null, 2);
+    state.dslFormulaDraft = presets[0].formula;
+    state.dslFormulaName = presets[0].name;
+    state.dslJsonDraft = JSON.stringify({ name: presets[0].name, expr: presets[0].expr }, null, 2);
   }
+  state.dslLastDatasetKey = dsKey;
+  box.innerHTML = presets.map((p, i) => {
+    const text = mode === "formula" ? p.formula : p.label;
+    return `<button class="chip-btn mono" type="button" data-dsl-idx="${i}">${escapeHtml(text)}</button>`;
+  }).join("");
   box.querySelectorAll("[data-dsl-idx]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const p = presets[Number(btn.dataset.dslIdx)];
+      state.dslFormulaDraft = p.formula;
+      state.dslFormulaName = p.name;
+      state.dslJsonDraft = JSON.stringify({ name: p.name, expr: p.expr }, null, 2);
       if (editor) {
-        editor.value = JSON.stringify({ name: p.name, expr: p.expr }, null, 2);
+        editor.value = getDslMode(state) === "formula" ? p.formula : state.dslJsonDraft;
         editor.dataset.userEdited = "1";
       }
       runSignalDsl(state, true);
@@ -538,21 +582,32 @@ export async function runSignalDsl(state, force = false) {
   const editor = $("dsl-expr-editor");
   const errEl = $("dsl-msg");
   if (!editor) return;
+  const mode = getDslMode(state);
   const raw = editor.value.trim();
-  const hash = `${state.customDatasetLabel || state.dataset.name}::${raw}`;
+  const hash = `${state.customDatasetLabel || state.dataset.name}::${mode}::${raw}`;
   if (!force && state.dslHash === hash && state.dslResult) {
     drawDslCanvas(state, state.dslResult);
     renderDslStats(state.dslResult, state.dslMs);
     return;
   }
-  let parsed;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (err) {
-    if (errEl) { errEl.className = "editor-msg err"; errEl.textContent = err.message; }
-    return;
+  let expressions;
+  if (mode === "formula") {
+    if (!raw) {
+      if (errEl) { errEl.className = "editor-msg err"; errEl.textContent = "Formula is empty"; }
+      return;
+    }
+    const name = state.dslFormulaName || "signal";
+    expressions = [{ name, expr: raw }];
+  } else {
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (err) {
+      if (errEl) { errEl.className = "editor-msg err"; errEl.textContent = err.message; }
+      return;
+    }
+    expressions = Array.isArray(parsed.expressions) ? parsed.expressions : [{ name: parsed.name || "signal", expr: parsed.expr || parsed }];
   }
-  const expressions = Array.isArray(parsed.expressions) ? parsed.expressions : [{ name: parsed.name || "signal", expr: parsed.expr || parsed }];
   const t0 = performance.now();
   const res = await state.client.evalExpr({ dataset: state.dataset.series, expressions });
   const ms = Math.round(performance.now() - t0);
@@ -589,7 +644,7 @@ pbo = v.cscv_pbo(trial_returns, n_blocks=8)`;
   body.innerHTML = `
     <div class="snip-block"><div class="snip-head"><span>CLI</span><button class="btn btn-sm" data-copy="cli">Copy</button></div><pre id="snip-cli" class="mono">${escapeHtml(cli)}</pre></div>
     <div class="snip-block"><div class="snip-head"><span>MCP (stdio JSON-RPC 2.0)</span><button class="btn btn-sm" data-copy="mcp">Copy</button></div><pre id="snip-mcp" class="mono">${escapeHtml(mcp)}</pre></div>
-    <div class="snip-block"><div class="snip-head"><span>Python C-ABI (24 exports)</span><button class="btn btn-sm" data-copy="py">Copy</button></div><pre id="snip-py" class="mono">${escapeHtml(py)}</pre></div>
+    <div class="snip-block"><div class="snip-head"><span>Python C-ABI (25 exports)</span><button class="btn btn-sm" data-copy="py">Copy</button></div><pre id="snip-py" class="mono">${escapeHtml(py)}</pre></div>
   `;
   body.querySelectorAll("[data-copy]").forEach((btn) => {
     btn.addEventListener("click", async () => {
@@ -833,6 +888,23 @@ export async function runSignalStopLab(state) {
 export function wireQuantLab(state) {
   const btnAudit = $("btn-run-audit");
   if (btnAudit) btnAudit.addEventListener("click", () => runQuantAudit(state, true));
+  const selExtPerm = $("audit-ext-perm");
+  if (selExtPerm) selExtPerm.addEventListener("change", () => {
+    const mode = selExtPerm.value || "lockstep";
+    const editor = $("audit-checks-editor");
+    if (editor && editor.value.trim()) {
+      try {
+        const checks = JSON.parse(editor.value);
+        if (Array.isArray(checks)) {
+          for (const c of checks) {
+            if (c && c.kind === "permutation") c.ext_perm_mode = mode;
+          }
+          editor.value = JSON.stringify(checks, null, 2);
+        }
+      } catch { /* ignore invalid user JSON */ }
+    }
+    if (state.auditReport) runQuantAudit(state, true);
+  });
   const btnSweep = $("btn-run-sweep");
   if (btnSweep) btnSweep.addEventListener("click", () => runSweepAndPbo(state, true));
   const selSweep = $("sweep-param");
@@ -841,10 +913,22 @@ export function wireQuantLab(state) {
   if (btnWfo) btnWfo.addEventListener("click", () => runWfoLab(state, true));
   const btnDsl = $("btn-run-dsl");
   if (btnDsl) btnDsl.addEventListener("click", () => runSignalDsl(state, true));
+  const btnDslFormula = $("btn-dsl-formula");
+  if (btnDslFormula) btnDslFormula.addEventListener("click", () => setDslMode(state, "formula", false));
+  const btnDslJson = $("btn-dsl-json");
+  if (btnDslJson) btnDslJson.addEventListener("click", () => setDslMode(state, "json", false));
   const btnSig = $("btn-run-signals");
   if (btnSig) btnSig.addEventListener("click", () => runSignalStopLab(state));
   const dslEd = $("dsl-expr-editor");
-  if (dslEd) dslEd.addEventListener("input", () => { dslEd.dataset.userEdited = "1"; });
+  if (dslEd) dslEd.addEventListener("input", () => {
+    dslEd.dataset.userEdited = "1";
+    if (getDslMode(state) === "formula") {
+      state.dslFormulaDraft = dslEd.value;
+      state.dslFormulaName = "signal";
+    } else {
+      state.dslJsonDraft = dslEd.value;
+    }
+  });
   const btnApi = $("btn-open-api");
   if (btnApi) btnApi.addEventListener("click", () => openApiSnippetsModal(state));
   const btnCloseApi = $("btn-close-api");

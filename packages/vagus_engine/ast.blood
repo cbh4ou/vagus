@@ -111,6 +111,8 @@ pub enum StrategyNode {
         bottom_k: u64 = 0,
         net_bias_frac: f64 = 0.0,
         inverse_vol: bool = false,
+        rank_expr: str = "",
+        filter_expr: str = "",
     },
     CapitalSplit {
         sleeves: Vec<SleeveEntry>,

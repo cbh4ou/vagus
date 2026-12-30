@@ -799,3 +799,244 @@ test "run_backtest_ast_mv populates round_trip_trades with MAE, MFE, and hold_ba
         assert rt.exit_bar >= rt.entry_bar
     }
 }
+
+fn mk_fixed_series(sym: str, opens: [f64], highs: [f64], lows: [f64], closes: [f64]) -> vagus_core.BarSeries {
+    let bars: Vec<vagus_core.Bar> = []
+    let base_ts: i64 = 1735689600000000000
+    for i in 0u64..closes.len() {
+        bars.push(vagus_core.Bar {
+            open_ts_ns: base_ts + i.to_i64() * vagus_core.NS_PER_DAY,
+            close_ts_ns: base_ts + (i + 1).to_i64() * vagus_core.NS_PER_DAY,
+            open: opens[i],
+            high: highs[i],
+            low: lows[i],
+            close: closes[i],
+            volume: 100000.0,
+            funding_rate_bps: 0.0,
+        })
+    }
+    vagus_core.BarSeries {
+        symbol: sym.clone(),
+        asset_class: "crypto_perp",
+        timeframe: "1d",
+        bars: bars,
+    }
+}
+
+fn mk_long_asset_spec(sym: str) -> (vagus_core.StrategySpec, StrategyNode) {
+    let risk = vagus_core.default_risk_config()
+    risk.max_gross_leverage = 1.0
+    risk.max_symbol_weight_frac = 1.0
+    let spec = vagus_core.StrategySpec {
+        schema_version: vagus_core.SCHEMA_VERSION,
+        id: "stop_test",
+        name: "Stop Test",
+        timeframe: "1d",
+        annualization_bars: 252.0,
+        initial_equity: 10000.0,
+        quote_currency: "USD",
+        rebalance_every_bars: 1,
+        fill_timing: "next_open",
+        slippage_bps: 0.0,
+        sleeves: [],
+        risk: risk,
+        venues: [vagus_core.default_venue_rule(sym)],
+    }
+    let root = StrategyNode.Asset { symbol: sym.clone(), is_perp: true, leverage: 1.0, side_sign: 1.0 }
+    (spec, root)
+}
+
+test "FilterRank evaluates custom rank_expr and filter_expr with $SYM and SELF" {
+    let s_up = gen_synth_series("AAA", "etf", 100.0, 40, 10, 0.015, 0.004, 0.0)
+    let s_dn = gen_synth_series("BBB", "etf", 100.0, 40, 20, -0.012, 0.004, 0.0)
+    let list: Vec<vagus_core.BarSeries> = [s_up, s_dn]
+    let m = build_market_view(list.view_of())
+
+    let node = StrategyNode.FilterRank {
+        node_id: "fr_expr",
+        universe: ["AAA", "BBB"],
+        filter_metric: no_filter(),
+        filter_min: 0.0,
+        rank_metric: "roc",
+        mode: .Top,
+        top_k: 1,
+        rank_buffer_mult: 1.0,
+        gross_exposure: 1.0,
+        max_asset_weight: 1.0,
+        weight_inertia: 0.0,
+        lookback: 5,
+        fallback_symbol: "",
+        bottom_k: 0,
+        net_bias_frac: 0.0,
+        inverse_vol: false,
+        rank_expr: "rocp(close(\"$$SYM\"), 5)",
+        filter_expr: "close(SELF) > sma(close(SELF), 5)",
+    }
+    let st = eval_state_new()
+    let out = eval_node_at(mut st, node, m, 30)
+    assert vagus_core.approx_eq(out.weights[0], 1.0, 1e-9)
+    assert vagus_core.approx_eq(out.weights[1], 0.0, 1e-9)
+
+    // JSON-encoded Expr format also works cleanly in rank_expr.
+    let node_json = StrategyNode.FilterRank {
+        node_id: "fr_json_expr",
+        universe: ["AAA", "BBB"],
+        filter_metric: no_filter(),
+        filter_min: 0.0,
+        rank_metric: "roc",
+        mode: .Top,
+        top_k: 1,
+        rank_buffer_mult: 1.0,
+        gross_exposure: 1.0,
+        max_asset_weight: 1.0,
+        weight_inertia: 0.0,
+        lookback: 5,
+        fallback_symbol: "",
+        bottom_k: 0,
+        net_bias_frac: 0.0,
+        inverse_vol: false,
+        rank_expr: "{\"op\":\"rocp\",\"period\":5,\"x\":{\"op\":\"field\",\"symbol\":\"$$SYM\",\"field\":\"close\"}}",
+        filter_expr: "",
+    }
+    let st2 = eval_state_new()
+    let out2 = eval_node_at(mut st2, node_json, m, 30)
+    assert vagus_core.approx_eq(out2.weights[0], 1.0, 1e-9)
+    assert vagus_core.approx_eq(out2.weights[1], 0.0, 1e-9)
+}
+
+test "RiskConfig SL, TP, trailing stop, time stop and score_only parity" {
+    // Bar 0: signal; Bar 1: enter at open 100.0.
+    // Bar 2 hits BOTH SL (94 <= 95) and TP (112 >= 110) -> conservative SL-before-TP wins!
+    let os1: Vec<f64> = [100.0, 100.0, 100.0, 100.0, 100.0]
+    let hs1: Vec<f64> = [101.0, 102.0, 112.0, 101.0, 101.0]
+    let ls1: Vec<f64> = [99.0, 99.0, 94.0, 99.0, 99.0]
+    let cs1: Vec<f64> = [100.0, 100.0, 100.0, 100.0, 100.0]
+    let l1: Vec<vagus_core.BarSeries> = [mk_fixed_series("BTC-PERP", os1.view_of(), hs1.view_of(), ls1.view_of(), cs1.view_of())]
+    let m1 = build_market_view(l1.view_of())
+
+    let (spec_sl, root_sl) = mk_long_asset_spec("BTC-PERP")
+    spec_sl.risk.stop_loss_frac = 0.05
+    spec_sl.risk.take_profit_frac = 0.10
+    let res_sl = run_backtest_ast_mv(spec_sl, root_sl, m1)
+    assert res_sl.round_trip_trades.len() == 1
+    assert res_sl.round_trip_trades[0].exit_reason == "sl_stop"
+    assert vagus_core.approx_eq(res_sl.round_trip_trades[0].exit_price, 95.0, 1e-6)
+    let sc_sl = run_backtest_score_only(spec_sl, root_sl, m1, "total_return_frac")
+    assert vagus_core.approx_eq(sc_sl, res_sl.metrics.total_return_frac, 1e-12)
+
+    // Take profit case (no SL hit).
+    let (spec_tp, root_tp) = mk_long_asset_spec("BTC-PERP")
+    spec_tp.risk.take_profit_frac = 0.10
+    let res_tp = run_backtest_ast_mv(spec_tp, root_tp, m1)
+    assert res_tp.round_trip_trades.len() == 1
+    assert res_tp.round_trip_trades[0].exit_reason == "tp_stop"
+    assert vagus_core.approx_eq(res_tp.round_trip_trades[0].exit_price, 110.0, 1e-6)
+    let sc_tp = run_backtest_score_only(spec_tp, root_tp, m1, "total_return_frac")
+    assert vagus_core.approx_eq(sc_tp, res_tp.metrics.total_return_frac, 1e-12)
+
+    // Trailing stop: bar 1 enters at 100, bar 2 pushes high to 120 (best=120),
+    // bar 3 drops to low 113 <= 120 * 0.95 = 114.0 -> exits at 114.0!
+    let os2: Vec<f64> = [100.0, 100.0, 105.0, 118.0, 114.0]
+    let hs2: Vec<f64> = [101.0, 102.0, 120.0, 119.0, 115.0]
+    let ls2: Vec<f64> = [99.0, 99.0, 104.0, 113.0, 110.0]
+    let cs2: Vec<f64> = [100.0, 101.0, 118.0, 114.0, 111.0]
+    let l2: Vec<vagus_core.BarSeries> = [mk_fixed_series("BTC-PERP", os2.view_of(), hs2.view_of(), ls2.view_of(), cs2.view_of())]
+    let m2 = build_market_view(l2.view_of())
+    let (spec_tr, root_tr) = mk_long_asset_spec("BTC-PERP")
+    spec_tr.risk.trailing_stop_frac = 0.05
+    let res_tr = run_backtest_ast_mv(spec_tr, root_tr, m2)
+    assert res_tr.round_trip_trades.len() == 1
+    assert res_tr.round_trip_trades[0].exit_reason == "trailing_stop"
+    assert vagus_core.approx_eq(res_tr.round_trip_trades[0].exit_price, 114.0, 1e-2)
+    assert res_tr.round_trip_trades[0].exit_price <= 114.0
+    let sc_tr = run_backtest_score_only(spec_tr, root_tr, m2, "total_return_frac")
+    assert vagus_core.approx_eq(sc_tr, res_tr.metrics.total_return_frac, 1e-12)
+
+    // Time stop: enter bar 1, exit bar 3 close when time_stop_bars == 2.
+    let (spec_tm, root_tm) = mk_long_asset_spec("BTC-PERP")
+    spec_tm.risk.time_stop_bars = 2
+    let res_tm = run_backtest_ast_mv(spec_tm, root_tm, m2)
+    assert res_tm.round_trip_trades.len() == 1
+    assert res_tm.round_trip_trades[0].exit_reason == "time_stop"
+    assert res_tm.round_trip_trades[0].hold_bars == 2
+    assert vagus_core.approx_eq(res_tm.round_trip_trades[0].exit_price, 114.0, 1e-2)
+    assert res_tm.round_trip_trades[0].exit_price <= 114.0
+    let sc_tm = run_backtest_score_only(spec_tm, root_tm, m2, "total_return_frac")
+    assert vagus_core.approx_eq(sc_tm, res_tm.metrics.total_return_frac, 1e-12)
+
+    // Multi-asset randomized score_only parity with all stops enabled.
+    let spec_ma = mk_demo_spec()
+    spec_ma.risk.stop_loss_frac = 0.04
+    spec_ma.risk.take_profit_frac = 0.08
+    spec_ma.risk.trailing_stop_frac = 0.05
+    spec_ma.risk.time_stop_bars = 12
+    let ma_list: Vec<vagus_core.BarSeries> = [
+        gen_synth_series("BTC-PERP", "crypto_perp", 50000.0, 80, 111, 0.001, 0.035, 0.5),
+        gen_synth_series("ETH-PERP", "crypto_perp", 3000.0, 80, 222, 0.001, 0.04, 0.5),
+        gen_synth_series("SPY", "etf", 500.0, 80, 333, 0.0005, 0.015, 0.0),
+    ]
+    let ma_root = compile_strategy_spec(spec_ma)
+    let ma_m = build_market_view(ma_list.view_of())
+    let ma_full = run_backtest_ast_mv(spec_ma, ma_root, ma_m)
+    let ma_fast = run_backtest_score_only(spec_ma, ma_root, ma_m, "total_return_frac")
+    assert vagus_core.approx_eq(ma_fast, ma_full.metrics.total_return_frac, 1e-12)
+}
+
+test "ExternalSeries permutation modes: lockstep, circular_shift, independent" {
+    let s1 = gen_synth_series("BTC-USD", "crypto_spot", 40000.0, 50, 515, 0.002, 0.03, 0.0)
+    let list: Vec<vagus_core.BarSeries> = [s1]
+    let m = build_market_view(list.view_of())
+    let ext_vals: Vec<f64> = Vec.with_capacity(50)
+    for t in 0u64..50 {
+        ext_vals.push(t.to_f64())
+    }
+    let exts: Vec<vagus_core.ExternalSeries> = [
+        vagus_core.ExternalSeries { name: "IDX", timestamps: m.timestamps.clone(), values: ext_vals }
+    ]
+    attach_external_series(mut m, exts.view_of())
+
+    // circular_shift: OHLCV stays verbatim, ext_values rotated by non-zero shift in [min_shift..n-min_shift]
+    let dst_cs = market_view_clone_shape(m)
+    permute_market_view_mode_into(m, mut dst_cs, 1234, 4, "circular_shift")
+    for t in 0u64..50 {
+        assert vagus_core.approx_eq(dst_cs.closes[t], m.closes[t], 1e-12)
+    }
+    let shift0 = dst_cs.ext_values[0].to_u64()
+    assert shift0 >= 5 && shift0 <= 45
+    for t in 0u64..50 {
+        assert vagus_core.approx_eq(dst_cs.ext_values[t], ((t + shift0) % 50).to_f64(), 1e-12)
+    }
+
+    // independent: OHLCV matches lockstep for same seed, ExternalSeries differs from lockstep
+    let dst_ls = market_view_clone_shape(m)
+    let dst_ind = market_view_clone_shape(m)
+    permute_market_view_mode_into(m, mut dst_ls, 4242, 4, "lockstep")
+    permute_market_view_mode_into(m, mut dst_ind, 4242, 4, "independent")
+    let ext_diffs: u64 = 0
+    for t in 0u64..50 {
+        assert vagus_core.approx_eq(dst_ind.closes[t], dst_ls.closes[t], 1e-12)
+        if (!vagus_core.approx_eq(dst_ind.ext_values[t], dst_ls.ext_values[t], 1e-9)) {
+            ext_diffs += 1
+        }
+    }
+    assert ext_diffs > 0
+
+    // stationary bootstrap circular_shift and independent modes
+    let dst_bcs = market_view_clone_shape(m)
+    stationary_bootstrap_market_view_mode_into(m, mut dst_bcs, 999, 5.0, "circular_shift")
+    for t in 0u64..50 {
+        assert vagus_core.approx_eq(dst_bcs.closes[t], m.closes[t], 1e-12)
+    }
+    let dst_bls = market_view_clone_shape(m)
+    let dst_bind = market_view_clone_shape(m)
+    stationary_bootstrap_market_view_mode_into(m, mut dst_bls, 999, 5.0, "lockstep")
+    stationary_bootstrap_market_view_mode_into(m, mut dst_bind, 999, 5.0, "independent")
+    let b_diffs: u64 = 0
+    for t in 0u64..50 {
+        assert vagus_core.approx_eq(dst_bind.closes[t], dst_bls.closes[t], 1e-12)
+        if (!vagus_core.approx_eq(dst_bind.ext_values[t], dst_bls.ext_values[t], 1e-9)) {
+            b_diffs += 1
+        }
+    }
+    assert b_diffs > 0
+}

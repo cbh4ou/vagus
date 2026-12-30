@@ -301,6 +301,14 @@ function buildTradeHistAndStats(roundTrips) {
   </svg>`;
 }
 
+function exitBadgeClass(reason) {
+  if (reason === "sl_stop" || reason === "stop_loss") return "exit-badge exit-sl";
+  if (reason === "tp_stop" || reason === "take_profit") return "exit-badge exit-tp";
+  if (reason === "trailing_stop") return "exit-badge exit-trail";
+  if (reason === "time_stop") return "exit-badge exit-time";
+  return "exit-badge";
+}
+
 function buildTopTradesTable(roundTrips) {
   const rts = [...(roundTrips || [])].sort((a, b) => Number(b.net_pnl) - Number(a.net_pnl));
   if (!rts.length) return `<div class="muted">No closed trades.</div>`;
@@ -309,9 +317,10 @@ function buildTopTradesTable(roundTrips) {
     const col = t.net_pnl >= 0 ? "var(--vagal)" : "var(--coral)";
     const d0 = nsToIsoDate(t.entry_ts_ns).slice(2, 7);
     const d1 = nsToIsoDate(t.exit_ts_ns).slice(2, 7);
-    return `<tr><td class="mono">${escapeHtml(t.symbol.replace("-USD", ""))}</td><td class="mono">${escapeHtml(t.side[0].toUpperCase())}</td><td class="mono muted">${d0}→${d1}</td><td class="num mono">${t.hold_bars}b</td><td class="num mono" style="color:${col}">${fmtSignedPct(t.return_frac, 0)}</td><td class="num mono muted">${fmtPct(t.mae_frac, 0)}</td><td class="num mono muted">${fmtPct(t.mfe_frac, 0)}</td><td class="num mono" style="color:${col}">${fmtUsd(t.net_pnl).replace(".00", "")}</td></tr>`;
+    const exit = String(t.exit_reason || "").trim() || "—";
+    return `<tr><td class="mono">${escapeHtml(t.symbol.replace("-USD", ""))}</td><td class="mono">${escapeHtml(t.side[0].toUpperCase())}</td><td class="mono muted">${d0}→${d1}</td><td class="num mono">${t.hold_bars}b</td><td class="num mono" style="color:${col}">${fmtSignedPct(t.return_frac, 0)}</td><td class="num mono muted">${fmtPct(t.mae_frac, 0)}</td><td class="num mono muted">${fmtPct(t.mfe_frac, 0)}</td><td class="num mono" style="color:${col}">${fmtUsd(t.net_pnl).replace(".00", "")}</td><td><span class="${exitBadgeClass(exit)} mono">${escapeHtml(exit)}</span></td></tr>`;
   }).join("");
-  return `<table class="tape-table att-compact"><thead><tr><th>Sym</th><th>S</th><th>Window</th><th class="num">Hold</th><th class="num">Ret</th><th class="num">MAE</th><th class="num">MFE</th><th class="num">Net</th></tr></thead><tbody>${rows}</tbody></table>`;
+  return `<table class="tape-table att-compact"><thead><tr><th>Sym</th><th>S</th><th>Window</th><th class="num">Hold</th><th class="num">Ret</th><th class="num">MAE</th><th class="num">MFE</th><th class="num">Net</th><th>Exit</th></tr></thead><tbody>${rows}</tbody></table>`;
 }
 
 export async function renderAttributionLab(state) {

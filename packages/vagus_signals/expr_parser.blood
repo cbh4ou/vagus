@@ -1,0 +1,680 @@
+namespace vagus_signals
+
+// Pure recursive-descent formula parser for vagus_signals.Expr (caps: [], zero I/O).
+// Precedence (low -> high): ||, &&, (>, >=, <, <=), (+, -), (*, /), unary (-, !), ^ (right-assoc), primary.
+
+@derive(std.Eq, Copy)
+enum TokKind {
+    Num,
+    Str,
+    Ident,
+    LParen,
+    RParen,
+    Comma,
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    Caret,
+    Gt,
+    Gte,
+    Lt,
+    Lte,
+    Bang,
+    And,
+    Or,
+    Eof,
+}
+
+struct Tok {
+    kind: TokKind,
+    text: str,
+    num: f64,
+}
+
+fn is_ws(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+fn is_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+fn is_ident_start(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8 || b == 36u8
+}
+
+fn is_ident_cont(b: u8) -> bool {
+    is_ident_start(b) || is_digit(b)
+}
+
+fn parse_number_token(s: str, start: u64) -> (f64, u64) fails { SignalsError } {
+    let n = s.len()
+    let i = start
+    let val: f64 = 0.0
+    let seen_digit = false
+    while (i < n && is_digit(s.byte(i))) {
+        val = val * 10.0 + (s.byte(i) - 48u8).to_f64()
+        seen_digit = true
+        i += 1
+    }
+    if (i < n && s.byte(i) == 46u8) {
+        i += 1
+        let frac = 0.1
+        while (i < n && is_digit(s.byte(i))) {
+            val = val + (s.byte(i) - 48u8).to_f64() * frac
+            frac = frac * 0.1
+            seen_digit = true
+            i += 1
+        }
+    }
+    if (!seen_digit) {
+        fail .InvalidInput { msg: "invalid numeric literal at byte ${start}" }
+    }
+    if (i < n && (s.byte(i) == 101u8 || s.byte(i) == 69u8)) {
+        let j = i + 1
+        let neg_exp = false
+        if (j < n && (s.byte(j) == 43u8 || s.byte(j) == 45u8)) {
+            neg_exp = s.byte(j) == 45u8
+            j += 1
+        }
+        let exp_digits: u64 = 0
+        let exp_val: f64 = 0.0
+        while (j < n && is_digit(s.byte(j))) {
+            exp_val = exp_val * 10.0 + (s.byte(j) - 48u8).to_f64()
+            exp_digits += 1
+            j += 1
+        }
+        if (exp_digits > 0) {
+            let signed_exp = if (neg_exp) { -exp_val } else { exp_val }
+            val = val * std.f64.pow(10.0, signed_exp)
+            i = j
+        } else {
+            fail .InvalidInput { msg: "invalid exponent in numeric literal at byte ${start}" }
+        }
+    }
+    (val, i)
+}
+
+fn tokenize_formula(s: str) -> Vec<Tok> fails { SignalsError } {
+    let toks: Vec<Tok> = []
+    let n = s.len()
+    let i: u64 = 0
+    while (i < n) {
+        let b = s.byte(i)
+        if (is_ws(b)) {
+            i += 1
+            continue
+        }
+        if (is_digit(b) || (b == 46u8 && i + 1 < n && is_digit(s.byte(i + 1)))) {
+            let (v, next_i) = parse_number_token(s, i)?
+            toks.push(Tok { kind: .Num, text: "", num: v })
+            i = next_i
+            continue
+        }
+        if (b == 34u8 || b == 39u8) {
+            let quote = b
+            i += 1
+            let out = ""
+            let closed = false
+            while (i < n) {
+                let ch = s.byte(i)
+                if (ch == 92u8 && i + 1 < n) {
+                    let esc = s.byte(i + 1)
+                    if (esc == 110u8) {
+                        out.push("\n")
+                    } else if (esc == 114u8) {
+                        out.push("\r")
+                    } else if (esc == 116u8) {
+                        out.push("\t")
+                    } else {
+                        out.push(s[(i + 1)..(i + 2)])
+                    }
+                    i += 2
+                } else if (ch == quote) {
+                    i += 1
+                    closed = true
+                    break
+                } else {
+                    out.push(s[i..(i + 1)])
+                    i += 1
+                }
+            }
+            if (!closed) {
+                fail .InvalidInput { msg: "unterminated string literal in formula" }
+            }
+            toks.push(Tok { kind: .Str, text: out, num: 0.0 })
+            continue
+        }
+        if (is_ident_start(b)) {
+            let start = i
+            i += 1
+            while (i < n && is_ident_cont(s.byte(i))) {
+                i += 1
+            }
+            toks.push(Tok { kind: .Ident, text: s[start..i].clone(), num: 0.0 })
+            continue
+        }
+        if (b == 40u8) { toks.push(Tok { kind: .LParen, text: "", num: 0.0 }); i += 1; continue }
+        if (b == 41u8) { toks.push(Tok { kind: .RParen, text: "", num: 0.0 }); i += 1; continue }
+        if (b == 44u8) { toks.push(Tok { kind: .Comma, text: "", num: 0.0 }); i += 1; continue }
+        if (b == 43u8) { toks.push(Tok { kind: .Plus, text: "", num: 0.0 }); i += 1; continue }
+        if (b == 45u8) { toks.push(Tok { kind: .Minus, text: "", num: 0.0 }); i += 1; continue }
+        if (b == 42u8) { toks.push(Tok { kind: .Star, text: "", num: 0.0 }); i += 1; continue }
+        if (b == 47u8) { toks.push(Tok { kind: .Slash, text: "", num: 0.0 }); i += 1; continue }
+        if (b == 94u8) { toks.push(Tok { kind: .Caret, text: "", num: 0.0 }); i += 1; continue }
+        if (b == 33u8) { toks.push(Tok { kind: .Bang, text: "", num: 0.0 }); i += 1; continue }
+        if (b == 62u8) {
+            if (i + 1 < n && s.byte(i + 1) == 61u8) {
+                toks.push(Tok { kind: .Gte, text: "", num: 0.0 })
+                i += 2
+            } else {
+                toks.push(Tok { kind: .Gt, text: "", num: 0.0 })
+                i += 1
+            }
+            continue
+        }
+        if (b == 60u8) {
+            if (i + 1 < n && s.byte(i + 1) == 61u8) {
+                toks.push(Tok { kind: .Lte, text: "", num: 0.0 })
+                i += 2
+            } else {
+                toks.push(Tok { kind: .Lt, text: "", num: 0.0 })
+                i += 1
+            }
+            continue
+        }
+        if (b == 38u8 && i + 1 < n && s.byte(i + 1) == 38u8) {
+            toks.push(Tok { kind: .And, text: "", num: 0.0 })
+            i += 2
+            continue
+        }
+        if (b == 124u8 && i + 1 < n && s.byte(i + 1) == 124u8) {
+            toks.push(Tok { kind: .Or, text: "", num: 0.0 })
+            i += 2
+            continue
+        }
+        fail .InvalidInput { msg: "unexpected character '${s[i..(i + 1)]}' at byte ${i} in formula" }
+    }
+    toks.push(Tok { kind: .Eof, text: "", num: 0.0 })
+    toks
+}
+
+struct FormulaParser {
+    tokens: Vec<Tok>,
+    pos: u64,
+}
+
+fn fp_peek_kind(p: FormulaParser) -> TokKind {
+    if (p.pos < p.tokens.len()) { p.tokens[p.pos].kind } else { .Eof }
+}
+
+fn fp_peek_text(p: FormulaParser) -> str {
+    if (p.pos < p.tokens.len()) { p.tokens[p.pos].text.clone() } else { "" }
+}
+
+fn fp_peek_num(p: FormulaParser) -> f64 {
+    if (p.pos < p.tokens.len()) { p.tokens[p.pos].num } else { 0.0 }
+}
+
+fn fp_advance(mut p: FormulaParser) {
+    if (p.pos < p.tokens.len()) { p.pos += 1 }
+}
+
+fn fp_expect(mut p: FormulaParser, want: TokKind, label: str) fails { SignalsError } {
+    if (fp_peek_kind(p) != want) {
+        fail .InvalidInput { msg: "expected ${label} in formula" }
+    }
+    fp_advance(mut p)
+}
+
+fn fp_consume_comma(mut p: FormulaParser) -> bool {
+    if (fp_peek_kind(p) == .Comma) {
+        fp_advance(mut p)
+        return true
+    }
+    false
+}
+
+fn fp_read_str_arg(mut p: FormulaParser, fn_name: str) -> str fails { SignalsError } {
+    let k = fp_peek_kind(p)
+    if (k == .Str || k == .Ident) {
+        let s = fp_peek_text(p)
+        fp_advance(mut p)
+        if (s.is_empty()) {
+            fail .InvalidInput { msg: "${fn_name}() requires non-empty string argument" }
+        }
+        return s
+    }
+    fail .InvalidInput { msg: "${fn_name}() expected string argument" }
+}
+
+fn fp_read_f64_arg(mut p: FormulaParser, fn_name: str) -> f64 fails { SignalsError } {
+    let neg = false
+    if (fp_peek_kind(p) == .Minus) {
+        neg = true
+        fp_advance(mut p)
+    } else if (fp_peek_kind(p) == .Plus) {
+        fp_advance(mut p)
+    }
+    if (fp_peek_kind(p) != .Num) {
+        fail .InvalidInput { msg: "${fn_name}() expected numeric argument" }
+    }
+    let v = fp_peek_num(p)
+    fp_advance(mut p)
+    if (neg) { -v } else { v }
+}
+
+fn fp_read_u64_arg(mut p: FormulaParser, fn_name: str) -> u64 fails { SignalsError } {
+    let v = fp_read_f64_arg(mut p, fn_name)?
+    if (v < 0.0 || !vagus_core.is_finite(v)) {
+        fail .InvalidInput { msg: "${fn_name}() expected non-negative integer argument" }
+    }
+    std.f64.round(v).to_u64()
+}
+
+fn fp_parse_call(mut p: FormulaParser, name: str) -> Expr fails { SignalsError } {
+    fp_expect(mut p, .LParen, "'('")?
+
+    // Field accessors: close("BTC-USD"), open("$SYM"), ...
+    if (name == "close" || name == "open" || name == "high" || name == "low" || name == "volume" || name == "funding") {
+        let sym = fp_read_str_arg(mut p, name)?
+        fp_expect(mut p, .RParen, "')'")?
+        return .Field { symbol: sym, field: name.clone() }
+    }
+    if (name == "ext" || name == "external") {
+        let ser = fp_read_str_arg(mut p, name)?
+        fp_expect(mut p, .RParen, "')'")?
+        return .External { series: ser }
+    }
+
+    // Rolling 1-series indicators: sma(x[, period[, compat]])
+    if (name == "sma" || name == "ema" || name == "wma" || name == "hma" || name == "rsi" ||
+        name == "roc" || name == "rocp" || name == "zscore" || name == "pct_rank" ||
+        name == "stddev" || name == "var" || name == "sum" || name == "rolling_min" || name == "rolling_max") {
+        let x = fp_parse_or(mut p)?
+        let period: u64 = 14
+        let compat = "standard"
+        if (fp_consume_comma(mut p)) {
+            period = fp_read_u64_arg(mut p, name)?
+            if (fp_consume_comma(mut p)) {
+                compat = norm_compat(fp_read_str_arg(mut p, name)?)
+            }
+        }
+        fp_expect(mut p, .RParen, "')'")?
+        return .Rolling { func: name.clone(), x: x, period: period, compat: compat }
+    }
+
+    if (name == "shift" || name == "lag") {
+        let x = fp_parse_or(mut p)?
+        let lag: u64 = 1
+        if (fp_consume_comma(mut p)) {
+            lag = fp_read_u64_arg(mut p, name)?
+        }
+        fp_expect(mut p, .RParen, "')'")?
+        return .Shift { x: x, lag: lag }
+    }
+
+    if (name == "cross_above" || name == "cross_below") {
+        let lhs = fp_parse_or(mut p)?
+        fp_expect(mut p, .Comma, "','")?
+        let rhs = fp_parse_or(mut p)?
+        fp_expect(mut p, .RParen, "')'")?
+        return .Compare { op: name.clone(), lhs: lhs, rhs: rhs }
+    }
+
+    if (name == "abs" || name == "log" || name == "sqrt" || name == "sign") {
+        let x = fp_parse_or(mut p)?
+        fp_expect(mut p, .RParen, "')'")?
+        return .Unary { op: name.clone(), x: x }
+    }
+
+    if (name == "min" || name == "max") {
+        let lhs = fp_parse_or(mut p)?
+        fp_expect(mut p, .Comma, "','")?
+        let rhs = fp_parse_or(mut p)?
+        fp_expect(mut p, .RParen, "')'")?
+        return .Binary { op: name.clone(), lhs: lhs, rhs: rhs }
+    }
+
+    if (name == "macd") {
+        let x = fp_parse_or(mut p)?
+        let fast: u64 = 12
+        let slow: u64 = 26
+        let sig: u64 = 9
+        let output = "macd"
+        if (fp_consume_comma(mut p)) {
+            fast = fp_read_u64_arg(mut p, name)?
+            if (fp_consume_comma(mut p)) {
+                slow = fp_read_u64_arg(mut p, name)?
+                if (fp_consume_comma(mut p)) {
+                    sig = fp_read_u64_arg(mut p, name)?
+                    if (fp_consume_comma(mut p)) {
+                        output = fp_read_str_arg(mut p, name)?
+                    }
+                }
+            }
+        }
+        fp_expect(mut p, .RParen, "')'")?
+        return .Macd { x: x, fast: fast, slow: slow, signal: sig, output: output }
+    }
+
+    if (name == "bbands") {
+        let x = fp_parse_or(mut p)?
+        let period: u64 = 20
+        let nbup = 2.0
+        let nbdn = 2.0
+        let output = "middle"
+        if (fp_consume_comma(mut p)) {
+            period = fp_read_u64_arg(mut p, name)?
+            if (fp_consume_comma(mut p)) {
+                nbup = fp_read_f64_arg(mut p, name)?
+                if (fp_consume_comma(mut p)) {
+                    nbdn = fp_read_f64_arg(mut p, name)?
+                    if (fp_consume_comma(mut p)) {
+                        output = fp_read_str_arg(mut p, name)?
+                    }
+                }
+            }
+        }
+        fp_expect(mut p, .RParen, "')'")?
+        return .Bbands { x: x, period: period, nbdevup: nbup, nbdevdn: nbdn, output: output }
+    }
+
+    if (name == "trange" || name == "obv") {
+        let sym = fp_read_str_arg(mut p, name)?
+        fp_expect(mut p, .RParen, "')'")?
+        return .Ohlcv { func: name.clone(), symbol: sym, period: 0, param2: 3, param3: 3, mult: 3.0, output: "value", compat: "standard" }
+    }
+
+    if (name == "vwap") {
+        let sym = fp_read_str_arg(mut p, name)?
+        let period: u64 = 0
+        if (fp_consume_comma(mut p)) {
+            period = fp_read_u64_arg(mut p, name)?
+        }
+        fp_expect(mut p, .RParen, "')'")?
+        return .Ohlcv { func: name.clone(), symbol: sym, period: period, param2: 3, param3: 3, mult: 3.0, output: "value", compat: "standard" }
+    }
+
+    if (name == "atr") {
+        let sym = fp_read_str_arg(mut p, name)?
+        let period: u64 = 14
+        let compat = "standard"
+        if (fp_consume_comma(mut p)) {
+            period = fp_read_u64_arg(mut p, name)?
+            if (fp_consume_comma(mut p)) {
+                compat = norm_compat(fp_read_str_arg(mut p, name)?)
+            }
+        }
+        fp_expect(mut p, .RParen, "')'")?
+        return .Ohlcv { func: name.clone(), symbol: sym, period: period, param2: 3, param3: 3, mult: 3.0, output: "value", compat: compat }
+    }
+
+    if (name == "adx" || name == "plus_di" || name == "minus_di" || name == "donchian") {
+        let sym = fp_read_str_arg(mut p, name)?
+        let period: u64 = 14
+        if (fp_consume_comma(mut p)) {
+            period = fp_read_u64_arg(mut p, name)?
+        }
+        fp_expect(mut p, .RParen, "')'")?
+        return .Ohlcv { func: name.clone(), symbol: sym, period: period, param2: 3, param3: 3, mult: 3.0, output: "value", compat: "standard" }
+    }
+
+    if (name == "stoch") {
+        let sym = fp_read_str_arg(mut p, name)?
+        let period: u64 = 5
+        let p2: u64 = 3
+        let p3: u64 = 3
+        let output = "slowk"
+        if (fp_consume_comma(mut p)) {
+            period = fp_read_u64_arg(mut p, name)?
+            if (fp_consume_comma(mut p)) {
+                p2 = fp_read_u64_arg(mut p, name)?
+                if (fp_consume_comma(mut p)) {
+                    p3 = fp_read_u64_arg(mut p, name)?
+                    if (fp_consume_comma(mut p)) {
+                        output = fp_read_str_arg(mut p, name)?
+                    }
+                }
+            }
+        }
+        fp_expect(mut p, .RParen, "')'")?
+        return .Ohlcv { func: name.clone(), symbol: sym, period: period, param2: p2, param3: p3, mult: 3.0, output: output, compat: "standard" }
+    }
+
+    if (name == "supertrend") {
+        let sym = fp_read_str_arg(mut p, name)?
+        let period: u64 = 10
+        let mult = 3.0
+        let output = "line"
+        if (fp_consume_comma(mut p)) {
+            period = fp_read_u64_arg(mut p, name)?
+            if (fp_consume_comma(mut p)) {
+                mult = fp_read_f64_arg(mut p, name)?
+                if (fp_consume_comma(mut p)) {
+                    output = fp_read_str_arg(mut p, name)?
+                }
+            }
+        }
+        fp_expect(mut p, .RParen, "')'")?
+        return .Ohlcv { func: name.clone(), symbol: sym, period: period, param2: 3, param3: 3, mult: mult, output: output, compat: "standard" }
+    }
+
+    fail .InvalidInput { msg: "unknown formula function: ${name}" }
+}
+
+fn fp_parse_primary(mut p: FormulaParser) -> Expr fails { SignalsError } {
+    let k = fp_peek_kind(p)
+    if (k == .Num) {
+        let v = fp_peek_num(p)
+        fp_advance(mut p)
+        return .Const { value: v }
+    }
+    if (k == .LParen) {
+        fp_advance(mut p)
+        let inner = fp_parse_or(mut p)?
+        fp_expect(mut p, .RParen, "')'")?
+        return inner
+    }
+    if (k == .Ident) {
+        let name = fp_peek_text(p)
+        fp_advance(mut p)
+        if (fp_peek_kind(p) == .LParen) {
+            return fp_parse_call(mut p, name)?
+        }
+        fail .InvalidInput { msg: "unexpected identifier '${name}' (expected function call)" }
+    }
+    if (k == .Str) {
+        fail .InvalidInput { msg: "unexpected standalone string literal in formula" }
+    }
+    fail .InvalidInput { msg: "unexpected token in formula" }
+}
+
+fn fp_parse_pow(mut p: FormulaParser) -> Expr fails { SignalsError } {
+    let base = fp_parse_primary(mut p)?
+    if (fp_peek_kind(p) == .Caret) {
+        fp_advance(mut p)
+        let exp = fp_parse_unary(mut p)?
+        return .Binary { op: "pow", lhs: base, rhs: exp }
+    }
+    base
+}
+
+fn fp_parse_unary(mut p: FormulaParser) -> Expr fails { SignalsError } {
+    let k = fp_peek_kind(p)
+    if (k == .Minus) {
+        fp_advance(mut p)
+        let x = fp_parse_unary(mut p)?
+        return .Unary { op: "neg", x: x }
+    }
+    if (k == .Plus) {
+        fp_advance(mut p)
+        return fp_parse_unary(mut p)?
+    }
+    if (k == .Bang) {
+        fp_advance(mut p)
+        let x = fp_parse_unary(mut p)?
+        return .BoolOp { op: "not", lhs: x, rhs: .Const { value: 0.0 } }
+    }
+    fp_parse_pow(mut p)?
+}
+
+fn fp_parse_mul(mut p: FormulaParser) -> Expr fails { SignalsError } {
+    let lhs = fp_parse_unary(mut p)?
+    while (true) {
+        let k = fp_peek_kind(p)
+        if (k == .Star) {
+            fp_advance(mut p)
+            let rhs = fp_parse_unary(mut p)?
+            lhs = .Binary { op: "mul", lhs: lhs, rhs: rhs }
+        } else if (k == .Slash) {
+            fp_advance(mut p)
+            let rhs = fp_parse_unary(mut p)?
+            lhs = .Binary { op: "div", lhs: lhs, rhs: rhs }
+        } else {
+            break
+        }
+    }
+    lhs
+}
+
+fn fp_parse_add(mut p: FormulaParser) -> Expr fails { SignalsError } {
+    let lhs = fp_parse_mul(mut p)?
+    while (true) {
+        let k = fp_peek_kind(p)
+        if (k == .Plus) {
+            fp_advance(mut p)
+            let rhs = fp_parse_mul(mut p)?
+            lhs = .Binary { op: "add", lhs: lhs, rhs: rhs }
+        } else if (k == .Minus) {
+            fp_advance(mut p)
+            let rhs = fp_parse_mul(mut p)?
+            lhs = .Binary { op: "sub", lhs: lhs, rhs: rhs }
+        } else {
+            break
+        }
+    }
+    lhs
+}
+
+fn fp_parse_cmp(mut p: FormulaParser) -> Expr fails { SignalsError } {
+    let lhs = fp_parse_add(mut p)?
+    while (true) {
+        let k = fp_peek_kind(p)
+        if (k == .Gt) {
+            fp_advance(mut p)
+            let rhs = fp_parse_add(mut p)?
+            lhs = .Compare { op: "gt", lhs: lhs, rhs: rhs }
+        } else if (k == .Gte) {
+            fp_advance(mut p)
+            let rhs = fp_parse_add(mut p)?
+            lhs = .Compare { op: "gte", lhs: lhs, rhs: rhs }
+        } else if (k == .Lt) {
+            fp_advance(mut p)
+            let rhs = fp_parse_add(mut p)?
+            lhs = .Compare { op: "lt", lhs: lhs, rhs: rhs }
+        } else if (k == .Lte) {
+            fp_advance(mut p)
+            let rhs = fp_parse_add(mut p)?
+            lhs = .Compare { op: "lte", lhs: lhs, rhs: rhs }
+        } else {
+            break
+        }
+    }
+    lhs
+}
+
+fn fp_parse_and(mut p: FormulaParser) -> Expr fails { SignalsError } {
+    let lhs = fp_parse_cmp(mut p)?
+    while (fp_peek_kind(p) == .And) {
+        fp_advance(mut p)
+        let rhs = fp_parse_cmp(mut p)?
+        lhs = .BoolOp { op: "and", lhs: lhs, rhs: rhs }
+    }
+    lhs
+}
+
+fn fp_parse_or(mut p: FormulaParser) -> Expr fails { SignalsError } {
+    let lhs = fp_parse_and(mut p)?
+    while (fp_peek_kind(p) == .Or) {
+        fp_advance(mut p)
+        let rhs = fp_parse_and(mut p)?
+        lhs = .BoolOp { op: "or", lhs: lhs, rhs: rhs }
+    }
+    lhs
+}
+
+pub fn parse_expr_formula(input: str) -> Expr fails { SignalsError } {
+    let toks = tokenize_formula(input)?
+    let p = FormulaParser { tokens: toks, pos: 0 }
+    if (fp_peek_kind(p) == .Eof) {
+        fail .InvalidInput { msg: "empty formula expression" }
+    }
+    let expr = fp_parse_or(mut p)?
+    if (fp_peek_kind(p) != .Eof) {
+        fail .InvalidInput { msg: "unexpected trailing tokens in formula" }
+    }
+    expr
+}
+
+pub fn substitute_expr_symbol(e: Expr, placeholder: str, symbol: str) -> Expr {
+    match e {
+        .Const { value } => .Const { value: value },
+        .Field { symbol: s, field } => {
+            let next_sym = if (s == placeholder) { symbol.clone() } else { s.clone() }
+            .Field { symbol: next_sym, field: field.clone() }
+        },
+        .External { series } => .External { series: series.clone() },
+        .Unary { op, x } => .Unary { op: op.clone(), x: substitute_expr_symbol(x, placeholder, symbol) },
+        .Binary { op, lhs, rhs } => .Binary {
+            op: op.clone(),
+            lhs: substitute_expr_symbol(lhs, placeholder, symbol),
+            rhs: substitute_expr_symbol(rhs, placeholder, symbol),
+        },
+        .Compare { op, lhs, rhs } => .Compare {
+            op: op.clone(),
+            lhs: substitute_expr_symbol(lhs, placeholder, symbol),
+            rhs: substitute_expr_symbol(rhs, placeholder, symbol),
+        },
+        .BoolOp { op, lhs, rhs } => .BoolOp {
+            op: op.clone(),
+            lhs: substitute_expr_symbol(lhs, placeholder, symbol),
+            rhs: substitute_expr_symbol(rhs, placeholder, symbol),
+        },
+        .Shift { x, lag } => .Shift { x: substitute_expr_symbol(x, placeholder, symbol), lag: lag },
+        .Rolling { func, x, period, compat } => .Rolling {
+            func: func.clone(),
+            x: substitute_expr_symbol(x, placeholder, symbol),
+            period: period,
+            compat: compat.clone(),
+        },
+        .Macd { x, fast, slow, signal, output } => .Macd {
+            x: substitute_expr_symbol(x, placeholder, symbol),
+            fast: fast,
+            slow: slow,
+            signal: signal,
+            output: output.clone(),
+        },
+        .Bbands { x, period, nbdevup, nbdevdn, output } => .Bbands {
+            x: substitute_expr_symbol(x, placeholder, symbol),
+            period: period,
+            nbdevup: nbdevup,
+            nbdevdn: nbdevdn,
+            output: output.clone(),
+        },
+        .Ohlcv { func, symbol: s, period, param2, param3, mult, output, compat } => {
+            let next_sym = if (s == placeholder) { symbol.clone() } else { s.clone() }
+            .Ohlcv {
+                func: func.clone(),
+                symbol: next_sym,
+                period: period,
+                param2: param2,
+                param3: param3,
+                mult: mult,
+                output: output.clone(),
+                compat: compat.clone(),
+            }
+        },
+    }
+}

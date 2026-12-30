@@ -5,6 +5,7 @@
     { "file": "crypto_market_neutral_ls.json", "id": "crypto_market_neutral_ls", "dataset": "crypto_spot_real", "group": "crypto", "short_label": "L/S Neutral", "archetype": "Market-Neutral" },
     { "file": "crypto_vol_target_trend.json", "id": "crypto_vol_target_trend", "dataset": "crypto_spot_real", "group": "crypto", "short_label": "Vol-Target", "archetype": "Vol-Target" },
     { "file": "crypto_risk_scaled_ast.json", "id": "crypto_risk_scaled_ast", "dataset": "crypto_spot_real", "group": "crypto", "short_label": "AST ScaleCap", "archetype": "AST Regime" },
+    { "file": "crypto_custom_expr_rank_ast.json", "id": "crypto_custom_expr_rank_ast", "dataset": "crypto_spot_real", "group": "crypto", "short_label": "AST Expr+Stops", "archetype": "Expr Rank" },
     { "file": "tradfi_dual_momentum.json", "id": "tradfi_dual_momentum", "dataset": "tradfi_etfs_real", "group": "tradfi", "short_label": "Dual Mom", "archetype": "Momentum" },
     { "file": "tradfi_all_weather_risk_parity.json", "id": "tradfi_all_weather_risk_parity", "dataset": "tradfi_etfs_real", "group": "tradfi", "short_label": "Risk Parity", "archetype": "Risk Parity" },
     { "file": "tradfi_macro_regime_barbell.json", "id": "tradfi_macro_regime_barbell", "dataset": "tradfi_etfs_real", "group": "tradfi", "short_label": "Macro Barbell", "archetype": "AST Barbell" },

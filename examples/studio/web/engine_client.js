@@ -393,7 +393,7 @@ export class VagusEngineClient {
           this.mode = "wasm";
           this.wasmVersion = this._readWasmVersion();
           const exportNames = Object.keys(instance.exports).filter((k) => k !== "memory");
-          this.modeDetail = `Wasm32 · ${this.wasmVersion || "v0.3.0"} (${exportNames.length} exports)`;
+          this.modeDetail = `Wasm32 · ${this.wasmVersion || "v0.4.0"} (${exportNames.length} exports)`;
           return {
             mode: this.mode,
             detail: this.modeDetail,
@@ -478,6 +478,7 @@ export class VagusEngineClient {
       "crypto_market_neutral_ls.json",
       "crypto_vol_target_trend.json",
       "crypto_risk_scaled_ast.json",
+      "crypto_custom_expr_rank_ast.json",
       "tradfi_dual_momentum.json",
       "tradfi_all_weather_risk_parity.json",
       "tradfi_macro_regime_barbell.json",
@@ -676,6 +677,10 @@ export class VagusEngineClient {
 
   permuteBars(payload) {
     return this._callEndpoint("/api/permute_bars", "vagus_permute_bars_json", payload, 20_000);
+  }
+
+  priceOption(payload) {
+    return this._callEndpoint("/api/options", "vagus_options_json", payload, 10_000);
   }
 
   async runTearsheetMd(payload) {

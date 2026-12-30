@@ -2,7 +2,7 @@ namespace vagus_core
 
 // Canonical v1.0 contract types matching docs/schemas.md.
 
-pub const VAGUS_VERSION: str = "0.3.0"
+pub const VAGUS_VERSION: str = "0.4.0"
 
 @derive(std.Json)
 pub struct ParamKV {
@@ -70,6 +70,10 @@ pub struct RiskConfig {
     pub min_notional_usd: f64 = 0.0,
     pub max_order_notional_usd: f64 = 0.0,
     pub daily_loss_limit_frac: f64 = 0.0,
+    pub stop_loss_frac: f64 = 0.0,
+    pub take_profit_frac: f64 = 0.0,
+    pub trailing_stop_frac: f64 = 0.0,
+    pub time_stop_bars: u64 = 0,
 }
 
 @derive(std.Json)

@@ -121,8 +121,11 @@ pub fn decode_expr_cursor(c: std.json.Cursor) -> Expr fails { SignalsError } {
         if (kind == .Number) {
             return .Const { value: c.as_f64()? }
         }
+        if (kind == .Str) {
+            return parse_expr_formula(c.as_str()?)?
+        }
         if (kind != .Object) {
-            fail .InvalidInput { msg: "Expr must be a JSON object or number" }
+            fail .InvalidInput { msg: "Expr must be a JSON object, formula string, or number" }
         }
         let op = c.str_or("op", "")?
         if (op == "const") {

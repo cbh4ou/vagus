@@ -103,6 +103,7 @@ Env vars: `PORT` (binds `0.0.0.0:$PORT` for Cloud Run), `VAGUS_STUDIO_DIR`, `VAG
 - [Canonical JSON Schemas (`v1`)](docs/schemas.md)
 - [Binary Columnar ABI (`VGBN v1`) & 24-Export Index](docs/binary_abi.md)
 - [Execution Routers](docs/routers.md)
+- [Roadmap (`v0.3.0` → `v1.0.0`)](docs/ROADMAP.md)
 - [Contributing & Branching Rules](AGENTS.md)
 
 ## License

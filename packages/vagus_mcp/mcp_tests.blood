@@ -15,6 +15,7 @@ test "tools_list_json exposes all 12 Vagus MCP tools" {
         "run_audit",
         "compute_cscv_pbo",
         "permute_bars",
+        "price_option",
     ] {
         assert s.contains("\"${name}\"")
     }
@@ -132,5 +133,29 @@ test "MCP supports compact, envelope v2, named split params, and rejects empty a
         let b6 = std.bytes.of_str(aud_ok)
         let r_ok = call_tool("run_audit", std.json.Cursor.new(b6.view_of()))
         assert !r_ok.contains("\"isError\":true")
+    }
+}
+
+test "MCP price_option, formula alias, and ext_perm_mode work cleanly" {
+    provide { std.sys.Fs.Empty, std.sys.Env.Test } {
+        let opt_in = "{\"kind\":\"call\",\"spot\":100.0,\"strike\":100.0,\"t_years\":1.0,\"rate\":0.05,\"vol\":0.2}"
+        let b1 = std.bytes.of_str(opt_in)
+        let r_opt = call_tool("price_option", std.json.Cursor.new(b1.view_of()))
+        assert !r_opt.contains("\"isError\":true") && r_opt.contains("\\\"delta\\\":") && r_opt.contains("\\\"iv\\\":0.2")
+
+        let opt_iv = "{\"kind\":\"call\",\"spot\":100.0,\"strike\":100.0,\"t_years\":1.0,\"rate\":0.05,\"market_price\":10.45058357}"
+        let b2 = std.bytes.of_str(opt_iv)
+        let r_iv = call_tool("price_option", std.json.Cursor.new(b2.view_of()))
+        assert !r_iv.contains("\"isError\":true") && (r_iv.contains("\\\"iv\\\":0.199") || r_iv.contains("\\\"iv\\\":0.2"))
+
+        let ds = "[{\"symbol\":\"SPY\",\"asset_class\":\"etf\",\"timeframe\":\"1d\",\"bars\":[{\"open_ts_ns\":1,\"close_ts_ns\":2,\"open\":100.0,\"high\":102.0,\"low\":99.0,\"close\":101.0,\"volume\":1000.0,\"funding_rate_bps\":0.0},{\"open_ts_ns\":3,\"close_ts_ns\":4,\"open\":101.0,\"high\":104.0,\"low\":100.0,\"close\":103.0,\"volume\":1200.0,\"funding_rate_bps\":0.0}]}]"
+        let ev_out = vagus_rpc.handle_eval_expr_json("{\"dataset\":${ds},\"expressions\":[{\"name\":\"c2\",\"formula\":\"close(\\\"SPY\\\") * 2\"}]}")
+        assert ev_out.contains("\"ok\":true") && ev_out.contains("202") && ev_out.contains("206")
+
+        let spec = "{\"schema_version\":\"1.0\",\"id\":\"em1\",\"name\":\"EM1\",\"timeframe\":\"1d\",\"annualization_bars\":252.0,\"initial_equity\":100000.0,\"quote_currency\":\"USD\",\"rebalance_every_bars\":1,\"fill_timing\":\"next_open\",\"slippage_bps\":2.0,\"sleeves\":[{\"id\":\"s1\",\"name\":\"S1\",\"kind\":\"buy_and_hold\",\"asset_class\":\"etf\",\"symbols\":[\"SPY\"],\"weight_frac\":1.0,\"enabled\":true,\"params\":[]}],\"risk\":{\"max_gross_leverage\":1.0,\"max_net_leverage\":1.0,\"max_symbol_weight_frac\":1.0,\"max_sleeve_weight_frac\":1.0,\"target_annual_vol_frac\":0.0,\"vol_lookback_bars\":20,\"max_drawdown_halt_frac\":0.25,\"drawdown_throttle_start_frac\":0.1,\"drawdown_throttle_min_scale\":0.25,\"max_turnover_frac_per_bar\":1.0,\"min_trade_notional\":10.0},\"venues\":[]}"
+        let aud_in = "{\"strategy\":${spec},\"dataset\":${ds},\"ext_perm_mode\":\"circular_shift\",\"checks\":[{\"kind\":\"permutation\",\"method\":\"bar_perm\",\"permutations\":2,\"max_value\":1.0}]}"
+        let b3 = std.bytes.of_str(aud_in)
+        let r_aud = call_tool("run_audit", std.json.Cursor.new(b3.view_of()))
+        assert !r_aud.contains("\"isError\":true") && r_aud.contains("ext_perm_mode=circular_shift")
     }
 }

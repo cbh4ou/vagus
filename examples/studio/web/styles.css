@@ -1326,7 +1326,7 @@ input[type="range"].slider {
   }
 }
 
-/* ── v0.3.0 Quant Workbench layout ── */
+/* ── v0.4.0 Quant Workbench layout ── */
 .ver-pill {
   font-size: 10.5px;
   color: var(--vagal);
@@ -1506,6 +1506,12 @@ input[type="range"].slider {
   color: var(--gold);
 }
 
+.dsl-formula {
+  font-size: 12px;
+  line-height: 1.5;
+  height: 82px;
+}
+
 .dsl-stats {
   display: grid;
   grid-template-columns: repeat(8, minmax(0, 1fr));
@@ -1564,7 +1570,13 @@ input[type="range"].slider {
   .equity-kpis.kpi-6 {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
-  .dsl-stats {
+  .dsl-formula {
+  font-size: 12px;
+  line-height: 1.5;
+  height: 82px;
+}
+
+.dsl-stats {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
@@ -1822,9 +1834,45 @@ input[type="range"].slider {
 
 .att-compact th,
 .att-compact td {
-  padding: 3.5px 4px;
-  font-size: 10px;
+  padding: 3px 3.5px;
+  font-size: 9.75px;
   white-space: nowrap;
+}
+
+.exit-badge {
+  display: inline-block;
+  padding: 1px 4px;
+  border-radius: 3px;
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 1.25;
+  border: 1px solid var(--border-strong);
+  background: rgba(111, 135, 148, 0.14);
+  color: var(--ink-secondary);
+}
+
+.exit-badge.exit-sl {
+  background: var(--coral-soft);
+  border-color: rgba(232, 93, 93, 0.45);
+  color: var(--coral);
+}
+
+.exit-badge.exit-tp {
+  background: var(--vagal-soft);
+  border-color: rgba(46, 196, 182, 0.45);
+  color: var(--vagal);
+}
+
+.exit-badge.exit-trail {
+  background: var(--amber-soft);
+  border-color: rgba(240, 169, 67, 0.45);
+  color: var(--amber);
+}
+
+.exit-badge.exit-time {
+  background: rgba(91, 155, 213, 0.16);
+  border-color: rgba(91, 155, 213, 0.45);
+  color: var(--spot);
 }
 
 .att-fric-bar {

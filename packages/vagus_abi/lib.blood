@@ -36,7 +36,7 @@ fn dispatch_json(input: [u8], mut out: [u8], handler: fn(str) -> str) -> u64 {
     write_str_to_out(handler(text), mut out)
 }
 
-// --- C11 / Wasm32 exported ABI symbols (24 total) ---
+// --- C11 / Wasm32 exported ABI symbols (25 total) ---
 
 @export("vagus_abi_version")
 pub fn vagus_abi_version() -> u32 {
@@ -185,6 +185,11 @@ pub fn vagus_cscv_pbo_json(input: [u8], mut out: [u8]) -> u64 {
 @export("vagus_audit_json")
 pub fn vagus_audit_json(input: [u8], mut out: [u8]) -> u64 {
     dispatch_json(input, mut out, vagus_rpc.handle_audit_json)
+}
+
+@export("vagus_options_json")
+pub fn vagus_options_json(input: [u8], mut out: [u8]) -> u64 {
+    dispatch_json(input, mut out, vagus_rpc.handle_options_json)
 }
 
 test "abi ready" {

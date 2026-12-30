@@ -24,7 +24,7 @@ _DEFAULT_LIB_CANDIDATES = (
     Path.cwd() / "dist" / "libvagus.so",
 )
 
-# All 21 `(in_ptr, in_len, out_ptr, out_len) -> u64` exports.
+# All 22 `(in_ptr, in_len, out_ptr, out_len) -> u64` exports.
 _BYTE_EXPORTS = (
     "vagus_validate_json",
     "vagus_run_json",
@@ -47,6 +47,7 @@ _BYTE_EXPORTS = (
     "vagus_permute_bars_json",
     "vagus_cscv_pbo_json",
     "vagus_audit_json",
+    "vagus_options_json",
 )
 
 
@@ -305,6 +306,7 @@ class VagusClient:
         mcpt: dict[str, Any] | None = None,
         kill_switch: bool = False,
         external_series: list[dict[str, Any]] | None = None,
+        ext_perm_mode: str | None = None,
     ) -> dict[str, Any]:
         req: dict[str, Any] = {"strategy": spec, "dataset": bars, "kill_switch": kill_switch}
         if account is not None:
@@ -313,6 +315,8 @@ class VagusClient:
             req["mcpt"] = mcpt
         if external_series is not None:
             req["external_series"] = external_series
+        if ext_perm_mode is not None:
+            req["ext_perm_mode"] = ext_perm_mode
         return self._json_call("vagus_run_json", req, 2_097_152)
 
     def run_backtest_bin(
@@ -323,6 +327,7 @@ class VagusClient:
         mcpt: dict[str, Any] | None = None,
         kill_switch: bool = False,
         external_series: list[dict[str, Any]] | None = None,
+        ext_perm_mode: str | None = None,
     ) -> dict[str, Any]:
         req: dict[str, Any] = {"strategy": spec, "kill_switch": kill_switch}
         if account is not None:
@@ -331,6 +336,8 @@ class VagusClient:
             req["mcpt"] = mcpt
         if external_series is not None:
             req["external_series"] = external_series
+        if ext_perm_mode is not None:
+            req["ext_perm_mode"] = ext_perm_mode
         raw = json.dumps(req).encode("utf-8")
         return json.loads(self._call_bin(raw, vgbn_bytes, 2_097_152).decode("utf-8"))
 
@@ -487,6 +494,7 @@ class VagusClient:
         test_bars: int = 180,
         step_bars: int = 180,
         external_series: list[dict[str, Any]] | None = None,
+        ext_perm_mode: str = "lockstep",
     ) -> dict[str, Any]:
         req: dict[str, Any] = {
             "strategy": spec,
@@ -501,6 +509,7 @@ class VagusClient:
             "train_bars": train_bars,
             "test_bars": test_bars,
             "step_bars": step_bars,
+            "ext_perm_mode": ext_perm_mode,
         }
         if external_series is not None:
             req["external_series"] = external_series
@@ -614,11 +623,37 @@ class VagusClient:
         bars: list[dict[str, Any]],
         checks: list[dict[str, Any]],
         external_series: list[dict[str, Any]] | None = None,
+        ext_perm_mode: str | None = None,
     ) -> dict[str, Any]:
         req: dict[str, Any] = {"strategy": spec, "dataset": bars, "checks": checks}
         if external_series is not None:
             req["external_series"] = external_series
+        if ext_perm_mode is not None:
+            req["ext_perm_mode"] = ext_perm_mode
         return self._json_call("vagus_audit_json", req, 262_144)
+
+    def options(
+        self,
+        spot: float,
+        strike: float,
+        t_years: float,
+        rate: float = 0.0,
+        kind: str = "call",
+        vol: float | None = None,
+        market_price: float | None = None,
+    ) -> dict[str, Any]:
+        req: dict[str, Any] = {
+            "kind": kind,
+            "spot": spot,
+            "strike": strike,
+            "t_years": t_years,
+            "rate": rate,
+        }
+        if vol is not None:
+            req["vol"] = vol
+        if market_price is not None:
+            req["market_price"] = market_price
+        return self._json_call("vagus_options_json", req, 4096)
 
     def plan_rebalance(
         self,
