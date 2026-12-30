@@ -635,7 +635,7 @@ export async function runSignalDsl(state, force = false) {
     state.dslHash = hash;
     state.dslResult = res.data;
     state.dslMs = ms;
-    if (errEl) { errEl.className = "editor-msg ok"; errEl.textContent = `Evaluated ${expressions.length} expr · ${ms} ms`; }
+    if (errEl) { errEl.className = "editor-msg ok"; errEl.textContent = ""; }
     drawDslCanvas(state, res.data);
     renderDslStats(res.data, ms);
   } else {
@@ -664,7 +664,7 @@ pbo = v.cscv_pbo(trial_returns, n_blocks=8)`;
   body.innerHTML = `
     <div class="snip-block"><div class="snip-head"><span>CLI</span><button class="btn btn-sm" data-copy="cli">Copy</button></div><pre id="snip-cli" class="mono">${escapeHtml(cli)}</pre></div>
     <div class="snip-block"><div class="snip-head"><span>MCP (stdio JSON-RPC 2.0)</span><button class="btn btn-sm" data-copy="mcp">Copy</button></div><pre id="snip-mcp" class="mono">${escapeHtml(mcp)}</pre></div>
-    <div class="snip-block"><div class="snip-head"><span>Python C-ABI (27 exports)</span><button class="btn btn-sm" data-copy="py">Copy</button></div><pre id="snip-py" class="mono">${escapeHtml(py)}</pre></div>
+    <div class="snip-block"><div class="snip-head"><span>Python C-ABI (29 exports)</span><button class="btn btn-sm" data-copy="py">Copy</button></div><pre id="snip-py" class="mono">${escapeHtml(py)}</pre></div>
   `;
   body.querySelectorAll("[data-copy]").forEach((btn) => {
     btn.addEventListener("click", async () => {

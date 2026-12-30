@@ -162,7 +162,6 @@ textarea:focus-visible {
   outline-offset: 2px;
 }
 
-.mode-pill,
 .health-badge {
   display: inline-flex;
   align-items: center;
@@ -174,37 +173,6 @@ textarea:focus-visible {
   border: 1px solid var(--border-strong);
   background: var(--bg-sunken);
   white-space: nowrap;
-}
-
-.status-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--ink-muted);
-}
-
-.mode-pill[data-mode="http_ws"] {
-  border-color: rgba(46, 196, 182, 0.5);
-  color: var(--vagal);
-}
-.mode-pill[data-mode="http_ws"] .status-dot {
-  background: var(--vagal);
-}
-
-.mode-pill[data-mode="wasm"] {
-  border-color: rgba(91, 155, 213, 0.55);
-  color: var(--spot);
-}
-.mode-pill[data-mode="wasm"] .status-dot {
-  background: var(--spot);
-}
-
-.mode-pill[data-mode="inspector"] {
-  border-color: rgba(240, 169, 67, 0.5);
-  color: var(--amber);
-}
-.mode-pill[data-mode="inspector"] .status-dot {
-  background: var(--amber);
 }
 
 .health-badge[data-status="HEALTHY"] {
@@ -447,7 +415,7 @@ textarea:focus-visible {
   color: var(--vagal);
 }
 
-/* ── Vagal Brake controls ── */
+/* ── Pre-Trade Risk Controls ── */
 .control-group {
   margin-bottom: 11px;
 }

@@ -20,7 +20,7 @@ correl(close("BTC-USD"), close("ETH-USD"), 30)`,
 
   python: `from vagus import VagusClient
 
-v = VagusClient("dist/libvagus.so")  # 28 C-ABI symbols (caps: [])
+v = VagusClient("dist/libvagus.so")  # 29 C-ABI symbols (caps: [])
 weights = v.optimize_weights(dataset, method="hrp", max_weight=0.55)
 bt = v.run_backtest(strategy, dataset)  # zero-copy VGBN v1
 greeks = v.price_option(
@@ -54,7 +54,7 @@ const client = new VagusEngineClient();
 await client.connect();  // freestanding vagus.wasm (1.8 MB, caps: [])
 const vgbn = encodeMarketVgbn(dataset.series);
 const run = await client.runStrategy({ strategy, dataset: dataset.series, vgbnBytes: vgbn });
-const frame = client.renderFieldRgba({ mode: "vol_surface", metric: "gamma" }, 320, 180);`,
+const scene = client.getSceneData({ mode: "vol_surface", metric: "gamma" });`,
 };
 
 const ARCH_DETAILS = {
@@ -393,10 +393,9 @@ async function loadFixedIncomeDesk() {
   if (!state.fiSurfaceCanvas) {
     state.fiSurfaceCanvas = new BloodFieldCanvas($("fi-surface-canvas"), {
       getClient: () => state.client,
-      simWidth: 256,
-      simHeight: 144,
-      initialParams: { mode: "vol_surface", yaw: 0.68, pitch: 0.54, metric: "gamma", base_vol: 0.22 },
+      initialParams: { mode: "vol_surface", yaw: 0.78, pitch: 0.54, metric: "gamma", base_vol: 0.22 },
     });
+    state.fiSurfaceCanvas.start();
   }
   await runFiOptionPricer();
 }
@@ -623,10 +622,9 @@ async function runMicroLob() {
   if (!state.miHeatCanvas) {
     state.miHeatCanvas = new BloodFieldCanvas($("mi-heat-canvas"), {
       getClient: () => state.client,
-      simWidth: 256,
-      simHeight: 144,
       initialParams: { mode: "lob_heat", lat_us: latUs, queue_power: qpNum },
     });
+    state.miHeatCanvas.start();
   }
   state.miHeatCanvas.setParams({ mode: "lob_heat", lat_us: latUs, queue_power: qpNum });
 }

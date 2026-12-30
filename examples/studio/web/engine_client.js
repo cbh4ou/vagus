@@ -693,6 +693,19 @@ export class VagusEngineClient {
   }
 
   /**
+   * Fetch structured mathematical scene data (48x32 Black-Scholes mesh,
+   * 120x64 MCPT density + paths, or 144x72 L2 depth + volume profile) directly
+   * from freestanding `vagus.wasm` via `vagus_scene_data_json`.
+   */
+  getSceneData(reqObj) {
+    if (this.mode !== "wasm" || !this.wasmExports?.vagus_scene_data_json) {
+      return null;
+    }
+    const out = this._invokeWasmJson("vagus_scene_data_json", reqObj);
+    return out?.result?.ok ? out.result : null;
+  }
+
+  /**
    * Render a quantitative RGBA field directly inside freestanding `vagus.wasm`
    * via `vagus_render_field_rgba(req, rgba_out)`.
    * Reuses a scratch Wasm allocation + JS copy buffer to avoid GC churn at 60 FPS.
