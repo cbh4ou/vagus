@@ -81,6 +81,9 @@ const state = {
   lobQueueModel: "RiskAdverse",
   presetFilter: "all",
   heroCanvas: null,
+  heroMode: "mcpt_density",
+  heroMcptSeed: 20260606,
+  heroMcptCache: new Map(),
   fiSurfaceCanvas: null,
   miHeatCanvas: null,
   eqStrategy: null,
@@ -216,94 +219,420 @@ function getPreset(id) {
   return state.presets.find((p) => p.id === id) || null;
 }
 
-// ── Hero Blood Wasm32 Canvas ─────────────────────────────────────────────
+// ── Real Engine Scene Builders (Zero Fake Data) ──────────────────────────
+function resampleArray(arr, targetLen) {
+  if (!Array.isArray(arr) || !arr.length) return new Array(targetLen).fill(0);
+  if (arr.length === targetLen) return arr.map(Number);
+  const out = new Array(targetLen);
+  for (let i = 0; i < targetLen; i += 1) {
+    const pos = (i / (targetLen - 1)) * (arr.length - 1);
+    const lo = Math.floor(pos);
+    const hi = Math.min(arr.length - 1, lo + 1);
+    const f = pos - lo;
+    out[i] = Number(arr[lo]) * (1 - f) + Number(arr[hi]) * f;
+  }
+  return out;
+}
+
+function buildMcptSceneFromEngine(mcpt, bands) {
+  const nx = 120;
+  const ny = 64;
+  const obsRaw = bands?.observed_curve || [];
+  if (obsRaw.length < 2) return null;
+  const eq0 = Math.max(1e-9, Number(obsRaw[0]));
+  const toLog = (curve) => resampleArray(curve, nx).map((v) => Math.log(Math.max(1e-9, v) / eq0));
+
+  const obsLog = toLog(obsRaw);
+  const p05Log = toLog(bands.p05 || obsRaw);
+  const p50Log = toLog(bands.p50 || obsRaw);
+  const p95Log = toLog(bands.p95 || obsRaw);
+  const samplesLog = (bands.sample_curves || []).map(toLog);
+
+  let yLo = 0;
+  let yHi = 0;
+  for (const arr of [obsLog, p05Log, p95Log, ...samplesLog]) {
+    for (const v of arr) {
+      if (v < yLo) yLo = v;
+      if (v > yHi) yHi = v;
+    }
+  }
+  const pad = Math.max(0.05, (yHi - yLo) * 0.08);
+  yLo -= pad;
+  yHi += pad;
+  const ySpan = Math.max(1e-6, yHi - yLo);
+  const normY = (v) => Math.max(0.01, Math.min(0.99, (v - yLo) / ySpan));
+
+  // Build empirical density field from REAL bar-permuted null curves
+  const densF = new Float64Array(nx * ny);
+  for (const path of samplesLog) {
+    for (let x = 0; x < nx; x += 1) {
+      const gyF = normY(path[x]) * (ny - 1);
+      const gyC = Math.round(gyF);
+      for (let oy = -3; oy <= 3; oy += 1) {
+        const yy = gyC + oy;
+        if (yy >= 0 && yy < ny) {
+          const dy = yy - gyF;
+          densF[yy * nx + x] += Math.exp(-(dy * dy) * 0.45);
+        }
+      }
+    }
+  }
+  // Separable 3-tap blur for velvety cubic WebGL2 reconstruction
+  const tmp = new Float64Array(nx * ny);
+  for (let y = 0; y < ny; y += 1) {
+    for (let x = 0; x < nx; x += 1) {
+      const l = x > 0 ? densF[y * nx + x - 1] : densF[y * nx + x];
+      const c = densF[y * nx + x];
+      const r = x + 1 < nx ? densF[y * nx + x + 1] : densF[y * nx + x];
+      tmp[y * nx + x] = (l + c * 2 + r) * 0.25;
+    }
+  }
+  let maxD = 1e-6;
+  const smooth = new Float64Array(nx * ny);
+  for (let y = 0; y < ny; y += 1) {
+    const ym = y > 0 ? y - 1 : y;
+    const yp = y + 1 < ny ? y + 1 : y;
+    for (let x = 0; x < nx; x += 1) {
+      const v = (tmp[ym * nx + x] + tmp[y * nx + x] * 2 + tmp[yp * nx + x]) * 0.25;
+      smooth[y * nx + x] = v;
+      if (v > maxD) maxD = v;
+    }
+  }
+  const logDen = Math.log(1 + maxD * 1.4);
+  const dens = new Array(nx * ny);
+  for (let i = 0; i < nx * ny; i += 1) {
+    dens[i] = Math.round(Math.min(1, Math.log(1 + smooth[i] * 1.4) / logDen) * 255);
+  }
+
+  const obsScore = Number(mcpt?.observed_score ?? 0);
+  const pVal = Number(mcpt?.p_value ?? 1);
+  const passed = Boolean(mcpt?.passed);
+  const nPerms = Number(mcpt?.permutations ?? 40);
+
+  return {
+    mode: "mcpt_density",
+    nx,
+    ny,
+    y0: normY(0),
+    dens,
+    p10: p05Log.map(normY),
+    p50: p50Log.map(normY),
+    p90: p95Log.map(normY),
+    gold: obsLog.map(normY),
+    samples: samplesLog.slice(0, 18).map((p) => p.map(normY)),
+    passed,
+    captionLeft: `Gold: Observed · Teal: ${nPerms} Bar-Permuted Nulls`,
+    captionRight: `Sharpe ${obsScore.toFixed(2)} · p = ${pVal.toFixed(3)} · ${passed ? "PASS" : "FAIL"}`,
+  };
+}
+
+function buildRealLobReplaySpec(queueModelStr, latUs, makerBps) {
+  const latNs = Math.round(Math.max(0, latUs) * 1000);
+  const queueModel = queueModelStr.startsWith("PowerProb:")
+    ? { PowerProb: { power: Number(queueModelStr.split(":")[1] || 2) } }
+    : "RiskAdverse";
+
+  // Realistic 4.5 ms multi-level discrete tick tape across 12 price ticks ($0.50 tick around $100,000)
+  const events = [
+    // Initial book snapshot (t = 1.00 ms)
+    { exch_ts_ns: 1000000, local_ts_ns: 1000000, kind: "DepthSet", side: "Buy",  price_tick: 199995, qty: 2.6 },
+    { exch_ts_ns: 1000000, local_ts_ns: 1000000, kind: "DepthSet", side: "Buy",  price_tick: 199996, qty: 1.9 },
+    { exch_ts_ns: 1000000, local_ts_ns: 1000000, kind: "DepthSet", side: "Buy",  price_tick: 199997, qty: 3.1 },
+    { exch_ts_ns: 1000000, local_ts_ns: 1000000, kind: "DepthSet", side: "Buy",  price_tick: 199998, qty: 1.5 },
+    { exch_ts_ns: 1000000, local_ts_ns: 1000000, kind: "DepthSet", side: "Buy",  price_tick: 199999, qty: 0.9 },
+    { exch_ts_ns: 1000000, local_ts_ns: 1000000, kind: "DepthSet", side: "Buy",  price_tick: 200000, qty: 0.5 },
+    { exch_ts_ns: 1000000, local_ts_ns: 1000000, kind: "DepthSet", side: "Sell", price_tick: 200001, qty: 0.7 },
+    { exch_ts_ns: 1000000, local_ts_ns: 1000000, kind: "DepthSet", side: "Sell", price_tick: 200002, qty: 1.4 },
+    { exch_ts_ns: 1000000, local_ts_ns: 1000000, kind: "DepthSet", side: "Sell", price_tick: 200003, qty: 2.8 },
+    { exch_ts_ns: 1000000, local_ts_ns: 1000000, kind: "DepthSet", side: "Sell", price_tick: 200004, qty: 2.1 },
+    { exch_ts_ns: 1000000, local_ts_ns: 1000000, kind: "DepthSet", side: "Sell", price_tick: 200005, qty: 3.3 },
+    { exch_ts_ns: 1000000, local_ts_ns: 1000000, kind: "DepthSet", side: "Sell", price_tick: 200006, qty: 1.8 },
+
+    // Sweep down & bid replenishment (1.4 - 2.1 ms)
+    { exch_ts_ns: 1380000, local_ts_ns: 1380000, kind: "Trade",    side: "Sell", price_tick: 200000, qty: 0.35 },
+    { exch_ts_ns: 1550000, local_ts_ns: 1550000, kind: "DepthSet", side: "Buy",  price_tick: 199999, qty: 1.6 },
+    { exch_ts_ns: 1750000, local_ts_ns: 1750000, kind: "Trade",    side: "Sell", price_tick: 200000, qty: 0.55 },
+    { exch_ts_ns: 1950000, local_ts_ns: 1950000, kind: "DepthSet", side: "Sell", price_tick: 200001, qty: 1.3 },
+    { exch_ts_ns: 2100000, local_ts_ns: 2100000, kind: "DepthSet", side: "Buy",  price_tick: 199998, qty: 2.4 },
+
+    // Aggressive lift up (2.3 - 3.0 ms)
+    { exch_ts_ns: 2300000, local_ts_ns: 2300000, kind: "Trade",    side: "Buy",  price_tick: 200001, qty: 0.7 },
+    { exch_ts_ns: 2450000, local_ts_ns: 2450000, kind: "DepthSet", side: "Buy",  price_tick: 200001, qty: 0.8 },
+    { exch_ts_ns: 2650000, local_ts_ns: 2650000, kind: "DepthSet", side: "Sell", price_tick: 200002, qty: 0.9 },
+    { exch_ts_ns: 2800000, local_ts_ns: 2800000, kind: "Trade",    side: "Buy",  price_tick: 200002, qty: 0.85 },
+    { exch_ts_ns: 2950000, local_ts_ns: 2950000, kind: "DepthSet", side: "Sell", price_tick: 200003, qty: 3.4 },
+    { exch_ts_ns: 3050000, local_ts_ns: 3050000, kind: "DepthSet", side: "Buy",  price_tick: 200000, qty: 1.8 },
+
+    // Second wave: seller push & rebalance (3.2 - 4.4 ms)
+    { exch_ts_ns: 3250000, local_ts_ns: 3250000, kind: "Trade",    side: "Sell", price_tick: 200001, qty: 0.6 },
+    { exch_ts_ns: 3450000, local_ts_ns: 3450000, kind: "DepthSet", side: "Sell", price_tick: 200001, qty: 1.5 },
+    { exch_ts_ns: 3650000, local_ts_ns: 3650000, kind: "DepthSet", side: "Buy",  price_tick: 199999, qty: 2.8 },
+    { exch_ts_ns: 3850000, local_ts_ns: 3850000, kind: "Trade",    side: "Sell", price_tick: 200000, qty: 0.9 },
+    { exch_ts_ns: 4050000, local_ts_ns: 4050000, kind: "DepthSet", side: "Buy",  price_tick: 199999, qty: 2.2 },
+    { exch_ts_ns: 4250000, local_ts_ns: 4250000, kind: "DepthSet", side: "Sell", price_tick: 200002, qty: 2.1 },
+    { exch_ts_ns: 4450000, local_ts_ns: 4450000, kind: "Trade",    side: "Buy",  price_tick: 200002, qty: 0.65 },
+  ];
+
+  // Quote submissions tuned so latency (0..2000us) & queue priority visibly change fills
+  const actions = [
+    { local_ts_ns: 1050000, kind: "submit", order_id: 0, side: "Buy",  price_tick: 200000, qty: 0.35, tif: "Gtc" },
+    { local_ts_ns: 1600000, kind: "submit", order_id: 0, side: "Sell", price_tick: 200001, qty: 0.25, tif: "Gtc" },
+    { local_ts_ns: 2150000, kind: "submit", order_id: 0, side: "Sell", price_tick: 200002, qty: 0.35, tif: "Gtc" },
+    { local_ts_ns: 2900000, kind: "submit", order_id: 0, side: "Buy",  price_tick: 200001, qty: 0.20, tif: "Ioc" },
+    { local_ts_ns: 3300000, kind: "submit", order_id: 0, side: "Buy",  price_tick: 200000, qty: 0.30, tif: "Gtc" },
+    { local_ts_ns: 3900000, kind: "submit", order_id: 0, side: "Sell", price_tick: 200002, qty: 0.25, tif: "Gtc" },
+  ];
+
+  return {
+    config: {
+      symbol: "BTC-USD",
+      tick_size: 0.5,
+      lot_size: 0.01,
+      maker_fee_bps: makerBps,
+      taker_fee_bps: 4.5,
+      initial_cash: 100000.0,
+      queue_model: queueModel,
+      latency: { entry_ns: latNs, response_ns: latNs },
+    },
+    events,
+    actions,
+  };
+}
+
+function buildLobSceneFromReplay(req, res) {
+  const nx = 144;
+  const ny = 72;
+  const events = req.events || [];
+  const tMin = 1000000;
+  const tMax = 4500000;
+  const pMin = 199994.5;
+  const pMax = 200006.5;
+  const pSpan = pMax - pMin;
+
+  const bids = new Map();
+  const asks = new Map();
+  let evIdx = 0;
+
+  const micro = new Array(nx);
+  const bid1 = new Array(nx);
+  const ask1 = new Array(nx);
+  const grid = new Int16Array(nx * ny);
+  let maxQty = 3.5;
+
+  const snapCols = [];
+  for (let x = 0; x < nx; x += 1) {
+    const t = tMin + (x / (nx - 1)) * (tMax - tMin);
+    while (evIdx < events.length && events[evIdx].exch_ts_ns <= t) {
+      const ev = events[evIdx++];
+      const map = ev.side === "Buy" ? bids : asks;
+      if (ev.kind === "DepthSet") {
+        if (ev.qty > 0) map.set(ev.price_tick, ev.qty);
+        else map.delete(ev.price_tick);
+        if (ev.qty > maxQty) maxQty = ev.qty;
+      } else if (ev.kind === "Trade") {
+        const opp = ev.side === "Buy" ? asks : bids;
+        const cur = opp.get(ev.price_tick) || 0;
+        const rem = Math.max(0, cur - ev.qty);
+        if (rem > 0.01) opp.set(ev.price_tick, rem);
+        else opp.delete(ev.price_tick);
+      }
+    }
+    const bTicks = Array.from(bids.keys()).sort((a, b) => b - a);
+    const aTicks = Array.from(asks.keys()).sort((a, b) => a - b);
+    const bb = bTicks[0] ?? 200000;
+    const ba = aTicks[0] ?? 200001;
+    const bq = bids.get(bb) || 0.5;
+    const aq = asks.get(ba) || 0.5;
+    const mp = (bb * aq + ba * bq) / Math.max(1e-9, bq + aq);
+    const normP = (tick) => Math.max(0.02, Math.min(0.98, (tick - pMin) / pSpan));
+    micro[x] = normP(mp);
+    bid1[x] = normP(bb);
+    ask1[x] = normP(ba);
+    snapCols.push({ bids: new Map(bids), asks: new Map(asks) });
+  }
+
+  for (let y = 0; y < ny; y += 1) {
+    const tickF = pMin + (y / (ny - 1)) * pSpan;
+    const tickR = Math.round(tickF);
+    const distFromCenter = Math.abs(tickF - tickR);
+    const levelFalloff = Math.exp(-(distFromCenter * distFromCenter) * 4.2);
+    for (let x = 0; x < nx; x += 1) {
+      const col = snapCols[x];
+      const bq = col.bids.get(tickR) || 0;
+      const aq = col.asks.get(tickR) || 0;
+      if (bq > 0) {
+        grid[y * nx + x] = Math.min(127, Math.round((bq / maxQty) * levelFalloff * 127));
+      } else if (aq > 0) {
+        grid[y * nx + x] = -Math.min(127, Math.round((aq / maxQty) * levelFalloff * 127));
+      }
+    }
+  }
+
+  // Right-edge live Depth-of-Book Volume Profile from actual final L2 snapshot
+  const bins = 24;
+  const profBid = new Array(bins).fill(0);
+  const profAsk = new Array(bins).fill(0);
+  for (const lv of res?.top_bids || []) {
+    const tick = Number(lv.price) / (req.config.tick_size || 0.5);
+    const bi = Math.max(0, Math.min(bins - 1, Math.floor(((tick - pMin) / pSpan) * bins)));
+    profBid[bi] += Number(lv.qty || 0);
+  }
+  for (const lv of res?.top_asks || []) {
+    const tick = Number(lv.price) / (req.config.tick_size || 0.5);
+    const bi = Math.max(0, Math.min(bins - 1, Math.floor(((tick - pMin) / pSpan) * bins)));
+    profAsk[bi] += Number(lv.qty || 0);
+  }
+  const maxProf = Math.max(0.1, ...profBid, ...profAsk);
+
+  const fills = (res?.fills || []).map((f) => {
+    const tick = Number(f.price) / (req.config.tick_size || 0.5);
+    return {
+      t: Math.max(0.02, Math.min(0.96, (Number(f.ts_ns) - tMin) / (tMax - tMin))),
+      y: Math.max(0.04, Math.min(0.96, (tick - pMin) / pSpan)),
+      side: String(f.side).toLowerCase() === "buy" ? "buy" : "sell",
+      qty: Number(f.qty || 0.2),
+    };
+  });
+
+  const snap = res?.final_snapshot;
+  const mFills = snap?.maker_fills ?? 0;
+  const tFills = snap?.taker_fills ?? 0;
+  const pos = Number(snap?.position ?? 0);
+  const rpnl = Number(snap?.realized_pnl ?? 0);
+
+  return {
+    mode: "lob_heat",
+    nx,
+    ny,
+    grid: Array.from(grid),
+    micro,
+    bid1,
+    ask1,
+    profile_bid: profBid.map((v) => v / maxProf),
+    profile_ask: profAsk.map((v) => v / maxProf),
+    fills,
+    captionLeft: "L2 Resting Depth · White: Microprice · Gold: Fills",
+    captionRight: `${mFills}M / ${tFills}T fills · Pos ${pos >= 0 ? "+" : ""}${pos.toFixed(2)} · RPnL ${fmtUsd(rpnl, 2)}`,
+  };
+}
+
+// ── Hero Real-Engine Canvas Stage ────────────────────────────────────────
+async function loadHeroMcpt(force = false) {
+  const stratId = $("hero-mcpt-strategy")?.value || "tradfi_hrp_htf_optimizer";
+  const cacheKey = `${stratId}::${state.heroMcptSeed}`;
+  if (!force && state.heroMcptCache.has(cacheKey)) {
+    state.heroCanvas?.setSceneData(state.heroMcptCache.get(cacheKey));
+    return;
+  }
+  const preset = getPreset(stratId);
+  if (!preset || !state.client || state.client.mode !== "wasm") return;
+  const isTradfi = stratId.includes("tradfi");
+  const { ds } = await ensureDataset(isTradfi ? "tradfi" : "crypto");
+  const btn = $("hero-mcpt-rerun");
+  if (btn) { btn.disabled = true; btn.textContent = "Permuting…"; }
+  try {
+    const res = await state.client.runMcptCurves({
+      strategy: preset,
+      dataset: ds.series,
+      method: "is_mcpt",
+      permutations: 40,
+      block_size: 5,
+      seed: state.heroMcptSeed,
+      max_sample_curves: 36,
+      metric: "sharpe",
+      alpha: 0.05,
+    });
+    if (res.data?.ok && res.data.bands) {
+      const scene = buildMcptSceneFromEngine(res.data.mcpt, res.data.bands);
+      if (scene) {
+        state.heroMcptCache.set(cacheKey, scene);
+        if (state.heroMode === "mcpt_density") {
+          state.heroCanvas?.setSceneData(scene);
+        }
+      }
+    }
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "Permute 40×"; }
+  }
+}
+
+async function loadHeroLob() {
+  if (!state.client || state.client.mode !== "wasm") return;
+  const qm = $("hero-lob-qm")?.value || "RiskAdverse";
+  const latUs = Number($("hero-lob-lat")?.value || 250);
+  $("hero-lob-lat-val").textContent = `${latUs} µs`;
+  const req = buildRealLobReplaySpec(qm, latUs, -1.0);
+  const res = await state.client.runLobReplay(req);
+  if (res.data?.ok && res.data.result && state.heroMode === "lob_heat") {
+    state.heroCanvas?.setSceneData(buildLobSceneFromReplay(req, res.data.result));
+  }
+}
+
 function setupHeroCanvas() {
   const canvas = $("hero-blood-canvas");
   if (!canvas) return;
   const hint = $("hero-canvas-hint");
-  const slider = $("hero-param-slider");
-  const label = $("hero-param-label");
-  const valEl = $("hero-param-val");
-  const metricSel = $("hero-vol-metric");
 
   state.heroCanvas = new BloodFieldCanvas(canvas, {
     getClient: () => state.client,
-    simWidth: 320,
-    simHeight: 180,
-    initialParams: { mode: "mcpt_density", sharpe: 1.65, vol: 0.22, n_paths: 96, seed: 20260606 },
-    onParamsChange: (p) => {
-      if (p.mode === "mcpt_density") {
-        slider.value = String(p.sharpe.toFixed(2));
-        valEl.textContent = p.sharpe.toFixed(2);
-      } else if (p.mode === "lob_heat") {
-        slider.value = String(Math.round(p.lat_us));
-        valEl.textContent = `${Math.round(p.lat_us)} µs`;
-      }
-    },
+    initialParams: { mode: "vol_surface", skew: -0.18, base_vol: 0.24, metric: "gamma" },
   });
 
-  function applyHeroMode(mode) {
+  async function applyHeroMode(mode) {
+    state.heroMode = mode;
     document.querySelectorAll("[data-hero-mode]").forEach((b) => {
       b.setAttribute("aria-selected", String(b.dataset.heroMode === mode));
     });
+    $("hero-ctrl-mcpt").hidden = mode !== "mcpt_density";
+    $("hero-ctrl-vol").hidden = mode !== "vol_surface";
+    $("hero-ctrl-lob").hidden = mode !== "lob_heat";
+    hint.hidden = mode !== "vol_surface";
+
     if (mode === "vol_surface") {
-      label.textContent = "Skew";
-      slider.min = "-0.45";
-      slider.max = "0.25";
-      slider.step = "0.02";
-      slider.value = String(state.heroCanvas.params.skew.toFixed(2));
-      valEl.textContent = state.heroCanvas.params.skew.toFixed(2);
-      metricSel.hidden = false;
-      hint.textContent = "Drag to orbit 3D Black-Scholes surface";
+      state.heroCanvas.setParams({
+        mode: "vol_surface",
+        skew: Number($("hero-vol-skew").value),
+        base_vol: Number($("hero-vol-base").value),
+        metric: $("hero-vol-metric").value,
+      });
     } else if (mode === "lob_heat") {
-      label.textContent = "Latency";
-      slider.min = "0";
-      slider.max = "2000";
-      slider.step = "50";
-      slider.value = String(Math.round(state.heroCanvas.params.lat_us));
-      valEl.textContent = `${Math.round(state.heroCanvas.params.lat_us)} µs`;
-      metricSel.hidden = true;
-      hint.textContent = "Drag to shift latency & queue priority";
+      await loadHeroLob();
     } else {
-      label.textContent = "Target Sharpe";
-      slider.min = "0";
-      slider.max = "3";
-      slider.step = "0.05";
-      slider.value = String(state.heroCanvas.params.sharpe.toFixed(2));
-      valEl.textContent = state.heroCanvas.params.sharpe.toFixed(2);
-      metricSel.hidden = true;
-      hint.textContent = "Drag to scrub phase & Sharpe";
+      await loadHeroMcpt(false);
     }
-    state.heroCanvas.setParams({ mode });
   }
 
   document.querySelectorAll("[data-hero-mode]").forEach((btn) => {
     btn.addEventListener("click", () => applyHeroMode(btn.dataset.heroMode));
   });
 
-  slider.addEventListener("input", () => {
-    const v = Number(slider.value);
-    const mode = state.heroCanvas.params.mode;
-    if (mode === "vol_surface") {
-      valEl.textContent = v.toFixed(2);
-      state.heroCanvas.setParams({ skew: v });
-    } else if (mode === "lob_heat") {
-      valEl.textContent = `${Math.round(v)} µs`;
-      state.heroCanvas.setParams({ lat_us: v });
-    } else {
-      valEl.textContent = v.toFixed(2);
-      state.heroCanvas.setParams({ sharpe: v });
-    }
+  // Mode 1: Real MCPT strategy + Permute button
+  $("hero-mcpt-strategy")?.addEventListener("change", () => loadHeroMcpt(false));
+  $("hero-mcpt-rerun")?.addEventListener("click", () => {
+    state.heroMcptSeed = (state.heroMcptSeed + 7919) % 99999991;
+    loadHeroMcpt(true);
   });
 
-  metricSel.addEventListener("change", () => {
-    state.heroCanvas.setParams({ metric: metricSel.value });
-  });
+  // Mode 2: Real Black-Scholes surface controls
+  const updateVol = () => {
+    const skew = Number($("hero-vol-skew").value);
+    const baseVol = Number($("hero-vol-base").value);
+    $("hero-vol-skew-val").textContent = skew.toFixed(2);
+    $("hero-vol-base-val").textContent = `${Math.round(baseVol * 100)}%`;
+    state.heroCanvas.setParams({
+      mode: "vol_surface",
+      skew,
+      base_vol: baseVol,
+      metric: $("hero-vol-metric").value,
+    });
+  };
+  $("hero-vol-skew")?.addEventListener("input", updateVol);
+  $("hero-vol-base")?.addEventListener("input", updateVol);
+  $("hero-vol-metric")?.addEventListener("change", updateVol);
 
-  $("hero-reseed-btn").addEventListener("click", () => {
-    const nextSeed = (state.heroCanvas.params.seed + 7919) % 99999991;
-    state.heroCanvas.setParams({ seed: nextSeed });
-  });
+  // Mode 3: Real L2 LOB controls
+  $("hero-lob-qm")?.addEventListener("change", () => loadHeroLob());
+  $("hero-lob-lat")?.addEventListener("input", () => loadHeroLob());
 }
 
 // ── Desk A: Fixed Income & Macro ─────────────────────────────────────────
@@ -560,41 +889,9 @@ async function runMicroLob() {
   const makerBps = Number($("mi-fee").value);
   $("mi-lat-val").textContent = `${latUs} µs`;
   $("mi-fee-val").textContent = `${makerBps.toFixed(1)} bps`;
-  const latNs = Math.round(latUs * 1000);
-  const queueModel = state.lobQueueModel.startsWith("PowerProb:")
-    ? { PowerProb: { power: Number(state.lobQueueModel.split(":")[1] || 2) } }
-    : "RiskAdverse";
-  const qpNum = state.lobQueueModel.startsWith("PowerProb:") ? Number(state.lobQueueModel.split(":")[1] || 2) : 0;
 
-  const res = await state.client.runLobReplay({
-    config: {
-      symbol: "BTC-USD",
-      tick_size: 0.5,
-      lot_size: 0.01,
-      maker_fee_bps: makerBps,
-      taker_fee_bps: 4.5,
-      initial_cash: 100000.0,
-      queue_model: queueModel,
-      latency: { entry_ns: latNs, response_ns: latNs },
-    },
-    events: [
-      { exch_ts_ns: 1000000, local_ts_ns: 1000000, kind: "DepthSet", side: "Buy", price_tick: 199998, qty: 1.8 },
-      { exch_ts_ns: 1000000, local_ts_ns: 1000000, kind: "DepthSet", side: "Buy", price_tick: 199999, qty: 0.9 },
-      { exch_ts_ns: 1000000, local_ts_ns: 1000000, kind: "DepthSet", side: "Buy", price_tick: 200000, qty: 0.5 },
-      { exch_ts_ns: 1000000, local_ts_ns: 1000000, kind: "DepthSet", side: "Sell", price_tick: 200002, qty: 0.6 },
-      { exch_ts_ns: 1000000, local_ts_ns: 1000000, kind: "DepthSet", side: "Sell", price_tick: 200003, qty: 1.4 },
-      { exch_ts_ns: 1000000, local_ts_ns: 1000000, kind: "DepthSet", side: "Sell", price_tick: 200004, qty: 2.2 },
-      { exch_ts_ns: 1600000, local_ts_ns: 1600000, kind: "Trade", side: "Sell", price_tick: 200000, qty: 0.8 },
-      { exch_ts_ns: 2100000, local_ts_ns: 2100000, kind: "Trade", side: "Buy", price_tick: 200002, qty: 0.5 },
-      { exch_ts_ns: 2600000, local_ts_ns: 2600000, kind: "DepthSet", side: "Buy", price_tick: 200001, qty: 0.7 },
-      { exch_ts_ns: 2600000, local_ts_ns: 2600000, kind: "DepthSet", side: "Sell", price_tick: 200002, qty: 1.1 },
-    ],
-    actions: [
-      { local_ts_ns: 1100000, kind: "submit", order_id: 0, side: "Buy", price_tick: 200000, qty: 0.4, tif: "Gtc" },
-      { local_ts_ns: 1800000, kind: "submit", order_id: 0, side: "Sell", price_tick: 200002, qty: 0.3, tif: "Gtc" },
-      { local_ts_ns: 2200000, kind: "submit", order_id: 0, side: "Sell", price_tick: 200001, qty: 0.1, tif: "Ioc" },
-    ],
-  });
+  const req = buildRealLobReplaySpec(state.lobQueueModel, latUs, makerBps);
+  const res = await state.client.runLobReplay(req);
 
   const r = res.data?.result;
   if (r?.final_snapshot) {
@@ -622,11 +919,13 @@ async function runMicroLob() {
   if (!state.miHeatCanvas) {
     state.miHeatCanvas = new BloodFieldCanvas($("mi-heat-canvas"), {
       getClient: () => state.client,
-      initialParams: { mode: "lob_heat", lat_us: latUs, queue_power: qpNum },
+      initialParams: { mode: "lob_heat" },
     });
     state.miHeatCanvas.start();
   }
-  state.miHeatCanvas.setParams({ mode: "lob_heat", lat_us: latUs, queue_power: qpNum });
+  if (r) {
+    state.miHeatCanvas.setSceneData(buildLobSceneFromReplay(req, r));
+  }
 }
 
 // ── Desk Tab Switching ───────────────────────────────────────────────────
@@ -799,7 +1098,6 @@ async function init() {
   if (conn.version && $("nav-ver")) $("nav-ver").textContent = `v${conn.version.split(" ")[0]}`;
   if (conn.mode === "wasm") {
     document.documentElement.dataset.wasmReady = "true";
-    state.heroCanvas?.start();
   } else {
     document.documentElement.dataset.wasmReady = "false";
   }
@@ -821,7 +1119,8 @@ async function init() {
   }
 
   if (conn.mode === "wasm") {
-    await activateDesk("fixed_income");
+    await Promise.all([activateDesk("fixed_income"), loadHeroMcpt(false)]);
+    state.heroCanvas?.start();
   }
 }
 

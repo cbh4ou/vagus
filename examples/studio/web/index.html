@@ -74,32 +74,65 @@
             </div>
           </div>
 
-          <div class="sc-canvas-card" aria-label="Live Blood Wasm32 quantitative graphics canvas">
+          <div class="sc-canvas-card" aria-label="Live Vagus quantitative visualizations">
             <div class="sc-canvas-head">
-              <div class="sc-mode-tabs" role="tablist" aria-label="Blood Wasm32 visualization mode">
-                <button class="sc-mode-tab" role="tab" type="button" data-hero-mode="mcpt_density" aria-selected="true">MCPT Density</button>
+              <div class="sc-mode-tabs" role="tablist" aria-label="Visualization mode">
+                <button class="sc-mode-tab" role="tab" type="button" data-hero-mode="mcpt_density" aria-selected="true">MCPT Validation</button>
                 <button class="sc-mode-tab" role="tab" type="button" data-hero-mode="vol_surface" aria-selected="false">Vol Surface</button>
-                <button class="sc-mode-tab" role="tab" type="button" data-hero-mode="lob_heat" aria-selected="false">L2 Liquidity</button>
+                <button class="sc-mode-tab" role="tab" type="button" data-hero-mode="lob_heat" aria-selected="false">L2 Order Book</button>
               </div>
             </div>
             <div class="sc-canvas-wrap">
-              <canvas id="hero-blood-canvas" aria-label="Interactive Blood Wasm32 RGBA visualization"></canvas>
-              <div id="hero-canvas-hint" class="sc-canvas-hint mono">Drag to scrub phase &amp; Sharpe</div>
+              <canvas id="hero-blood-canvas" aria-label="Interactive WebGL2 quantitative visualization"></canvas>
+              <div id="hero-canvas-hint" class="sc-canvas-hint mono" hidden>Drag to orbit 3D surface</div>
             </div>
             <div class="sc-canvas-controls">
-              <label class="sc-slider-inline" for="hero-param-slider">
-                <span id="hero-param-label">Target Sharpe</span>
-                <input id="hero-param-slider" type="range" min="0" max="3" step="0.05" value="1.65" />
-                <span id="hero-param-val" class="mono">1.65</span>
-              </label>
-              <div style="display:flex; gap:8px; align-items:center">
-                <select id="hero-vol-metric" class="sc-btn sc-btn-sm mono" aria-label="Surface metric" hidden>
+              <div id="hero-ctrl-mcpt" style="display:flex; width:100%; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap">
+                <label class="sc-slider-inline" for="hero-mcpt-strategy">
+                  <span>Strategy</span>
+                  <select id="hero-mcpt-strategy" class="sc-btn sc-btn-sm mono" aria-label="Strategy for MCPT permutation test">
+                    <option value="tradfi_hrp_htf_optimizer">TradFi · HRP + HTF</option>
+                    <option value="crypto_market_neutral_ls">Perp · Market-Neutral L/S</option>
+                    <option value="tradfi_dual_momentum">TradFi · Dual Momentum</option>
+                    <option value="crypto_unfiltered_chase_fail">Fail Case · Unfiltered Chase</option>
+                  </select>
+                </label>
+                <button id="hero-mcpt-rerun" class="sc-btn sc-btn-sm" type="button">Permute 40×</button>
+              </div>
+
+              <div id="hero-ctrl-vol" hidden style="display:flex; width:100%; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap">
+                <label class="sc-slider-inline" for="hero-vol-skew">
+                  <span>Skew</span>
+                  <input id="hero-vol-skew" type="range" min="-0.45" max="0.25" step="0.02" value="-0.18" style="width:82px" />
+                  <span id="hero-vol-skew-val" class="mono">-0.18</span>
+                </label>
+                <label class="sc-slider-inline" for="hero-vol-base">
+                  <span>Vol σ</span>
+                  <input id="hero-vol-base" type="range" min="0.10" max="0.60" step="0.02" value="0.24" style="width:76px" />
+                  <span id="hero-vol-base-val" class="mono">24%</span>
+                </label>
+                <select id="hero-vol-metric" class="sc-btn sc-btn-sm mono" aria-label="Surface metric">
                   <option value="gamma">Gamma</option>
                   <option value="vega">Vega</option>
                   <option value="iv">Local IV</option>
                   <option value="delta">Delta</option>
                 </select>
-                <button id="hero-reseed-btn" class="sc-btn sc-btn-sm" type="button">Reseed</button>
+              </div>
+
+              <div id="hero-ctrl-lob" hidden style="display:flex; width:100%; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap">
+                <label class="sc-slider-inline" for="hero-lob-qm">
+                  <span>Queue</span>
+                  <select id="hero-lob-qm" class="sc-btn sc-btn-sm mono" aria-label="LOB queue priority model">
+                    <option value="RiskAdverse">RiskAdverse</option>
+                    <option value="PowerProb:2">PowerProb²</option>
+                    <option value="PowerProb:3">PowerProb³</option>
+                  </select>
+                </label>
+                <label class="sc-slider-inline" for="hero-lob-lat">
+                  <span>Latency</span>
+                  <input id="hero-lob-lat" type="range" min="0" max="2000" step="50" value="250" style="width:105px" />
+                  <span id="hero-lob-lat-val" class="mono">250 µs</span>
+                </label>
               </div>
             </div>
           </div>
