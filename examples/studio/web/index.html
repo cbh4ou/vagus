@@ -33,10 +33,6 @@
         </nav>
 
         <div class="sc-nav-right">
-          <div id="runtime-pill" class="sc-runtime-pill mono" data-ready="false" aria-live="polite">
-            <span class="sc-dot"></span>
-            <span id="runtime-text">Loading Wasm32…</span>
-          </div>
           <a class="sc-btn sc-btn-primary sc-btn-sm" href="./studio.html">Open Workbench</a>
         </div>
       </div>
@@ -52,7 +48,7 @@
               <span class="sc-hero-title-sub">Zero capabilities.</span>
             </h1>
             <p class="sc-hero-lead">
-              Pure Blood (<code class="mono">caps: []</code>) backtesting, 52 TA-Lib kernels, Ledoit–Wolf HRP optimization, exact CSCV-PBO, Black-Scholes Greeks, and L2 queue-priority replay. One core compiled to native C11, MCP, and a 1.8 MB freestanding Wasm32 module running live below.
+              Pure Blood backtesting, 52 TA-Lib kernels, Ledoit–Wolf HRP optimization, exact CSCV-PBO, Black-Scholes Greeks, and L2 queue-priority replay. One core compiled to native C11, MCP, and freestanding Wasm32 running live below.
             </p>
             <div class="sc-hero-actions">
               <a class="sc-btn sc-btn-primary" href="./studio.html">Open Workbench</a>
@@ -85,12 +81,10 @@
                 <button class="sc-mode-tab" role="tab" type="button" data-hero-mode="vol_surface" aria-selected="false">Vol Surface</button>
                 <button class="sc-mode-tab" role="tab" type="button" data-hero-mode="lob_heat" aria-selected="false">L2 Liquidity</button>
               </div>
-              <div class="sc-canvas-telemetry mono">vagus.wasm · caps: []</div>
             </div>
             <div class="sc-canvas-wrap">
               <canvas id="hero-blood-canvas" aria-label="Interactive Blood Wasm32 RGBA visualization"></canvas>
               <div id="hero-canvas-hint" class="sc-canvas-hint mono">Drag to scrub phase &amp; Sharpe</div>
-              <div id="hero-telemetry" class="sc-canvas-telemetry-corner mono">booting…</div>
             </div>
             <div class="sc-canvas-controls">
               <label class="sc-slider-inline" for="hero-param-slider">
@@ -148,8 +142,7 @@
             <div class="sc-desk-grid">
               <div class="sc-subcard">
                 <div class="sc-subcard-head">
-                  <h3 class="sc-subcard-title">Multi-Asset Duration &amp; Macro Gate (<code class="mono">tradfi_hrp_htf_optimizer</code>)</h3>
-                  <span id="fi-run-ms" class="sc-canvas-telemetry mono">Wasm32 · pending</span>
+                  <h3 class="sc-subcard-title">Multi-Asset Duration &amp; Macro Gate</h3>
                 </div>
                 <div class="sc-kpi-row">
                   <div class="sc-kpi"><div class="sc-kpi-k">Sharpe</div><div id="fi-sharpe" class="sc-kpi-v mono pos">—</div></div>
@@ -174,8 +167,7 @@
 
               <div class="sc-subcard">
                 <div class="sc-subcard-head">
-                  <h3 class="sc-subcard-title">Rates / Options Pricer (<code class="mono">vagus_options_json</code>)</h3>
-                  <span id="fi-opt-ms" class="sc-canvas-telemetry mono">—</span>
+                  <h3 class="sc-subcard-title">Rates / Options Pricer</h3>
                 </div>
                 <div class="sc-slider-grid">
                   <label class="sc-slider-field">
@@ -219,8 +211,7 @@
             <div class="sc-desk-grid">
               <div class="sc-subcard">
                 <div class="sc-subcard-head">
-                  <h3 class="sc-subcard-title">Dollar-Neutral L/S Perp Book (<code class="mono">crypto_market_neutral_ls</code>)</h3>
-                  <span id="cr-run-ms" class="sc-canvas-telemetry mono">Wasm32 · pending</span>
+                  <h3 class="sc-subcard-title">Dollar-Neutral L/S Perp Book</h3>
                 </div>
                 <div class="sc-kpi-row">
                   <div class="sc-kpi"><div class="sc-kpi-k">Sharpe</div><div id="cr-sharpe" class="sc-kpi-v mono pos">—</div></div>
@@ -232,7 +223,7 @@
 
                 <div style="margin-top:14px">
                   <div class="sc-subcard-head" style="margin-bottom:8px">
-                    <h4 class="sc-subcard-title">Live Formula DSL Evaluation (<code class="mono">vagus_eval_expr_json</code>)</h4>
+                    <h4 class="sc-subcard-title">Live Formula DSL Evaluation</h4>
                     <select id="cr-dsl-select" class="sc-btn sc-btn-sm mono" aria-label="Select Formula DSL expression">
                       <option value='zscore(roc(close("BTC-USD"), 21), 60)'>zscore(roc(BTC, 21), 60)</option>
                       <option value='correl(close("BTC-USD"), close("ETH-USD"), 30)'>correl(BTC, ETH, 30)</option>
@@ -246,7 +237,7 @@
 
               <div class="sc-subcard">
                 <div class="sc-subcard-head">
-                  <h3 class="sc-subcard-title">Vagal Brake &amp; Kill Switch (<code class="mono">vagus_plan_json</code>)</h3>
+                  <h3 class="sc-subcard-title">Vagal Brake &amp; Kill Switch</h3>
                   <span id="cr-health-pill" class="sc-status-pill mono">HEALTHY</span>
                 </div>
                 <div id="cr-kill-box" class="sc-kill-box">
@@ -270,8 +261,7 @@
             <div class="sc-desk-grid">
               <div class="sc-subcard">
                 <div class="sc-subcard-head">
-                  <h3 class="sc-subcard-title">Purged + Embargo 6-Fold CV (<code class="mono">tradfi_dual_momentum</code>)</h3>
-                  <span id="eq-split-ms" class="sc-canvas-telemetry mono">Wasm32 · pending</span>
+                  <h3 class="sc-subcard-title">Purged + Embargo 6-Fold CV</h3>
                 </div>
                 <div class="sc-kpi-row">
                   <div class="sc-kpi"><div class="sc-kpi-k">Sharpe</div><div id="eq-sharpe" class="sc-kpi-v mono pos">—</div></div>
@@ -289,7 +279,7 @@
 
               <div class="sc-subcard">
                 <div class="sc-subcard-head">
-                  <h3 class="sc-subcard-title">Configurable Strategy Audit (<code class="mono">vagus_audit_json</code>)</h3>
+                  <h3 class="sc-subcard-title">Configurable Strategy Audit</h3>
                   <label class="sc-slider-inline" for="eq-min-psr" style="font-size:11.5px">
                     <span>Min PSR</span>
                     <input id="eq-min-psr" type="range" min="0.50" max="0.99" step="0.01" value="0.90" style="width:76px" />
@@ -322,8 +312,7 @@
             <div class="sc-desk-grid">
               <div class="sc-subcard">
                 <div class="sc-subcard-head">
-                  <h3 class="sc-subcard-title">Integer-Tick L2 Replay (<code class="mono">vagus_lob_replay_json</code>)</h3>
-                  <span id="mi-run-ms" class="sc-canvas-telemetry mono">Wasm32 · pending</span>
+                  <h3 class="sc-subcard-title">Integer-Tick L2 Replay</h3>
                 </div>
                 <div class="sc-kpi-row">
                   <div class="sc-kpi"><div class="sc-kpi-k">Microprice</div><div id="mi-micro" class="sc-kpi-v mono">—</div></div>
@@ -422,8 +411,7 @@
 
             <div class="sc-card sc-card-full">
               <div class="sc-subcard-head">
-                <h3 class="sc-card-title" style="margin:0">Measured throughput (<code class="mono">crypto_spot_real</code> · 2,182 × 10)</h3>
-                <span class="sc-canvas-telemetry mono">benchmarks/run_benchmarks.py</span>
+                <h3 class="sc-card-title" style="margin:0">Measured throughput (2,182 × 10 daily bars)</h3>
               </div>
               <div class="sc-bench-grid">
                 <div>
@@ -463,17 +451,14 @@
             <div class="sc-card">
               <h3 class="sc-card-title">Compile-time capability sandbox</h3>
               <p class="sc-card-desc">Every analytics package declares empty capabilities. Strategy math cannot open a socket, read a key, or call the system clock.</p>
-              <div class="sc-tri-code mono">caps: [] · 8 pure packages</div>
             </div>
             <div class="sc-card">
               <h3 class="sc-card-title">Zero-GC deterministic f64</h3>
-              <p class="sc-card-desc">Identical numerical outputs across native x86_64/arm64, C11 shared library, and freestanding 1.8 MB Wasm32 with 105 Blood unit tests.</p>
-              <div class="sc-tri-code mono">blood test → 105/105 passed</div>
+              <p class="sc-card-desc">Identical numerical outputs across native x86_64/arm64, C11 shared library, and freestanding Wasm32 with 105 Blood unit tests.</p>
             </div>
             <div class="sc-card">
               <h3 class="sc-card-title">Direct Wasm32 pixel &amp; SVG synthesis</h3>
               <p class="sc-card-desc">Both the live RGBA density/surface fields on this page and 4-panel SVG tearsheets render inside <code class="mono">vagus.wasm</code> linear memory.</p>
-              <div class="sc-tri-code mono">vagus_render_field_rgba()</div>
             </div>
           </div>
         </div>
@@ -501,7 +486,7 @@
 
     <footer class="sc-footer">
       <div class="sc-container sc-footer-inner">
-        <div>Vagus — zero-dependency Blood quant engine (<code class="mono">caps: []</code>) · research &amp; simulation only.</div>
+        <div>Vagus — Blood quant engine · research &amp; simulation only.</div>
         <div class="sc-footer-links">
           <a href="./studio.html">Open Workbench</a>
           <a href="https://github.com/cbh4ou/vagus/blob/dev/docs/EXTENDING.md" target="_blank" rel="noopener noreferrer">Extending</a>

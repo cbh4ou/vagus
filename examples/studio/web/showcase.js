@@ -220,7 +220,6 @@ function getPreset(id) {
 function setupHeroCanvas() {
   const canvas = $("hero-blood-canvas");
   if (!canvas) return;
-  const tele = $("hero-telemetry");
   const hint = $("hero-canvas-hint");
   const slider = $("hero-param-slider");
   const label = $("hero-param-label");
@@ -232,9 +231,6 @@ function setupHeroCanvas() {
     simWidth: 320,
     simHeight: 180,
     initialParams: { mode: "mcpt_density", sharpe: 1.65, vol: 0.22, n_paths: 96, seed: 20260606 },
-    onStats: ({ ms, backend, w, h }) => {
-      if (tele) tele.textContent = `${backend} · ${ms.toFixed(1)} ms · ${w}×${h}`;
-    },
     onParamsChange: (p) => {
       if (p.mode === "mcpt_density") {
         slider.value = String(p.sharpe.toFixed(2));
@@ -350,7 +346,6 @@ async function runFiOptionPricer() {
   $("fi-rate-val").textContent = `${(rate * 100).toFixed(2)}%`;
   $("fi-tenor-val").textContent = tenor.toFixed(2);
 
-  const t0 = performance.now();
   const res = await state.client.priceOption({
     kind: "call",
     spot,
@@ -359,8 +354,6 @@ async function runFiOptionPricer() {
     rate,
     vol,
   });
-  const ms = performance.now() - t0;
-  $("fi-opt-ms").textContent = `${ms.toFixed(1)} ms`;
   if (res.data?.ok) {
     const g = res.data;
     $("fi-greeks").innerHTML = `
@@ -387,11 +380,8 @@ async function loadFixedIncomeDesk() {
   const { ds, vgbn } = await ensureDataset("tradfi");
   const preset = getPreset("tradfi_hrp_htf_optimizer");
   if (preset) {
-    const t0 = performance.now();
     const run = await state.client.runStrategy({ strategy: preset, dataset: ds.series, vgbnBytes: vgbn });
-    const ms = Math.round(performance.now() - t0);
     const bt = run.result?.backtest;
-    $("fi-run-ms").textContent = `Wasm32 · ${ms} ms`;
     if (bt?.metrics) {
       $("fi-sharpe").textContent = fmtNum(bt.metrics.sharpe, 2);
       $("fi-cagr").textContent = fmtSignedPct(bt.metrics.cagr_frac, 1);
@@ -482,11 +472,8 @@ async function loadCryptoDesk() {
   const { ds, vgbn } = await ensureDataset("crypto");
   const preset = getPreset("crypto_market_neutral_ls");
   if (preset) {
-    const t0 = performance.now();
     const run = await state.client.runStrategy({ strategy: preset, dataset: ds.series, vgbnBytes: vgbn });
-    const ms = Math.round(performance.now() - t0);
     const bt = run.result?.backtest;
-    $("cr-run-ms").textContent = `Wasm32 · ${ms} ms`;
     if (bt?.metrics) {
       $("cr-sharpe").textContent = fmtNum(bt.metrics.sharpe, 2);
       $("cr-cagr").textContent = fmtSignedPct(bt.metrics.cagr_frac, 1);
@@ -539,7 +526,6 @@ async function loadEquitiesDesk() {
   const preset = getPreset("tradfi_dual_momentum");
   if (!preset) return;
   state.eqStrategy = preset;
-  const t0 = performance.now();
   const [run, split] = await Promise.all([
     state.client.runStrategy({ strategy: preset, dataset: ds.series, vgbnBytes: vgbn }),
     state.client.runSplitEval({
@@ -554,8 +540,6 @@ async function loadEquitiesDesk() {
       param3: 15,
     }),
   ]);
-  const ms = Math.round(performance.now() - t0);
-  $("eq-split-ms").textContent = `Wasm32 · ${ms} ms`;
   const bt = run.result?.backtest;
   if (bt?.metrics) {
     $("eq-sharpe").textContent = fmtNum(bt.metrics.sharpe, 2);
@@ -583,7 +567,6 @@ async function runMicroLob() {
     : "RiskAdverse";
   const qpNum = state.lobQueueModel.startsWith("PowerProb:") ? Number(state.lobQueueModel.split(":")[1] || 2) : 0;
 
-  const t0 = performance.now();
   const res = await state.client.runLobReplay({
     config: {
       symbol: "BTC-USD",
@@ -613,8 +596,6 @@ async function runMicroLob() {
       { local_ts_ns: 2200000, kind: "submit", order_id: 0, side: "Sell", price_tick: 200001, qty: 0.1, tif: "Ioc" },
     ],
   });
-  const ms = (performance.now() - t0).toFixed(1);
-  $("mi-run-ms").textContent = `Wasm32 · ${ms} ms`;
 
   const r = res.data?.result;
   if (r?.final_snapshot) {
@@ -817,16 +798,12 @@ async function init() {
   state.client = new VagusEngineClient({ skipHttp: true });
   const conn = await state.client.connect();
 
-  const pill = $("runtime-pill");
-  const text = $("runtime-text");
   if (conn.version && $("nav-ver")) $("nav-ver").textContent = `v${conn.version.split(" ")[0]}`;
   if (conn.mode === "wasm") {
-    pill.dataset.ready = "true";
-    text.textContent = "Wasm32 ready · 1.8 MB · caps: []";
+    document.documentElement.dataset.wasmReady = "true";
     state.heroCanvas?.start();
   } else {
-    pill.dataset.ready = "false";
-    text.textContent = conn.mode === "http_ws" ? "HTTP engine connected" : "Wasm32 unavailable";
+    document.documentElement.dataset.wasmReady = "false";
   }
 
   try {
