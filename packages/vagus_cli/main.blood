@@ -1,16 +1,17 @@
 namespace vagus_cli
 
-// Vagus v0.2.0 CLI (`dist/vagus`):
+// Vagus CLI (`dist/vagus`):
 //   vagus version
-//   vagus run <strategy.json> --data <file.{jsonl,json,csv}> [--out <dir>] [--permutations <N>] [--workers <W>] [--seed <S>] [--account <file.json>] [--save-db <path>]
+//   vagus run <strategy.json> --data <file.{jsonl,json,csv}> [--external <file>] [--out <dir>] [--permutations <N>] [--workers <W>] [--seed <S>] [--account <file.json>] [--save-db <path>]
 //   vagus plan <strategy.json> --data <file.{jsonl,json,csv}> --account <account.json> [--venue <venue.json>] [--kill-switch]
-//   vagus verify <strategy.json> --data <file.{jsonl,json,csv}> [--permutations <N>] [--seed <S>]
-//   vagus bench <strategy.json> --data <file.{jsonl,json,csv}> [--permutations 500] [--runs 5] [--workers <W>] [--seed <S>]
-//   vagus sweep <strategy.json> --data <file.{jsonl,json,csv}> --param <key=v1,v2,...> [--metric sharpe]
-//   vagus wfo <strategy.json> --data <file.{jsonl,json,csv}> --param <key=v1,v2,...> [--train 500 --test 180 --step 180] [--metric sharpe]
-//   vagus eval-expr <request.json>
+//   vagus verify <strategy.json> --data <file.{jsonl,json,csv}> [--external <file>] [--permutations <N>] [--seed <S>]
+//   vagus audit <strategy.json> --data <file.{jsonl,json,csv}> --checks <checks.json> [--external <file>]
+//   vagus bench <strategy.json> --data <file.{jsonl,json,csv}> [--external <file>] [--permutations 500] [--runs 5] [--workers <W>] [--seed <S>]
+//   vagus sweep <strategy.json> --data <file.{jsonl,json,csv}> --param <key=v1,v2,...> [--external <file>] [--metric sharpe]
+//   vagus wfo <strategy.json> --data <file.{jsonl,json,csv}> --param <key=v1,v2,...> [--external <file>] [--train 500 --test 180 --step 180] [--metric sharpe]
+//   vagus eval-expr (<request.json> | - | --expr <json>)
 //   vagus history <db>
-//   vagus tui <strategy.json> --data <file.{jsonl,json,csv}> [--snapshot] [--permutations <N>]
+//   vagus tui <strategy.json> --data <file.{jsonl,json,csv}> [--external <file>] [--snapshot] [--permutations <N>] [--workers <W>]
 //   vagus serve [--host 127.0.0.1] [--port 8787] [--studio examples/studio/web] [--presets examples/presets] [--data examples/data]
 //   vagus mcp
 
@@ -47,6 +48,36 @@ fn load_dataset_with_externals_auto(path: str, timeframe: str) -> (Vec<vagus_cor
 fn load_dataset_auto(path: str, timeframe: str) -> Vec<vagus_core.BarSeries> needs { std.sys.Fs } fails { vagus_core.CoreError } {
     let (ds, _exts) = load_dataset_with_externals_auto(path, timeframe)?
     ds
+}
+
+fn load_market_with_external(
+    data_path: str,
+    ext_path: str,
+    timeframe: str,
+) -> (Vec<vagus_core.BarSeries>, Vec<vagus_core.ExternalSeries>, vagus_engine.MarketView) needs { std.sys.Fs } fails { vagus_core.CoreError } {
+    let (ds, exts) = load_dataset_with_externals_auto(data_path, timeframe)?
+    if (!ext_path.is_empty()) {
+        let extra = vagus_report.parse_external_series_flex(read_text(ext_path)?)?
+        for es in extra {
+            exts.push(es.clone())
+        }
+    }
+    let m = vagus_engine.build_market_view_with_externals(ds.view_of(), exts.view_of())
+    (ds, exts, m)
+}
+
+fn read_stdin_all() -> str needs { std.sys.Stdio } {
+    let out = ""
+    let chunk = std.bytes.Bytes.with_capacity(65536)
+    loop {
+        chunk.clear()
+        let n = std.sys.Stdio.read_in(mut chunk) catch {
+            std.sys.IoError { .. } => break,
+        }
+        if (n == 0) { break }
+        out.push(std.text.from_utf8_lossy(chunk.view_of()))
+    }
+    out
 }
 
 fn write_text(path: str, content: str) needs { std.sys.Fs } fails { vagus_core.CoreError } {
@@ -120,27 +151,9 @@ fn parse_param_spec(spec_arg: str) -> (str, Vec<f64>) fails { vagus_core.CoreErr
     (k, vals)
 }
 
-fn sort_f64_asc(vals: [f64]) -> Vec<f64> {
-    let out: Vec<f64> = []
-    for v in vals { out.push(v) }
-    let n = out.len()
-    for i in 0u64..n {
-        let min_i = i
-        for j in (i + 1)..n {
-            if (out[j] < out[min_i]) { min_i = j }
-        }
-        if (min_i != i) {
-            let tmp = out[i]
-            out[i] = out[min_i]
-            out[min_i] = tmp
-        }
-    }
-    out
-}
-
 fn median_f64(vals: [f64]) -> f64 {
     if (vals.is_empty()) { return 0.0 }
-    let s = sort_f64_asc(vals)
+    let s = vagus_core.sort_f64_asc(vals)
     let n = s.len()
     if (n % 2 == 1) { s[n / 2] } else { (s[n / 2 - 1] + s[n / 2]) * 0.5 }
 }
@@ -313,20 +326,26 @@ fn cmd_history(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
 }
 
 fn print_usage() needs { std.sys.Stdio } {
-    let _o0 = outln("vagus 0.2.0 (schema ${vagus_core.SCHEMA_VERSION})")
+    let _o0 = outln("vagus ${vagus_core.VAGUS_VERSION} (schema ${vagus_core.SCHEMA_VERSION})")
     let _o1 = outln("Usage:")
     let _o2 = outln("  vagus version")
-    let _o3 = outln("  vagus run <strategy.json> --data <file.{jsonl,json,csv}> [--out <dir>] [--permutations <N>] [--workers <W>] [--seed <S>] [--account <file.json>] [--save-db <path>]")
+    let _o3 = outln("  vagus run <strategy.json> --data <file.{jsonl,json,csv}> [--external <file>] [--out <dir>] [--permutations <N>] [--workers <W>] [--seed <S>] [--account <file.json>] [--save-db <path>]")
     let _o4 = outln("  vagus plan <strategy.json> --data <file.{jsonl,json,csv}> --account <account.json> [--venue <venue.json>] [--kill-switch]")
-    let _o5 = outln("  vagus verify <strategy.json> --data <file.{jsonl,json,csv}> [--permutations <N>] [--seed <S>]")
-    let _o5b = outln("  vagus audit <strategy.json> --data <file.{jsonl,json,csv}> --checks <checks.json>")
-    let _o6 = outln("  vagus bench <strategy.json> --data <file.{jsonl,json,csv}> [--permutations 500] [--runs 5] [--workers <W>] [--seed <S>]")
-    let _o7 = outln("  vagus sweep <strategy.json> --data <file.{jsonl,json,csv}> --param <key=v1,v2,...> [--metric sharpe]")
-    let _o8 = outln("  vagus wfo <strategy.json> --data <file.{jsonl,json,csv}> --param <key=v1,v2,...> [--train 500 --test 180 --step 180] [--metric sharpe]")
+    let _o5 = outln("  vagus verify <strategy.json> --data <file.{jsonl,json,csv}> [--external <file>] [--permutations <N>] [--seed <S>]")
+    let _o5b = outln("  vagus audit <strategy.json> --data <file.{jsonl,json,csv}> --checks <checks.json> [--external <file>]")
+    let _o6 = outln("  vagus bench <strategy.json> --data <file.{jsonl,json,csv}> [--external <file>] [--permutations 500] [--runs 5] [--workers <W>] [--seed <S>]")
+    let _o7 = outln("  vagus sweep <strategy.json> --data <file.{jsonl,json,csv}> --param <key=v1,v2,...> [--external <file>] [--metric sharpe]")
+    let _o8 = outln("  vagus wfo <strategy.json> --data <file.{jsonl,json,csv}> --param <key=v1,v2,...> [--external <file>] [--train 500 --test 180 --step 180] [--metric sharpe]")
+    let _o8b = outln("  vagus eval-expr (<request.json> | - | --expr <json>)")
     let _o9 = outln("  vagus history <db>")
-    let _oa = outln("  vagus tui <strategy.json> --data <file.{jsonl,json,csv}> [--snapshot] [--permutations <N>]")
+    let _oa = outln("  vagus tui <strategy.json> --data <file.{jsonl,json,csv}> [--external <file>] [--snapshot] [--permutations <N>] [--workers <W>]")
     let _ob = outln("  vagus serve [--host 127.0.0.1] [--port 8787] [--studio examples/studio/web] [--presets examples/presets] [--data examples/data]")
     let _oc = outln("  vagus mcp")
+    let _od = outln("Environment:")
+    let _oe = outln("  PORT               Bind port for `vagus serve` (switches default host to 0.0.0.0)")
+    let _of = outln("  VAGUS_STUDIO_DIR   Studio static web root for `vagus serve`")
+    let _og = outln("  VAGUS_PRESETS_DIR  Strategy presets directory for `vagus mcp`")
+    let _oh = outln("  VAGUS_DATA_DIR     Default dataset directory for `vagus mcp`")
 }
 
 fn truncate_series(series_list: [vagus_core.BarSeries], cut: u64) -> Vec<vagus_core.BarSeries> {
@@ -366,6 +385,7 @@ fn cmd_run(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, 
     }
     let strat_path = args[1]
     let data_path = ""
+    let ext_path = ""
     let out_dir = ""
     let acct_path = ""
     let save_db = ""
@@ -380,6 +400,7 @@ fn cmd_run(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, 
         if (i >= args.len()) { break }
         let a = args[i]
         if (a == "--data" && i + 1 < args.len()) { data_path = args[i + 1]; i += 2; continue }
+        if (a == "--external" && i + 1 < args.len()) { ext_path = args[i + 1]; i += 2; continue }
         if (a == "--out" && i + 1 < args.len()) { out_dir = args[i + 1]; i += 2; continue }
         if (a == "--account" && i + 1 < args.len()) { acct_path = args[i + 1]; i += 2; continue }
         if (a == "--save-db" && i + 1 < args.len()) { save_db = args[i + 1]; i += 2; continue }
@@ -411,9 +432,8 @@ fn cmd_run(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, 
         let n_perms = if (perms_set) { perms } else { mc_cfg.permutations }
         let n_seed = if (seed_set) { seed } else { mc_cfg.seed }
 
-        let (ds, exts) = load_dataset_with_externals_auto(data_path, spec.timeframe)?
+        let (ds, _exts, market) = load_market_with_external(data_path, ext_path, spec.timeframe)?
         let root = vagus_engine.compile_strategy_spec(spec)
-        let market = vagus_engine.build_market_view_with_externals(ds.view_of(), exts.view_of())
         let bt = vagus_engine.run_backtest_ast_mv(spec, root, market)
         let opt_mcpt: Option<vagus_core.McptResult> = if (n_perms > 0) {
             .Some(run_is_mcpt_parallel(spec, root, market, bt, n_perms, n_seed, mc_cfg.block_size, mc_cfg.metric, mc_cfg.alpha, workers))
@@ -542,6 +562,7 @@ fn cmd_verify(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     }
     let strat_path = args[1]
     let data_path = ""
+    let ext_path = ""
     let perms: u64 = 100
     let seed: u64 = 20260101
     let i: u64 = 2
@@ -549,6 +570,7 @@ fn cmd_verify(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         if (i >= args.len()) { break }
         let a = args[i]
         if (a == "--data" && i + 1 < args.len()) { data_path = args[i + 1]; i += 2; continue }
+        if (a == "--external" && i + 1 < args.len()) { ext_path = args[i + 1]; i += 2; continue }
         if (a == "--permutations" && i + 1 < args.len()) { perms = parse_u64_or(args[i + 1], 100); i += 2; continue }
         if (a == "--seed" && i + 1 < args.len()) { seed = parse_u64_or(args[i + 1], 20260101); i += 2; continue }
         i += 1
@@ -562,8 +584,7 @@ fn cmd_verify(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         let strat_text = read_text(strat_path)?
         let spec = vagus_report.parse_strategy_spec_flex(strat_text)?
         vagus_core.validate_strategy_spec(spec)?
-        let (ds, exts) = load_dataset_with_externals_auto(data_path, spec.timeframe)?
-        let market = vagus_engine.build_market_view_with_externals(ds.view_of(), exts.view_of())
+        let (_ds, _exts, market) = load_market_with_external(data_path, ext_path, spec.timeframe)?
         let cuts: Vec<f64> = [0.25, 0.50, 0.75]
         let pi = vagus_audit.check_prefix_invariance_mv(spec, market, cuts.view_of(), 1e-6)
         let prefix_ok = pi.passed
@@ -583,17 +604,19 @@ fn cmd_verify(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
 
 fn cmd_audit(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     if (args.len() < 2) {
-        errln("usage: vagus audit <strategy.json> --data <file.{jsonl,json,csv}> --checks <checks.json>")
+        errln("usage: vagus audit <strategy.json> --data <file.{jsonl,json,csv}> --checks <checks.json> [--external <file>]")
         return 2u8
     }
     let strat_path = args[1]
     let data_path = ""
+    let ext_path = ""
     let checks_path = ""
     let i: u64 = 2
     loop {
         if (i >= args.len()) { break }
         let a = args[i]
         if (a == "--data" && i + 1 < args.len()) { data_path = args[i + 1]; i += 2; continue }
+        if (a == "--external" && i + 1 < args.len()) { ext_path = args[i + 1]; i += 2; continue }
         if (a == "--checks" && i + 1 < args.len()) { checks_path = args[i + 1]; i += 2; continue }
         i += 1
     }
@@ -605,8 +628,7 @@ fn cmd_audit(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         let strat_text = read_text(strat_path)?
         let spec = vagus_report.parse_strategy_spec_flex(strat_text)?
         vagus_core.validate_strategy_spec(spec)?
-        let (ds, exts) = load_dataset_with_externals_auto(data_path, spec.timeframe)?
-        let market = vagus_engine.build_market_view_with_externals(ds.view_of(), exts.view_of())
+        let (_ds, _exts, market) = load_market_with_external(data_path, ext_path, spec.timeframe)?
         let checks_text = read_text(checks_path)?
         let checks: Vec<vagus_audit.AuditCheckSpec> = std.json.decode<Vec<vagus_audit.AuditCheckSpec>>(checks_text) catch {
             std.json.Bad { .. } => fail vagus_core.CoreError.BadJson { msg: "invalid checks JSON array" },
@@ -627,6 +649,7 @@ fn cmd_bench(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio
     }
     let strat_path = args[1]
     let data_path = ""
+    let ext_path = ""
     let perms: u64 = 500
     let runs: u64 = 5
     let workers: u64 = 4
@@ -638,6 +661,7 @@ fn cmd_bench(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio
         if (i >= args.len()) { break }
         let a = args[i]
         if (a == "--data" && i + 1 < args.len()) { data_path = args[i + 1]; i += 2; continue }
+        if (a == "--external" && i + 1 < args.len()) { ext_path = args[i + 1]; i += 2; continue }
         if (a == "--permutations" && i + 1 < args.len()) { perms = parse_u64_or(args[i + 1], 500); i += 2; continue }
         if (a == "--runs" && i + 1 < args.len()) { runs = parse_u64_or(args[i + 1], 5); i += 2; continue }
         if (a == "--workers" && i + 1 < args.len()) { workers = parse_u64_or(args[i + 1], 4); i += 2; continue }
@@ -657,9 +681,8 @@ fn cmd_bench(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio
         vagus_core.validate_strategy_spec(spec)?
         let mc_cfg = vagus_report.parse_mcpt_config_flex(strat_text)
         let n_seed = if (seed_set) { seed } else { mc_cfg.seed }
-        let (ds, exts) = load_dataset_with_externals_auto(data_path, spec.timeframe)?
+        let (_ds, _exts, market) = load_market_with_external(data_path, ext_path, spec.timeframe)?
         let root = vagus_engine.compile_strategy_spec(spec)
-        let market = vagus_engine.build_market_view_with_externals(ds.view_of(), exts.view_of())
         let t1 = std.sys.Clock.now()
         let load_ms = elapsed_ms(t0, t1)
 
@@ -707,6 +730,7 @@ fn cmd_sweep(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     }
     let strat_path = args[1]
     let data_path = ""
+    let ext_path = ""
     let param_arg = ""
     let metric = "sharpe"
     let i: u64 = 2
@@ -714,6 +738,7 @@ fn cmd_sweep(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         if (i >= args.len()) { break }
         let a = args[i]
         if (a == "--data" && i + 1 < args.len()) { data_path = args[i + 1]; i += 2; continue }
+        if (a == "--external" && i + 1 < args.len()) { ext_path = args[i + 1]; i += 2; continue }
         if (a == "--param" && i + 1 < args.len()) { param_arg = args[i + 1]; i += 2; continue }
         if (a == "--metric" && i + 1 < args.len()) { metric = args[i + 1]; i += 2; continue }
         i += 1
@@ -725,8 +750,7 @@ fn cmd_sweep(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     try {
         let spec = vagus_report.parse_strategy_spec_flex(read_text(strat_path)?)?
         let (param_key, values) = parse_param_spec(param_arg)?
-        let ds = load_dataset_auto(data_path, spec.timeframe)?
-        let market = vagus_engine.build_market_view(ds.view_of())
+        let (_ds, _exts, market) = load_market_with_external(data_path, ext_path, spec.timeframe)?
         let grid = vagus_stats.run_param_grid(spec, market, param_key, values.view_of(), metric)
         let _ok = outln(std.json.encode(grid))
         0u8
@@ -742,6 +766,7 @@ fn cmd_wfo(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     }
     let strat_path = args[1]
     let data_path = ""
+    let ext_path = ""
     let param_arg = ""
     let metric = "sharpe"
     let train_bars: u64 = 500
@@ -752,6 +777,7 @@ fn cmd_wfo(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         if (i >= args.len()) { break }
         let a = args[i]
         if (a == "--data" && i + 1 < args.len()) { data_path = args[i + 1]; i += 2; continue }
+        if (a == "--external" && i + 1 < args.len()) { ext_path = args[i + 1]; i += 2; continue }
         if (a == "--param" && i + 1 < args.len()) { param_arg = args[i + 1]; i += 2; continue }
         if (a == "--metric" && i + 1 < args.len()) { metric = args[i + 1]; i += 2; continue }
         if (a == "--train" && i + 1 < args.len()) { train_bars = parse_u64_or(args[i + 1], 500); i += 2; continue }
@@ -766,8 +792,7 @@ fn cmd_wfo(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     try {
         let spec = vagus_report.parse_strategy_spec_flex(read_text(strat_path)?)?
         let (param_key, values) = parse_param_spec(param_arg)?
-        let ds = load_dataset_auto(data_path, spec.timeframe)?
-        let market = vagus_engine.build_market_view(ds.view_of())
+        let (_ds, _exts, market) = load_market_with_external(data_path, ext_path, spec.timeframe)?
         let wfo = vagus_stats.run_wfo(spec, market, param_key, values.view_of(), train_bars, test_bars, step_bars, metric)
         let _ok = outln(std.json.encode(wfo))
         0u8
@@ -783,6 +808,7 @@ fn cmd_tui(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks
     }
     let strat_path = args[1]
     let data_path = ""
+    let ext_path = ""
     let perms: u64 = 100
     let workers: u64 = 4
     let i: u64 = 2
@@ -790,6 +816,7 @@ fn cmd_tui(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks
         if (i >= args.len()) { break }
         let a = args[i]
         if (a == "--data" && i + 1 < args.len()) { data_path = args[i + 1]; i += 2; continue }
+        if (a == "--external" && i + 1 < args.len()) { ext_path = args[i + 1]; i += 2; continue }
         if (a == "--permutations" && i + 1 < args.len()) { perms = parse_u64_or(args[i + 1], 100); i += 2; continue }
         if (a == "--workers" && i + 1 < args.len()) { workers = parse_u64_or(args[i + 1], 4); i += 2; continue }
         if (a == "--snapshot") { i += 1; continue }
@@ -803,9 +830,8 @@ fn cmd_tui(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks
         let strat_text = read_text(strat_path)?
         let spec = vagus_report.parse_strategy_spec_flex(strat_text)?
         let mc_cfg = vagus_report.parse_mcpt_config_flex(strat_text)
-        let (ds, exts) = load_dataset_with_externals_auto(data_path, spec.timeframe)?
+        let (_ds, _exts, market) = load_market_with_external(data_path, ext_path, spec.timeframe)?
         let root = vagus_engine.compile_strategy_spec(spec)
-        let market = vagus_engine.build_market_view_with_externals(ds.view_of(), exts.view_of())
         let bt = vagus_engine.run_backtest_ast_mv(spec, root, market)
         let mr = run_is_mcpt_parallel(spec, root, market, bt, perms, mc_cfg.seed, mc_cfg.block_size, mc_cfg.metric, mc_cfg.alpha, workers)
         let status = match bt.risk_gauges {
@@ -815,7 +841,7 @@ fn cmd_tui(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks
         let verdict = if (mr.passed) { "PASS" } else { "FAIL" }
 
         let _l0 = outln("+------------------------------------------------------------------------------+")
-        let _l1 = outln("| VAGUS v0.2.0 TUI  |  ${spec.name}")
+        let _l1 = outln("| VAGUS v${vagus_core.VAGUS_VERSION} TUI  |  ${spec.name}")
         let _l2 = outln("| id=${spec.id}  |  ${bt.bars_evaluated} bars  |  ${vagus_report.fmt_date_from_ns(bt.start_ts_ns)} -> ${vagus_report.fmt_date_from_ns(bt.end_ts_ns)}  |  ${status}")
         let _l3 = outln("+------------------------------------------------------------------------------+")
         let _l4 = outln("| Final Equity : ${vagus_report.fmt_usd(bt.final_equity)}   Return: ${vagus_report.fmt_signed_pct(bt.metrics.total_return_frac, 2)}   CAGR: ${vagus_report.fmt_signed_pct(bt.metrics.cagr_frac, 2)}")
@@ -870,32 +896,23 @@ fn cmd_serve(args: [str]) -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Fs, st
 
 fn cmd_eval_expr(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     if (args.len() < 2) {
-        errln("usage: vagus eval-expr <request.json>")
+        errln("usage: vagus eval-expr (<request.json> | - | --expr <json>)")
         return 2u8
     }
-    let req = read_text(args[1]) catch {
-        vagus_core.CoreError.InvalidData { msg } => {
-            errln("error: ${msg}")
-            return 1u8
-        },
-        vagus_core.CoreError.BadJson { msg } => {
-            errln("error: ${msg}")
-            return 1u8
-        },
-        vagus_core.CoreError.InvalidSpec { msg } => {
-            errln("error: ${msg}")
-            return 1u8
-        },
-        vagus_core.CoreError.InvalidRisk { msg } => {
-            errln("error: ${msg}")
-            return 1u8
-        },
-        vagus_core.CoreError.InvalidVenue { msg } => {
-            errln("error: ${msg}")
-            return 1u8
-        },
+    let req = if (args[1] == "--expr") {
+        if (args.len() < 3) {
+            errln("error: --expr requires a JSON argument")
+            return 2u8
+        }
+        args[2].clone()
+    } else if (args[1] == "-") {
+        read_stdin_all()
+    } else {
+        read_text(args[1]) catch {
+            e => return report_core_err(e),
+        }
     }
-    let resp = vagus_abi.handle_eval_expr_json(req)
+    let resp = vagus_rpc.handle_eval_expr_json(req)
     let _ok = outln(resp)
     if (resp.contains("\"ok\":true")) { 0u8 } else { 1u8 }
 }
@@ -903,12 +920,12 @@ fn cmd_eval_expr(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
 pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
     if (args.is_empty()) {
-        let _ok = outln("vagus 0.2.0 (schema ${vagus_core.SCHEMA_VERSION})")
+        let _ok = outln("vagus ${vagus_core.VAGUS_VERSION} (schema ${vagus_core.SCHEMA_VERSION})")
         return 0u8
     }
     let cmd = args[0]
     if (cmd == "version" || cmd == "--version" || cmd == "-v") {
-        let _ok = outln("vagus 0.2.0 (schema ${vagus_core.SCHEMA_VERSION})")
+        let _ok = outln("vagus ${vagus_core.VAGUS_VERSION} (schema ${vagus_core.SCHEMA_VERSION})")
         return 0u8
     }
     if (cmd == "help" || cmd == "--help" || cmd == "-h") {

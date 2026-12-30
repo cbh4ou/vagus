@@ -95,14 +95,6 @@ pub fn pow10_u64(decimals: u64) -> u64 {
     p
 }
 
-pub fn fmt_u64(n: u64) -> str {
-    "${n}"
-}
-
-pub fn fmt_i64(n: i64) -> str {
-    "${n}"
-}
-
 pub fn fmt_fixed(x: f64, decimals: u64) -> str {
     let v = vagus_core.finite_or(x, 0.0)
     let neg = v < 0.0
@@ -194,27 +186,12 @@ fn format_commas_u64(n: u64) -> str {
     out
 }
 
-pub fn fmt_json_f64(x: f64) -> str {
-    let v = vagus_core.finite_or(x, 0.0)
-    fmt_fixed(v, 6)
-}
-
 pub fn fmt_date_from_ns(ts_ns: i64) -> str {
     if (ts_ns <= 0) {
         return "—"
     }
     let days = ts_ns / 86400000000000
-    // Howard Hinnant civil-from-days algorithm (UTC YYYY-MM-DD).
-    let z = days + 719468
-    let era = if (z >= 0) { z / 146097 } else { (z - 146096) / 146097 }
-    let doe = z - era * 146097
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
-    let y = yoe + era * 400
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
-    let mp = (5 * doy + 2) / 153
-    let d = doy - (153 * mp + 2) / 5 + 1
-    let m = if (mp < 10) { mp + 3 } else { mp - 9 }
-    let yr = if (m <= 2) { y + 1 } else { y }
+    let (yr, m, d) = vagus_core.civil_from_days(days)
     let ms = if (m < 10) { "0${m}" } else { "${m}" }
     let ds = if (d < 10) { "0${d}" } else { "${d}" }
     "${yr}-${ms}-${ds}"
@@ -880,26 +857,6 @@ pub fn find_f64_by_sym(syms: [str], vals: [f64], target: str, fallback: f64) -> 
         }
     }
     fallback
-}
-
-pub fn collect_strategy_symbols(spec: vagus_core.StrategySpec) -> Vec<str> {
-    let out: Vec<str> = []
-    for sl in spec.sleeves {
-        if (!sl.enabled) { continue }
-        for sym in sl.symbols {
-            let exists = for e in out {
-                if (e == sym) {
-                    break true
-                }
-            } else {
-                false
-            }
-            if (!exists) {
-                out.push(sym.clone())
-            }
-        }
-    }
-    out
 }
 
 pub fn compute_default_target_weights(spec: vagus_core.StrategySpec) -> (Vec<str>, Vec<f64>) {
