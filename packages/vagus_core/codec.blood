@@ -2,95 +2,42 @@ namespace vagus_core
 
 // Safe JSON encode/decode helpers (zero panics on malformed input) and contract validators.
 
-pub fn encode_strategy_spec(spec: StrategySpec) -> str {
-    std.json.encode(spec)
+pub fn encode_json<T: std.Json>(v: T) -> str {
+    std.json.encode(v)
 }
 
-pub fn decode_strategy_spec(text: str) -> StrategySpec fails { CoreError } {
-    std.json.decode<StrategySpec>(text) catch {
-        std.json.Bad { .. } => fail .BadJson { msg: "invalid StrategySpec JSON" }
+pub fn decode_json<T: std.Json>(text: str, label: str) -> T fails { CoreError } {
+    std.json.decode<T>(text) catch {
+        std.json.Bad { .. } => fail .BadJson { msg: "invalid ${label} JSON" }
     }
 }
 
-pub fn encode_bar_series(series: BarSeries) -> str {
-    std.json.encode(series)
-}
+pub fn encode_strategy_spec(spec: StrategySpec) -> str { encode_json(spec) }
+pub fn decode_strategy_spec(text: str) -> StrategySpec fails { CoreError } { decode_json<StrategySpec>(text, "StrategySpec")? }
 
-pub fn decode_bar_series(text: str) -> BarSeries fails { CoreError } {
-    std.json.decode<BarSeries>(text) catch {
-        std.json.Bad { .. } => fail .BadJson { msg: "invalid BarSeries JSON" }
-    }
-}
+pub fn encode_bar_series(series: BarSeries) -> str { encode_json(series) }
+pub fn decode_bar_series(text: str) -> BarSeries fails { CoreError } { decode_json<BarSeries>(text, "BarSeries")? }
 
-pub fn encode_bar_series_list(series_list: Vec<BarSeries>) -> str {
-    std.json.encode(series_list)
-}
+pub fn encode_bar_series_list(series_list: Vec<BarSeries>) -> str { encode_json(series_list) }
+pub fn decode_bar_series_list(text: str) -> Vec<BarSeries> fails { CoreError } { decode_json<Vec<BarSeries>>(text, "Vec<BarSeries>")? }
 
-pub fn decode_bar_series_list(text: str) -> Vec<BarSeries> fails { CoreError } {
-    std.json.decode<Vec<BarSeries>>(text) catch {
-        std.json.Bad { .. } => fail .BadJson { msg: "invalid Vec<BarSeries> JSON" }
-    }
-}
+pub fn encode_account_state(account: AccountState) -> str { encode_json(account) }
+pub fn decode_account_state(text: str) -> AccountState fails { CoreError } { decode_json<AccountState>(text, "AccountState")? }
 
-pub fn encode_account_state(account: AccountState) -> str {
-    std.json.encode(account)
-}
+pub fn encode_venue_rules(venue: VenueRules) -> str { encode_json(venue) }
+pub fn decode_venue_rules(text: str) -> VenueRules fails { CoreError } { decode_json<VenueRules>(text, "VenueRules")? }
 
-pub fn decode_account_state(text: str) -> AccountState fails { CoreError } {
-    std.json.decode<AccountState>(text) catch {
-        std.json.Bad { .. } => fail .BadJson { msg: "invalid AccountState JSON" }
-    }
-}
+pub fn encode_risk_config(risk: RiskConfig) -> str { encode_json(risk) }
+pub fn decode_risk_config(text: str) -> RiskConfig fails { CoreError } { decode_json<RiskConfig>(text, "RiskConfig")? }
 
-pub fn encode_venue_rules(venue: VenueRules) -> str {
-    std.json.encode(venue)
-}
+pub fn encode_execution_plan(plan: ExecutionPlan) -> str { encode_json(plan) }
+pub fn decode_execution_plan(text: str) -> ExecutionPlan fails { CoreError } { decode_json<ExecutionPlan>(text, "ExecutionPlan")? }
 
-pub fn decode_venue_rules(text: str) -> VenueRules fails { CoreError } {
-    std.json.decode<VenueRules>(text) catch {
-        std.json.Bad { .. } => fail .BadJson { msg: "invalid VenueRules JSON" }
-    }
-}
+pub fn encode_backtest_result(res: BacktestResult) -> str { encode_json(res) }
+pub fn decode_backtest_result(text: str) -> BacktestResult fails { CoreError } { decode_json<BacktestResult>(text, "BacktestResult")? }
 
-pub fn encode_risk_config(risk: RiskConfig) -> str {
-    std.json.encode(risk)
-}
-
-pub fn decode_risk_config(text: str) -> RiskConfig fails { CoreError } {
-    std.json.decode<RiskConfig>(text) catch {
-        std.json.Bad { .. } => fail .BadJson { msg: "invalid RiskConfig JSON" }
-    }
-}
-
-pub fn encode_execution_plan(plan: ExecutionPlan) -> str {
-    std.json.encode(plan)
-}
-
-pub fn decode_execution_plan(text: str) -> ExecutionPlan fails { CoreError } {
-    std.json.decode<ExecutionPlan>(text) catch {
-        std.json.Bad { .. } => fail .BadJson { msg: "invalid ExecutionPlan JSON" }
-    }
-}
-
-pub fn encode_backtest_result(res: BacktestResult) -> str {
-    std.json.encode(res)
-}
-
-pub fn decode_backtest_result(text: str) -> BacktestResult fails { CoreError } {
-    std.json.decode<BacktestResult>(text) catch {
-        std.json.Bad { .. } => fail .BadJson { msg: "invalid BacktestResult JSON" }
-    }
-}
-
-pub fn encode_mcpt_result(res: McptResult) -> str {
-    std.json.encode(res)
-}
-
-pub fn decode_mcpt_result(text: str) -> McptResult fails { CoreError } {
-    std.json.decode<McptResult>(text) catch {
-        std.json.Bad { .. } => fail .BadJson { msg: "invalid McptResult JSON" }
-    }
-}
+pub fn encode_mcpt_result(res: McptResult) -> str { encode_json(res) }
+pub fn decode_mcpt_result(text: str) -> McptResult fails { CoreError } { decode_json<McptResult>(text, "McptResult")? }
 
 // Contract validation helpers.
 

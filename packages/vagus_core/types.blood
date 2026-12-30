@@ -2,6 +2,8 @@ namespace vagus_core
 
 // Canonical v1.0 contract types matching docs/schemas.md.
 
+pub const VAGUS_VERSION: str = "0.3.0"
+
 @derive(std.Json)
 pub struct ParamKV {
     pub key: str,
@@ -34,6 +36,7 @@ pub struct VenueRules {
     pub taker_fee_bps: f64,
     pub max_leverage: f64,
     pub funding_interval_hours: u64,
+    @std.Json(alias: "maintenance_margin_rate")
     pub maint_margin_rate: f64 = 0.05,
     pub lot_step: f64 = 0.0,
     pub min_notional_usd: f64 = 0.0,
@@ -58,9 +61,11 @@ pub struct RiskConfig {
     pub max_turnover_frac_per_bar: f64,
     pub min_trade_notional: f64,
     pub margin_ratio_floor: f64 = 0.0,
+    @std.Json(alias: "min_liq_buffer_frac")
     pub min_liq_buffer_pct: f64 = 0.0,
     pub max_drawdown_halt_pct: f64 = 0.0,
     pub kill_switch: bool = false,
+    @std.Json(alias: "drift_deadband_frac")
     pub drift_deadband_pct: f64 = 0.0,
     pub min_notional_usd: f64 = 0.0,
     pub max_order_notional_usd: f64 = 0.0,

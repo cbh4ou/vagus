@@ -19,12 +19,7 @@ pub fn make_client_order_id(
 }
 
 fn find_symbol_index(symbols: [str], target: str) -> Option<u64> {
-    for i in 0u64..symbols.len() {
-        if (symbols[i] == target) {
-            return .Some(i)
-        }
-    }
-    .None
+    vagus_core.find_str_idx(symbols, target)
 }
 
 fn current_qty_for_symbol(positions: [vagus_core.PositionState], symbol: str) -> f64 {
@@ -61,21 +56,72 @@ fn collect_all_symbols(symbols: [str], positions: [vagus_core.PositionState]) ->
     out
 }
 
-fn compute_perp_margin_usage(symbols: [str], weights: [f64], venues: [vagus_core.VenueRules]) -> (f64, f64, f64) {
-    // Returns (init_margin_frac, maint_margin_frac, gross_perp_lev)
+// Allocation-free flat-buffer perp margin/liquidation floor clamp.
+// Returns (scale_applied, clamped_for_mr, clamped_for_liq).
+pub fn clamp_perp_floors_slice(
+    n: u64,
+    mut weights: Vec<f64>,
+    is_perp: [bool],
+    init_mr: [f64],
+    maint_mr: [f64],
+    mr_floor: f64,
+    liq_floor: f64,
+) -> (f64, bool, bool) {
+    if (mr_floor <= 0.0 && liq_floor <= 0.0) {
+        return (1.0, false, false)
+    }
     let init_f = 0.0
     let maint_f = 0.0
     let gross_perp = 0.0
-    for i in 0u64..symbols.len() {
-        let vr = resolve_venue(venues, symbols[i])
-        if (vagus_core.is_perp_venue(vr)) {
+    for i in 0u64..n {
+        if (is_perp[i]) {
             let aw = vagus_core.abs_f64(weights[i])
             gross_perp += aw
-            init_f += aw * effective_init_margin_rate(vr)
-            maint_f += aw * effective_maint_rate(vr)
+            init_f += aw * init_mr[i]
+            maint_f += aw * maint_mr[i]
         }
     }
-    (init_f, maint_f, gross_perp)
+    if (gross_perp <= 1e-12) {
+        return (1.0, false, false)
+    }
+
+    let scale = 1.0
+    let mr_hit = false
+    let liq_hit = false
+    // Enforce margin_ratio = 1.0 - init_f >= mr_floor => init_f <= 1.0 - mr_floor
+    if (mr_floor > 0.0) {
+        let max_init = vagus_core.max_f64(1.0 - mr_floor, 0.0)
+        if (init_f > max_init + 1e-12) {
+            let s_mr = if (max_init <= 1e-12) { 0.0 } else { max_init / init_f }
+            if (s_mr < scale) {
+                scale = s_mr
+                mr_hit = true
+            }
+        }
+    }
+    // Enforce liq_buffer = (1.0 - s*maint_f) / (s*gross_perp) >= liq_floor
+    // => s * (liq_floor * gross_perp + maint_f) <= 1.0
+    if (liq_floor > 0.0) {
+        let lhs = liq_floor * gross_perp + maint_f
+        if (lhs > 1.0 + 1e-12) {
+            let s_liq = 1.0 / lhs
+            if (s_liq < scale) {
+                scale = s_liq
+                mr_hit = false
+                liq_hit = true
+            }
+        }
+    }
+
+    if (scale < 1.0) {
+        scale = vagus_core.clamp_f64(scale, 0.0, 1.0)
+        for i in 0u64..n {
+            if (is_perp[i]) {
+                weights[i] = weights[i] * scale
+            }
+        }
+    }
+    (scale, mr_hit, liq_hit)
 }
 
 fn clamp_perp_exposure_for_floors(
@@ -90,46 +136,227 @@ fn clamp_perp_exposure_for_floors(
     if (mr_floor <= 0.0 && liq_floor <= 0.0) {
         return 1.0
     }
-    let (init_f, maint_f, gross_perp) = compute_perp_margin_usage(symbols, weights.view_of(), venues)
-    if (gross_perp <= 1e-12) {
-        return 1.0
+    let n = symbols.len()
+    let is_perp: Vec<bool> = Vec.with_capacity(n)
+    let init_mr: Vec<f64> = Vec.with_capacity(n)
+    let maint_mr: Vec<f64> = Vec.with_capacity(n)
+    for i in 0u64..n {
+        let vr = resolve_venue(venues, symbols[i])
+        is_perp.push(vagus_core.is_perp_venue(vr))
+        init_mr.push(effective_init_margin_rate(vr))
+        maint_mr.push(effective_maint_rate(vr))
     }
-
-    let scale = 1.0
-    // Enforce margin_ratio = 1.0 - init_f >= mr_floor => init_f <= 1.0 - mr_floor
-    if (mr_floor > 0.0) {
-        let max_init = vagus_core.max_f64(1.0 - mr_floor, 0.0)
-        if (init_f > max_init + 1e-12) {
-            let s_mr = if (max_init <= 1e-12) { 0.0 } else { max_init / init_f }
-            if (s_mr < scale) {
-                scale = s_mr
-                notes.push("vagal_brake: clamped perp exposure for margin_ratio_floor")
-            }
-        }
-    }
-    // Enforce liq_buffer = (1.0 - s*maint_f) / (s*gross_perp) >= liq_floor
-    // => s * (liq_floor * gross_perp + maint_f) <= 1.0
-    if (liq_floor > 0.0) {
-        let lhs = liq_floor * gross_perp + maint_f
-        if (lhs > 1.0 + 1e-12) {
-            let s_liq = 1.0 / lhs
-            if (s_liq < scale) {
-                scale = s_liq
-                notes.push("vagal_brake: clamped perp exposure for min_liq_buffer_pct")
-            }
-        }
-    }
-
-    if (scale < 1.0) {
-        scale = vagus_core.clamp_f64(scale, 0.0, 1.0)
-        for i in 0u64..symbols.len() {
-            let vr = resolve_venue(venues, symbols[i])
-            if (vagus_core.is_perp_venue(vr)) {
-                weights[i] = weights[i] * scale
-            }
-        }
+    let (scale, mr_hit, liq_hit) = clamp_perp_floors_slice(
+        n, mut weights, is_perp.view_of(), init_mr.view_of(), maint_mr.view_of(), mr_floor, liq_floor,
+    )
+    if (mr_hit) {
+        notes.push("vagal_brake: clamped perp exposure for margin_ratio_floor")
+    } else if (liq_hit) {
+        notes.push("vagal_brake: clamped perp exposure for min_liq_buffer_pct")
     }
     scale
+}
+
+// Allocation-free Vagal Brake planner using pre-resolved venue arrays and caller-owned scratch buffers.
+// Writes Phase 1 (reduce_only) then Phase 3 (opens/resizes) intents into p_sym / p_side / p_qty.
+// Returns true if halted or kill_switch triggered.
+pub fn plan_rebalance_into(
+    n_syms: u64,
+    eq_in: f64,
+    peak_eq_in: f64,
+    already_halted: bool,
+    qtys: [f64],
+    marks: [f64],
+    raw_targets: [f64],
+    is_perp: [bool],
+    allow_short: [bool],
+    max_lev: [f64],
+    init_mr: [f64],
+    maint_mr: [f64],
+    lot_arr: [f64],
+    min_qty_arr: [f64],
+    min_not_arr: [f64],
+    risk: vagus_core.RiskConfig,
+    realized_ann_vol: f64,
+    mut cur_w: Vec<f64>,
+    mut governed: Vec<f64>,
+    mut post_p1_w: Vec<f64>,
+    mut final_w: Vec<f64>,
+    mut p_sym: Vec<u64>,
+    mut p_side: Vec<f64>,
+    mut p_qty: Vec<f64>,
+    mut p3_sym: Vec<u64>,
+    mut p3_side: Vec<f64>,
+    mut p3_qty: Vec<f64>,
+) -> bool {
+    let halt_frac = vagus_core.effective_halt_frac(risk)
+    let mr_floor = risk.margin_ratio_floor
+    let liq_floor = risk.min_liq_buffer_pct
+    let eq = vagus_core.max_f64(vagus_core.finite_or(eq_in, 0.0), 0.0)
+    let peak = vagus_core.max_f64(vagus_core.finite_or(peak_eq_in, eq), eq)
+    let dd = if (peak > 0.0) { vagus_core.clamp_f64((peak - eq) / peak, 0.0, 1.0) } else { 0.0 }
+    let kill_active = risk.kill_switch
+    let dd_halted = already_halted || (halt_frac > 0.0 && dd >= halt_frac - 1e-9)
+    let step_halted = kill_active || dd_halted
+
+    for i in 0u64..n_syms {
+        let px = marks[i]
+        cur_w[i] = if (eq > 0.0 && px > 0.0) { (qtys[i] * px) / eq } else { 0.0 }
+        governed[i] = 0.0
+        post_p1_w[i] = cur_w[i]
+    }
+
+    if (!step_halted) {
+        for i in 0u64..n_syms {
+            governed[i] = vagus_core.finite_or(raw_targets[i], 0.0)
+        }
+        if (risk.target_annual_vol_frac > 0.0 && realized_ann_vol > 1e-6 && vagus_core.is_finite(realized_ann_vol)) {
+            let vs = vagus_core.clamp_f64(risk.target_annual_vol_frac / realized_ann_vol, 0.0, 2.0)
+            if (vagus_core.abs_f64(vs - 1.0) > 1e-6) {
+                for i in 0u64..n_syms { governed[i] = governed[i] * vs }
+            }
+        }
+        if (halt_frac > risk.drawdown_throttle_start_frac && dd >= risk.drawdown_throttle_start_frac && risk.drawdown_throttle_start_frac > 0.0) {
+            let span = halt_frac - risk.drawdown_throttle_start_frac
+            let frac = vagus_core.clamp_f64((dd - risk.drawdown_throttle_start_frac) / span, 0.0, 1.0)
+            let ds = 1.0 - frac * (1.0 - risk.drawdown_throttle_min_scale)
+            for i in 0u64..n_syms { governed[i] = governed[i] * ds }
+        }
+        for i in 0u64..n_syms {
+            if (!allow_short[i] && governed[i] < 0.0) { governed[i] = 0.0 }
+            let sym_cap = vagus_core.min_f64(risk.max_symbol_weight_frac, max_lev[i])
+            if (sym_cap > 0.0 && vagus_core.abs_f64(governed[i]) > sym_cap) {
+                governed[i] = if (governed[i] >= 0.0) { sym_cap } else { -sym_cap }
+            }
+        }
+        let net_w = 0.0
+        for i in 0u64..n_syms { net_w += governed[i] }
+        let abs_net = vagus_core.abs_f64(net_w)
+        if (abs_net > risk.max_net_leverage + 1e-12 && abs_net > 1e-12) {
+            if (risk.max_net_leverage <= 1e-12) {
+                let pos_s = 0.0
+                let neg_s = 0.0
+                for i in 0u64..n_syms {
+                    if (governed[i] > 0.0) { pos_s += governed[i] } else { neg_s += -governed[i] }
+                }
+                let bal = vagus_core.min_f64(pos_s, neg_s)
+                for i in 0u64..n_syms {
+                    if (governed[i] > 0.0 && pos_s > 0.0) { governed[i] = governed[i] * (bal / pos_s) }
+                    else if (governed[i] < 0.0 && neg_s > 0.0) { governed[i] = governed[i] * (bal / neg_s) }
+                }
+            } else {
+                let ns = risk.max_net_leverage / abs_net
+                for i in 0u64..n_syms { governed[i] = governed[i] * ns }
+            }
+        }
+        let gross_w = 0.0
+        for i in 0u64..n_syms { gross_w += vagus_core.abs_f64(governed[i]) }
+        if (risk.max_gross_leverage > 0.0 && gross_w > risk.max_gross_leverage + 1e-12) {
+            let gs = risk.max_gross_leverage / gross_w
+            for i in 0u64..n_syms { governed[i] = governed[i] * gs }
+        }
+        let _ = clamp_perp_floors_slice(n_syms, mut governed, is_perp, init_mr, maint_mr, mr_floor, liq_floor)
+        if (risk.max_turnover_frac_per_bar > 0.0) {
+            let turn = 0.0
+            for i in 0u64..n_syms { turn += vagus_core.abs_f64(governed[i] - cur_w[i]) }
+            if (turn > risk.max_turnover_frac_per_bar + 1e-12) {
+                let ts = risk.max_turnover_frac_per_bar / turn
+                for i in 0u64..n_syms { governed[i] = cur_w[i] + (governed[i] - cur_w[i]) * ts }
+            }
+        }
+    }
+
+    // Phase 1 reduce-only.
+    for i in 0u64..n_syms {
+        let px = marks[i]
+        if (px <= 0.0 || eq <= 0.0) { continue }
+        let cq = qtys[i]
+        let cw = cur_w[i]
+        let tw = governed[i]
+        let dw = tw - cw
+        if (!step_halted && risk.drift_deadband_pct > 0.0 && vagus_core.abs_f64(dw) < risk.drift_deadband_pct) {
+            continue
+        }
+        let is_trim = (cw > 0.0 && tw >= 0.0 && tw < cw) || (cw < 0.0 && tw <= 0.0 && tw > cw)
+        let is_flip = (cw > 0.0 && tw < 0.0) || (cw < 0.0 && tw > 0.0)
+        let needs_reduce = (vagus_core.abs_f64(cw) > 1e-12) && (step_halted || is_trim || is_flip)
+        if (needs_reduce) {
+            let rtq = if (step_halted || is_flip) { 0.0 } else { (tw * eq) / px }
+            let raw_rq = vagus_core.abs_f64(cq - rtq)
+            let qr = vagus_core.floor_to_step(raw_rq, lot_arr[i])
+            let abs_cq = vagus_core.abs_f64(cq)
+            if (step_halted && qr <= 0.0 && abs_cq > 0.0) { qr = abs_cq }
+            if (qr > abs_cq) { qr = abs_cq }
+            let est_not = qr * px
+            if (qr <= 0.0) { continue }
+            if (!step_halted && (qr < min_qty_arr[i] || est_not < min_not_arr[i])) { continue }
+            let side_s = if (cq > 0.0) { -1.0 } else { 1.0 }
+            let post_q = if (cq > 0.0) { cq - qr } else { cq + qr }
+            post_p1_w[i] = (post_q * px) / eq
+            p_sym.push(i)
+            p_side.push(side_s)
+            p_qty.push(qr)
+        }
+    }
+
+    // Phase 2 projected MR/liq recheck.
+    let p3_allowed = !step_halted
+    if (!step_halted && (mr_floor > 0.0 || liq_floor > 0.0)) {
+        let u_m = 0.0
+        let m_m = 0.0
+        let gp = 0.0
+        for i in 0u64..n_syms {
+            if (is_perp[i]) {
+                let an = vagus_core.abs_f64(post_p1_w[i] * eq)
+                gp += an
+                u_m += an * init_mr[i]
+                m_m += an * maint_mr[i]
+            }
+        }
+        let p2_mr = if (eq > 0.0) { vagus_core.clamp_f64((eq - u_m) / eq, 0.0, 1.0) } else { 0.0 }
+        let p2_liq = if (gp <= 1e-12) { 1.0 } else if (eq <= m_m) { 0.0 } else { vagus_core.clamp_f64((eq - m_m) / gp, 0.0, 1.0) }
+        if (mr_floor > 0.0 && p2_mr < mr_floor - 1e-9) { p3_allowed = false }
+        if (liq_floor > 0.0 && p2_liq < liq_floor - 1e-9) { p3_allowed = false }
+    }
+
+    // Phase 3 opens/resizes.
+    if (p3_allowed && eq > 0.0) {
+        for i in 0u64..n_syms {
+            final_w[i] = post_p1_w[i]
+            let cw = post_p1_w[i]
+            let tw = governed[i]
+            if ((vagus_core.abs_f64(tw) > vagus_core.abs_f64(cw) + 1e-12) && (tw * cw >= -1e-12)) {
+                final_w[i] = tw
+            }
+        }
+        let _ = clamp_perp_floors_slice(n_syms, mut final_w, is_perp, init_mr, maint_mr, mr_floor, liq_floor)
+        p3_sym.clear()
+        p3_side.clear()
+        p3_qty.clear()
+        for i in 0u64..n_syms {
+            let px = marks[i]
+            if (px <= 0.0) { continue }
+            let cw = post_p1_w[i]
+            let tw = final_w[i]
+            let dw = tw - cw
+            if (!((vagus_core.abs_f64(tw) > vagus_core.abs_f64(cw) + 1e-12) && (tw * cw >= -1e-12))) { continue }
+            if (risk.drift_deadband_pct > 0.0 && vagus_core.abs_f64(dw) < risk.drift_deadband_pct) { continue }
+            let raw_q = vagus_core.abs_f64((dw * eq) / px)
+            let qr = vagus_core.floor_to_step(raw_q, lot_arr[i])
+            let est_not = qr * px
+            if (qr <= 0.0 || qr < min_qty_arr[i] || est_not < min_not_arr[i]) { continue }
+            p3_sym.push(i)
+            p3_side.push(if (dw > 0.0) { 1.0 } else { -1.0 })
+            p3_qty.push(qr)
+        }
+        for j in 0u64..p3_sym.len() {
+            p_sym.push(p3_sym[j])
+            p_side.push(p3_side[j])
+            p_qty.push(p3_qty[j])
+        }
+    }
+
+    step_halted
 }
 
 pub fn plan_rebalance(

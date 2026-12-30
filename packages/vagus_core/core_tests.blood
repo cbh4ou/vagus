@@ -166,6 +166,41 @@ test "parse_ohlcv_csv multi-symbol dates and malformed refusal" {
     assert (try parse_ohlcv_csv("", "X", "1d")).is_err()
 }
 
+test "json aliases on VenueRules and RiskConfig decode seamlessly" {
+    let vr_raw = "{\"symbol\":\"BTC-PERP\",\"venue\":\"perp_sim\",\"asset_class\":\"crypto_perp\",\"allow_short\":true,\"tick_size\":0.1,\"lot_size\":0.001,\"min_qty\":0.001,\"min_notional\":10.0,\"maker_fee_bps\":2.0,\"taker_fee_bps\":5.0,\"max_leverage\":5.0,\"funding_interval_hours\":8,\"maintenance_margin_rate\":0.075}"
+    let vr = decode_venue_rules(vr_raw)?
+    assert approx_eq(vr.maint_margin_rate, 0.075, 1e-12)
+
+    let rc_raw = "{\"max_gross_leverage\":1.5,\"max_net_leverage\":1.0,\"max_symbol_weight_frac\":0.35,\"max_sleeve_weight_frac\":0.65,\"target_annual_vol_frac\":0.15,\"vol_lookback_bars\":20,\"max_drawdown_halt_frac\":0.2,\"drawdown_throttle_start_frac\":0.1,\"drawdown_throttle_min_scale\":0.25,\"max_turnover_frac_per_bar\":0.5,\"min_trade_notional\":100.0,\"min_liq_buffer_frac\":0.22,\"drift_deadband_frac\":0.03}"
+    let rc = decode_risk_config(rc_raw)?
+    assert approx_eq(rc.min_liq_buffer_pct, 0.22, 1e-12)
+    assert approx_eq(rc.drift_deadband_pct, 0.03, 1e-12)
+    assert VAGUS_VERSION == "0.3.0"
+}
+
+test "civil date roundtrip and shared math helpers" {
+    let dates: Vec<(i64, u64, u64)> = [
+        (1970, 1, 1),
+        (1969, 12, 31),
+        (2000, 2, 29),
+        (2024, 2, 29),
+        (2026, 12, 29),
+    ]
+    for (y, m, d) in dates {
+        let z = days_from_civil(y, m.to_i64(), d.to_i64())
+        let (y2, m2, d2) = civil_from_days(z)
+        assert y2 == y && m2 == m && d2 == d
+    }
+    let xs: Vec<f64> = [3.5, -1.2, 0.0, 9.9, -4.4, 2.1]
+    let asc = sort_f64_asc(xs.view_of())
+    let desc = sort_f64_desc(xs.view_of())
+    assert approx_eq(asc[0], -4.4, 1e-12) && approx_eq(asc[5], 9.9, 1e-12)
+    assert approx_eq(desc[0], 9.9, 1e-12) && approx_eq(desc[5], -4.4, 1e-12)
+    let syms: Vec<str> = ["SPY", "QQQ", "GLD"]
+    assert find_str_idx(syms.view_of(), "QQQ") == .Some(1)
+    assert find_str_idx(syms.view_of(), "TLT").is_none()
+}
+
 test "resample_bars 1d to 1w ISO weeks and align_htf_causal zero look-ahead" {
     // 2024-01-01 is Monday (1704067200s); build 10 daily bars spanning 2 ISO weeks.
     let mon_s: i64 = 1704067200
