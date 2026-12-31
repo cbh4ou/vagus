@@ -145,6 +145,7 @@ precision highp float;
 uniform sampler2D u_tex;
 uniform vec2 u_res;
 uniform vec2 u_tex_size;
+uniform vec4 u_plot_rect;
 uniform float u_time;
 uniform vec2 u_pointer;
 uniform float u_ptr_act;
@@ -174,11 +175,10 @@ vec4 sampleSmooth(vec2 uv) {
 
 void main() {
   vec2 uv = gl_FragCoord.xy / u_res;
-  vec3 bg = mix(vec3(0.025, 0.036, 0.055), vec3(0.036, 0.054, 0.078), uv.y);
+  vec3 bg = mix(vec3(0.025, 0.036, 0.055), vec3(0.034, 0.050, 0.072), uv.y);
 
-  // Inner plot bounds matching HiDPI overlay padding
-  vec2 pad = vec2(0.035, 0.08);
-  vec2 puv = (uv - pad) / (1.0 - pad * 2.0);
+  // Inner plot bounds matching HiDPI overlay plot rect strictly
+  vec2 puv = (uv - u_plot_rect.xy) / max(u_plot_rect.zw, vec2(1e-4));
   if (puv.x < 0.0 || puv.x > 1.0 || puv.y < 0.0 || puv.y > 1.0) {
     fragColor = vec4(bg, 1.0);
     return;
@@ -208,8 +208,8 @@ void main() {
   }
 
   // Vignette
-  vec2 vc = uv - 0.5;
-  col *= clamp(1.0 - dot(vc, vc) * 0.36, 0.78, 1.0);
+  vec2 vc = puv - 0.5;
+  col *= clamp(1.0 - dot(vc, vc) * 0.28, 0.82, 1.0);
   fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
 }`;
 
@@ -218,6 +218,7 @@ precision highp float;
 uniform sampler2D u_tex;
 uniform vec2 u_res;
 uniform vec2 u_tex_size;
+uniform vec4 u_plot_rect;
 uniform float u_time;
 uniform vec2 u_pointer;
 uniform float u_ptr_act;
@@ -248,29 +249,25 @@ void main() {
   vec2 uv = gl_FragCoord.xy / u_res;
   vec3 bg = mix(vec3(0.025, 0.036, 0.052), vec3(0.034, 0.048, 0.068), uv.y);
 
-  vec2 d = sampleSmooth(uv);
+  // Strictly clip ambient liquidity field to inner plot rectangle so zero blur bleeds behind axes/header
+  vec2 puv = (uv - u_plot_rect.xy) / max(u_plot_rect.zw, vec2(1e-4));
+  if (puv.x < 0.0 || puv.x > 1.0 || puv.y < 0.0 || puv.y > 1.0) {
+    fragColor = vec4(bg, 1.0);
+    return;
+  }
+
+  vec2 d = sampleSmooth(puv);
   float bid = d.r;
   float ask = d.g;
-  float pulse = 0.94 + 0.06 * sin(u_time * 1.8 - uv.x * 6.0);
+  float pulse = 0.94 + 0.06 * sin(u_time * 1.8 - puv.x * 6.0);
 
   vec3 bidCol = mix(vec3(0.04, 0.22, 0.26), vec3(0.18, 0.84, 0.77), clamp(bid * 1.15, 0.0, 1.0));
   vec3 askCol = mix(vec3(0.24, 0.06, 0.08), vec3(0.94, 0.36, 0.36), clamp(ask * 1.15, 0.0, 1.0));
 
   vec3 col = bg;
-  col = mix(col, bidCol * pulse, clamp(bid * 0.92, 0.0, 0.95));
-  col = mix(col, askCol * pulse, clamp(ask * 0.92, 0.0, 0.95));
+  col = mix(col, bidCol * pulse, clamp(bid * 0.16, 0.0, 0.20));
+  col = mix(col, askCol * pulse, clamp(ask * 0.16, 0.0, 0.20));
 
-  // Crisp liquidity-wall contour ridges via fwidth()
-  float bLv = bid * 5.0;
-  float bIso = (1.0 - min(abs(fract(bLv - 0.5) - 0.5) / max(fwidth(bLv), 1e-4), 1.0)) * smoothstep(0.18, 0.55, bid);
-  float aLv = ask * 5.0;
-  float aIso = (1.0 - min(abs(fract(aLv - 0.5) - 0.5) / max(fwidth(aLv), 1e-4), 1.0)) * smoothstep(0.18, 0.55, ask);
-  col += vec3(0.28, 0.96, 0.89) * bIso * 0.26;
-  col += vec3(1.00, 0.52, 0.50) * aIso * 0.24;
-
-  // Vignette
-  vec2 vc = uv - 0.5;
-  col *= clamp(1.0 - dot(vc, vc) * 0.34, 0.80, 1.0);
   fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
 }`;
 
@@ -364,14 +361,15 @@ export class BloodFieldCanvas {
     this.params = {
       mode: "mcpt_density",
       phase: 0.0,
-      yaw: 0.78,
-      pitch: 0.56,
+      yaw: -0.74,
+      pitch: 0.48,
       spot: 100.0,
       rate: 0.0425,
       base_vol: 0.24,
       skew: -0.18,
       smile: 0.65,
-      metric: "gamma",
+      term_slope: 0.03,
+      metric: "iv",
       sharpe: 1.65,
       vol: 0.22,
       n_paths: 140,
@@ -402,6 +400,8 @@ export class BloodFieldCanvas {
     this.running = false;
     this.rafId = null;
     this.lastTs = 0;
+    this.baseYaw = this.params.yaw;
+    this.userOrbited = false;
     this.velYaw = 0;
     this.dragging = false;
     this.dragX = 0;
@@ -516,7 +516,9 @@ export class BloodFieldCanvas {
         const dy = e.clientY - this.dragY;
         this.dragX = e.clientX;
         this.dragY = e.clientY;
+        this.userOrbited = true;
         this.params.yaw += dx * 0.01;
+        this.baseYaw = this.params.yaw;
         this.velYaw = dx * 0.004;
         this.params.pitch = Math.max(0.24, Math.min(1.18, this.params.pitch + dy * 0.0075));
         this._draw(performance.now());
@@ -586,7 +588,7 @@ export class BloodFieldCanvas {
   _dataKey() {
     const p = this.params;
     if (p.mode === "vol_surface") {
-      return `vs|${p.metric}|${p.spot.toFixed(1)}|${p.rate.toFixed(3)}|${p.base_vol.toFixed(3)}|${p.skew.toFixed(3)}|${p.smile.toFixed(2)}`;
+      return `vs|${p.metric}|${p.spot.toFixed(1)}|${p.rate.toFixed(3)}|${p.base_vol.toFixed(3)}|${p.skew.toFixed(3)}|${p.smile.toFixed(2)}|${(p.term_slope ?? 0.03).toFixed(3)}`;
     }
     if (p.mode === "lob_heat") {
       return `lob|${Math.round(p.lat_us)}|${p.queue_power.toFixed(2)}|${p.seed}`;
@@ -716,6 +718,26 @@ export class BloodFieldCanvas {
     }
   }
 
+  _mcptPlotRect() {
+    const W = this.cssW, H = this.cssH;
+    const compact = W < 460;
+    const pl = compact ? 44 : 54;
+    const pr = 12;
+    const pt = compact ? 36 : 26;
+    const pb = 22;
+    return { pl, pr, pt, pb, pw: Math.max(80, W - pl - pr), ph: Math.max(60, H - pt - pb), compact };
+  }
+
+  _lobPlotRect() {
+    const W = this.cssW, H = this.cssH;
+    const compact = W < 460;
+    const pl = compact ? 64 : 70;
+    const pr = compact ? 44 : 60;
+    const pt = compact ? 42 : 28;
+    const pb = 24;
+    return { pl, pr, pt, pb, pw: Math.max(80, W - pl - pr), ph: Math.max(60, H - pt - pb), compact };
+  }
+
   _drawOverlayMcpt(data, now) {
     const ctx = this.octx;
     if (!ctx) return;
@@ -723,27 +745,61 @@ export class BloodFieldCanvas {
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.clearRect(0, 0, W, H);
 
-    const padX = W * 0.035;
-    const padY = H * 0.08;
-    const pw = W - padX * 2;
-    const ph = H - padY * 2;
+    const { pl, pr, pt, pb, pw, ph, compact } = this._mcptPlotRect();
     const n = data.gold.length;
-    const xAt = (i) => padX + (i / (n - 1)) * pw;
-    const yAt = (v) => padY + (1 - v) * ph;
+    const xAt = (i) => pl + (i / (n - 1)) * (pw - 8);
+    const yAt = (v) => pt + (1 - v) * ph;
 
     // Subtle crisp coordinate grid
     ctx.strokeStyle = "rgba(120, 148, 174, 0.09)";
     ctx.lineWidth = 1;
     ctx.beginPath();
-    for (let k = 0; k <= 6; k += 1) {
-      const gx = Math.round(padX + (k / 6) * pw) + 0.5;
-      ctx.moveTo(gx, padY); ctx.lineTo(gx, padY + ph);
+    for (let k = 0; k <= 4; k += 1) {
+      const gx = Math.round(pl + (k / 4) * pw) + 0.5;
+      ctx.moveTo(gx, pt); ctx.lineTo(gx, pt + ph);
     }
     for (let k = 0; k <= 4; k += 1) {
-      const gy = Math.round(padY + (k / 4) * ph) + 0.5;
-      ctx.moveTo(padX, gy); ctx.lineTo(padX + pw, gy);
+      const gy = Math.round(pt + (k / 4) * ph) + 0.5;
+      ctx.moveTo(pl, gy); ctx.lineTo(pl + pw, gy);
     }
     ctx.stroke();
+
+    // Plot border
+    ctx.strokeStyle = "rgba(120, 148, 174, 0.22)";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(pl + 0.5, pt + 0.5, pw, ph);
+
+    // Y-axis ticks (log-scaled equity; "log" moved to header legend so zero overlap with top tick)
+    if (data.eqLo && data.eqHi) {
+      ctx.font = '500 9.5px "JetBrains Mono", ui-monospace, monospace';
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      const fmtEq = (v) => v >= 1e6 ? `$${(v / 1e6).toFixed(2)}M` : v >= 1000 ? `$${Math.round(v / 1000)}k` : `$${Math.round(v)}`;
+      const eqMid = Math.sqrt(data.eqLo * data.eqHi);
+      for (const [f, val] of [[0, data.eqLo], [0.5, eqMid], [1, data.eqHi]]) {
+        ctx.fillStyle = "rgba(148, 170, 190, 0.80)";
+        ctx.fillText(fmtEq(val), pl - 6, yAt(f));
+      }
+    }
+
+    // X-axis year ticks
+    if (data.dateStart && data.dateEnd) {
+      ctx.font = '500 9px "JetBrains Mono", ui-monospace, monospace';
+      ctx.textBaseline = "top";
+      ctx.fillStyle = "rgba(140, 162, 182, 0.72)";
+      ctx.textAlign = "left";
+      ctx.fillText(data.dateStart, pl, pt + ph + 5);
+      ctx.textAlign = "center";
+      ctx.fillText(data.dateMid || "", pl + pw / 2, pt + ph + 5);
+      ctx.textAlign = "right";
+      ctx.fillText(data.dateEnd, pl + pw, pt + ph + 5);
+    }
+
+    // Clip curves to inner plot frame
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(pl + 1, pt + 1, pw - 2, ph - 2);
+    ctx.clip();
 
     // Dashed zero-return baseline
     const y0 = yAt(data.y0 ?? 0.34);
@@ -752,7 +808,7 @@ export class BloodFieldCanvas {
     ctx.strokeStyle = "rgba(160, 185, 206, 0.28)";
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(padX, y0); ctx.lineTo(padX + pw, y0);
+    ctx.moveTo(pl, y0); ctx.lineTo(pl + pw, y0);
     ctx.stroke();
     ctx.restore();
 
@@ -772,11 +828,11 @@ export class BloodFieldCanvas {
       ctx.stroke();
     }
 
-    // p10 / p90 quantile envelope
+    // p05 / p95 quantile envelope
     ctx.save();
     ctx.setLineDash([3, 3]);
     ctx.lineWidth = 1.1;
-    for (const [arr, alpha] of [[data.p90, 0.48], [data.p10, 0.36]]) {
+    for (const [arr, alpha] of [[data.p90, 0.52], [data.p10, 0.38]]) {
       ctx.strokeStyle = `rgba(46, 196, 182, ${alpha})`;
       ctx.beginPath();
       for (let i = 0; i < arr.length; i += 1) {
@@ -814,28 +870,61 @@ export class BloodFieldCanvas {
     const lastY = yAt(data.gold[data.gold.length - 1]);
     const pulse = this.reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(now * 0.004);
     ctx.beginPath();
-    ctx.arc(lastX, lastY, 5 + pulse * 5.5, 0, Math.PI * 2);
+    ctx.arc(lastX, lastY, 4.5 + pulse * 4.5, 0, Math.PI * 2);
     ctx.strokeStyle = `rgba(240, 190, 74, ${(0.52 - pulse * 0.36).toFixed(3)})`;
     ctx.lineWidth = 1.25;
     ctx.stroke();
 
     ctx.beginPath();
-    ctx.arc(lastX, lastY, 3.4, 0, Math.PI * 2);
+    ctx.arc(lastX, lastY, 3.2, 0, Math.PI * 2);
     ctx.fillStyle = "#ffe8a3";
     ctx.fill();
+    ctx.restore();
 
-    // Crisp restrained top-corner legend & real verdict caption
-    if (W >= 240) {
-      ctx.font = '500 10.5px "JetBrains Mono", ui-monospace, monospace';
-      if (W >= 500) {
-        ctx.textAlign = "left";
-        ctx.fillStyle = "rgba(182, 200, 216, 0.72)";
-        ctx.fillText(data.captionLeft || "Gold: Observed · Teal: Bar-Permuted Nulls", 12, 18);
-      }
+    // Color-coded legend + real verdict caption
+    const nPerms = data.nPerms || 150;
+    ctx.textBaseline = "alphabetic";
+    if (compact) {
+      ctx.font = '500 9.5px "JetBrains Mono", ui-monospace, monospace';
+      let lx = pl;
+      ctx.fillStyle = "#f5c85c";
+      ctx.fillRect(lx, 9, 10, 2.5);
+      ctx.textAlign = "left";
+      ctx.fillStyle = "rgba(242, 214, 136, 0.92)";
+      ctx.fillText("Obs", lx + 14, 13);
+      lx += 44;
+      ctx.fillStyle = "rgba(46, 196, 182, 0.50)";
+      ctx.fillRect(lx, 7, 8, 7);
+      ctx.strokeStyle = "rgba(46, 196, 182, 0.85)";
+      ctx.lineWidth = 0.8;
+      ctx.strokeRect(lx + 0.5, 7.5, 7, 6);
+      ctx.fillStyle = "rgba(164, 214, 210, 0.88)";
+      ctx.fillText(`${nPerms} Nulls (p05–p95) · log`, lx + 12, 13);
       if (data.captionRight) {
         ctx.textAlign = "right";
         ctx.fillStyle = data.passed === false ? "rgba(232, 93, 93, 0.95)" : "rgba(46, 196, 182, 0.95)";
-        ctx.fillText(data.captionRight, W - 12, 18);
+        ctx.fillText(data.captionRight, pl + pw, 28);
+      }
+    } else {
+      ctx.font = '500 10px "JetBrains Mono", ui-monospace, monospace';
+      let lx = pl;
+      ctx.fillStyle = "#f5c85c";
+      ctx.fillRect(lx, 12, 11, 2.5);
+      ctx.textAlign = "left";
+      ctx.fillStyle = "rgba(242, 214, 136, 0.92)";
+      ctx.fillText("Observed", lx + 15, 16);
+      lx += 74;
+      ctx.fillStyle = "rgba(46, 196, 182, 0.45)";
+      ctx.fillRect(lx, 9, 9, 8);
+      ctx.strokeStyle = "rgba(46, 196, 182, 0.85)";
+      ctx.lineWidth = 0.8;
+      ctx.strokeRect(lx + 0.5, 9.5, 8, 7);
+      ctx.fillStyle = "rgba(164, 214, 210, 0.86)";
+      ctx.fillText(`${nPerms} Nulls (p05–p95) · log`, lx + 13, 16);
+      if (data.captionRight) {
+        ctx.textAlign = "right";
+        ctx.fillStyle = data.passed === false ? "rgba(232, 93, 93, 0.95)" : "rgba(46, 196, 182, 0.95)";
+        ctx.fillText(data.captionRight, pl + pw, 16);
       }
     }
   }
@@ -847,97 +936,277 @@ export class BloodFieldCanvas {
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.clearRect(0, 0, W, H);
 
-    const n = data.micro.length;
-    const xAt = (i) => (i / (n - 1)) * W;
-    const yAt = (v) => (1 - v) * H;
+    const { pl, pr, pt, pb, pw, ph, compact } = this._lobPlotRect();
+    const n = (data.micro || []).length || 1;
+    const xAt = (i) => pl + (i / Math.max(1, n - 1)) * pw;
+    const yAt = (v) => pt + (1 - v) * ph;
+    const xAtT = (t) => pl + Math.max(0, Math.min(1, t)) * pw;
 
-    // Subtle crisp gridlines
-    ctx.strokeStyle = "rgba(120, 148, 174, 0.09)";
+    const pMin = Number(data.pMinPx ?? 99997.25);
+    const pMax = Number(data.pMaxPx ?? 100003.25);
+    const pSpan = Math.max(0.01, pMax - pMin);
+    const tickPx = Number(data.tickSize ?? 0.5);
+
+    // Dark backing panel inside plot frame for crisp LOBSTER-grade contrast
+    ctx.fillStyle = "rgba(6, 10, 15, 0.72)";
+    ctx.fillRect(pl, pt, pw, ph);
+
+    // Exact horizontal price tick gridlines & Y-axis labels (NEVER round .5 ticks!)
+    const firstTick = Math.ceil(pMin / tickPx) * tickPx;
+    ctx.font = `500 ${compact ? "8.5px" : "9.5px"} "JetBrains Mono", ui-monospace, monospace`;
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    let tIdx = 0;
+    for (let px = firstTick; px <= pMax + 1e-6; px += tickPx) {
+      const yn = (px - pMin) / pSpan;
+      const py = Math.round(yAt(yn)) + 0.5;
+      if (py < pt + 2 || py > pt + ph - 2) { tIdx += 1; continue; }
+      ctx.strokeStyle = tIdx % 2 === 0 ? "rgba(120, 148, 174, 0.14)" : "rgba(120, 148, 174, 0.05)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(pl, py); ctx.lineTo(pl + pw, py);
+      ctx.stroke();
+      if (tIdx % 2 === 0) {
+        ctx.fillStyle = "rgba(154, 174, 194, 0.80)";
+        const lbl = px.toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+        ctx.fillText(lbl, pl - 6, py);
+      }
+      tIdx += 1;
+    }
+
+    // Vertical time gridlines & X-axis ms timestamps (1.0 .. 5.0 ms inside 1.0..5.2 ms frame)
+    const tMinMs = Number(data.tMinMs ?? 1.0);
+    const tMaxMs = Number(data.tMaxMs ?? 5.2);
+    const timeTickVals = compact ? [1.0, 3.0, 5.0] : [1.0, 2.0, 3.0, 4.0, 5.0];
+    ctx.font = '500 9.5px "JetBrains Mono", ui-monospace, monospace';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    for (const ms of timeTickVals) {
+      const f = (ms - tMinMs) / Math.max(1e-6, tMaxMs - tMinMs);
+      if (f < -0.01 || f > 1.01) continue;
+      const gx = Math.round(pl + f * pw) + 0.5;
+      ctx.strokeStyle = "rgba(120, 148, 174, 0.09)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(gx, pt); ctx.lineTo(gx, pt + ph);
+      ctx.stroke();
+      ctx.fillStyle = "rgba(154, 174, 194, 0.74)";
+      const tLbl = compact ? `${Math.round(ms)}ms` : `${ms.toFixed(1)}ms`;
+      ctx.fillText(tLbl, gx, pt + ph + 5);
+    }
+
+    // Plot border
+    ctx.strokeStyle = "rgba(120, 148, 174, 0.28)";
     ctx.lineWidth = 1;
+    ctx.strokeRect(pl + 0.5, pt + 0.5, pw, ph);
+
+    // Clip ALL stepped book trajectories, trades, and pulsing fill halos strictly inside plot frame
+    ctx.save();
     ctx.beginPath();
-    for (let k = 1; k < 6; k += 1) {
-      const gx = Math.round((k / 6) * W) + 0.5;
-      ctx.moveTo(gx, 0); ctx.lineTo(gx, H);
-    }
-    for (let k = 1; k < 5; k += 1) {
-      const gy = Math.round((k / 5) * H) + 0.5;
-      ctx.moveTo(0, gy); ctx.lineTo(W, gy);
-    }
-    ctx.stroke();
+    ctx.rect(pl + 1, pt + 1, pw - 2, ph - 2);
+    ctx.clip();
 
-    // Right-edge live Depth-of-Book Volume Profile bars
-    const pBid = data.profile_bid || [];
-    const pAsk = data.profile_ask || [];
-    const bins = Math.max(pBid.length, pAsk.length);
-    const maxBarW = Math.min(54, W * 0.105);
-    const bh = H / Math.max(1, bins);
-    for (let i = 0; i < bins; i += 1) {
-      const yTop = H - (i + 1) * bh + 1;
-      const bw = Number(pBid[i] || 0) * maxBarW;
-      const aw = Number(pAsk[i] || 0) * maxBarW;
-      if (bw > 0.5) {
-        ctx.fillStyle = "rgba(46, 196, 182, 0.36)";
-        ctx.fillRect(W - bw - 1, yTop, bw, Math.max(1.5, bh - 2));
-      }
-      if (aw > 0.5) {
-        ctx.fillStyle = "rgba(232, 93, 93, 0.36)";
-        ctx.fillRect(W - aw - 1, yTop, aw, Math.max(1.5, bh - 2));
-      }
-    }
-
-    // Best Bid / Ask hairlines
-    ctx.lineJoin = "round";
-    ctx.lineCap = "round";
-    const drawCurve = (arr, color, lw) => {
+    const drawStepped = (arr, color, lw, dashed = false) => {
+      if (!arr || arr.length < 2) return;
+      ctx.save();
+      if (dashed) ctx.setLineDash([3, 3]);
       ctx.strokeStyle = color;
       ctx.lineWidth = lw;
       ctx.beginPath();
-      for (let i = 0; i < arr.length; i += 1) {
-        const px = xAt(i), py = yAt(arr[i]);
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
+      let prevY = yAt(arr[0]);
+      ctx.moveTo(xAt(0), prevY);
+      for (let i = 1; i < arr.length; i += 1) {
+        const px = xAt(i);
+        const py = yAt(arr[i]);
+        ctx.lineTo(px, prevY);
+        ctx.lineTo(px, py);
+        prevY = py;
       }
       ctx.stroke();
+      ctx.restore();
     };
-    drawCurve(data.bid1, "rgba(46, 196, 182, 0.65)", 1.0);
-    drawCurve(data.ask1, "rgba(232, 93, 93, 0.65)", 1.0);
-    drawCurve(data.micro, "rgba(244, 247, 251, 0.25)", 4.2);
-    drawCurve(data.micro, "#f4f7fb", 1.55);
 
-    // Passive fill beacons with gentle expanding rings
-    const fills = data.fills || [];
-    for (let k = 0; k < fills.length; k += 1) {
-      const f = fills[k];
-      const fx = f.t * W;
-      const fy = yAt(f.y);
-      const phase = this.reducedMotion ? 0.35 : ((now * 0.001 + k * 0.27) % 1.0);
-      ctx.beginPath();
-      ctx.arc(fx, fy, 4 + phase * 9, 0, Math.PI * 2);
-      ctx.strokeStyle = `rgba(240, 190, 74, ${(0.55 * (1 - phase)).toFixed(3)})`;
-      ctx.lineWidth = 1.2;
-      ctx.stroke();
+    const drawDepthLevels = (levels, qtys, rgb) => {
+      if (!Array.isArray(levels) || !levels.length) return;
+      for (let lv = levels.length - 1; lv >= 1; lv -= 1) {
+        const arr = levels[lv];
+        const qArr = qtys?.[lv] || [];
+        const avgQ = qArr.length ? qArr.reduce((a, b) => a + b, 0) / qArr.length : 0.4;
+        const alpha = Math.max(0.14, Math.min(0.42, 0.14 + (1 - lv / levels.length) * 0.18 + avgQ * 0.08));
+        drawStepped(arr, `rgba(${rgb}, ${alpha.toFixed(3)})`, lv === 1 ? 1.05 : 0.8);
+      }
+      if (levels.length >= 2) {
+        const l0 = levels[0];
+        const lFar = levels[Math.min(2, levels.length - 1)];
+        ctx.fillStyle = `rgba(${rgb}, 0.08)`;
+        ctx.beginPath();
+        let py0 = yAt(l0[0]);
+        ctx.moveTo(xAt(0), py0);
+        for (let i = 1; i < l0.length; i += 1) {
+          const px = xAt(i), py = yAt(l0[i]);
+          ctx.lineTo(px, py0); ctx.lineTo(px, py); py0 = py;
+        }
+        for (let i = lFar.length - 1; i >= 0; i -= 1) {
+          ctx.lineTo(xAt(i), yAt(lFar[i]));
+        }
+        ctx.closePath();
+        ctx.fill();
+      }
+    };
 
+    if (data.askLevels && data.bidLevels) {
+      drawDepthLevels(data.askLevels, data.askQtys, "242, 100, 100");
+      drawDepthLevels(data.bidLevels, data.bidQtys, "46, 196, 182");
+    }
+
+    // Best Bid (L1) & Best Ask (L1) stepped solid trajectories
+    drawStepped(data.ask1, "#f26464", 1.85);
+    drawStepped(data.bid1, "#2ec4b6", 1.85);
+    // Stepped microprice hairline inside the spread
+    drawStepped(data.micro, "rgba(235, 244, 252, 0.62)", 1.0, true);
+
+    // Market tape executions (bright off-white aggressor trades matching legend)
+    for (const tr of data.marketTrades || []) {
+      const tx = xAtT(tr.t);
+      const ty = yAt(tr.y);
       ctx.beginPath();
-      ctx.arc(fx, fy, 2.9 + f.qty * 1.4, 0, Math.PI * 2);
-      ctx.fillStyle = f.side === "buy" ? "#ffe394" : "#f5ba4a";
+      ctx.arc(tx, ty, 2.5, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(235, 245, 250, 0.94)";
       ctx.fill();
       ctx.strokeStyle = "#07090d";
-      ctx.lineWidth = 1;
+      ctx.lineWidth = 0.9;
       ctx.stroke();
     }
 
-    // Crisp restrained top-corner caption from real L2 replay
-    if (W >= 240) {
-      ctx.font = '500 10.5px "JetBrains Mono", ui-monospace, monospace';
-      if (W >= 500) {
-        ctx.textAlign = "left";
-        ctx.fillStyle = "rgba(182, 200, 216, 0.76)";
-        ctx.fillText(data.captionLeft || "L2 Book Depth · White: Microprice · Gold: Fills", 12, 18);
+    // Strategy fills: Gold diamond (◆) = passive Maker (teal rim = Buy, coral rim = Sell), Amber circle (●) = Taker
+    const fills = data.fills || [];
+    for (let k = 0; k < fills.length; k += 1) {
+      const f = fills[k];
+      const fx = xAtT(f.t);
+      const fy = yAt(f.y);
+      const pulse = this.reducedMotion ? 0.35 : ((now * 0.001 + k * 0.23) % 1.0);
+      const isMaker = f.role !== "taker";
+      const isBuy = f.side === "buy";
+      ctx.beginPath();
+      ctx.arc(fx, fy, 4 + pulse * 7.5, 0, Math.PI * 2);
+      ctx.strokeStyle = isMaker
+        ? (isBuy ? `rgba(46, 196, 182, ${(0.58 * (1 - pulse)).toFixed(3)})` : `rgba(242, 100, 100, ${(0.58 * (1 - pulse)).toFixed(3)})`)
+        : `rgba(255, 148, 66, ${(0.56 * (1 - pulse)).toFixed(3)})`;
+      ctx.lineWidth = 1.25;
+      ctx.stroke();
+
+      if (isMaker) {
+        const r = 4.9;
+        ctx.beginPath();
+        ctx.moveTo(fx, fy - r);
+        ctx.lineTo(fx + r, fy);
+        ctx.lineTo(fx, fy + r);
+        ctx.lineTo(fx - r, fy);
+        ctx.closePath();
+        ctx.fillStyle = "#ffe394";
+        ctx.fill();
+        ctx.strokeStyle = isBuy ? "#2ec4b6" : "#f26464";
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+      } else {
+        ctx.beginPath();
+        ctx.arc(fx, fy, 3.9, 0, Math.PI * 2);
+        ctx.fillStyle = "#ff9442";
+        ctx.fill();
+        ctx.strokeStyle = "#07090d";
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
       }
+    }
+    ctx.restore();
+
+    // Right-edge Depth-of-Book Volume Profile aligned strictly to plot price Y-axis
+    const pBid = data.profile_bid || [];
+    const pAsk = data.profile_ask || [];
+    const bins = Math.max(pBid.length, pAsk.length);
+    const maxBarW = Math.max(14, pr - 12);
+    const bh = ph / Math.max(1, bins);
+    for (let i = 0; i < bins; i += 1) {
+      const yTop = pt + ph - (i + 1) * bh + 1;
+      const bw = Number(pBid[i] || 0) * maxBarW;
+      const aw = Number(pAsk[i] || 0) * maxBarW;
+      if (bw > 0.5) {
+        ctx.fillStyle = "rgba(46, 196, 182, 0.58)";
+        ctx.fillRect(pl + pw + 3, yTop, bw, Math.max(1.5, bh - 2));
+      }
+      if (aw > 0.5) {
+        ctx.fillStyle = "rgba(242, 100, 100, 0.58)";
+        ctx.fillRect(pl + pw + 3, yTop, aw, Math.max(1.5, bh - 2));
+      }
+    }
+    const maxD = Number(data.maxDepthQty || 0);
+    const depthColX = pl + pw + 6;
+    const depthCenterX = depthColX + maxBarW / 2;
+    ctx.font = `500 ${compact ? "8px" : "8.5px"} "JetBrains Mono", ui-monospace, monospace`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "alphabetic";
+    ctx.fillStyle = "rgba(154, 174, 194, 0.78)";
+    ctx.fillText("Depth", depthCenterX, compact ? 34 : 17);
+    if (maxD > 0) {
+      ctx.font = `500 ${compact ? "7.5px" : "8px"} "JetBrains Mono", ui-monospace, monospace`;
+      ctx.textAlign = "right";
+      ctx.textBaseline = "top";
+      ctx.fillStyle = "rgba(140, 162, 182, 0.72)";
+      ctx.fillText(`${maxD.toFixed(1)} BTC`, W - 4, pt + ph + 5);
+    }
+
+    // Color-coded legend helper (both desktop & mobile)
+    const drawLegend = (startX, yMid, mini) => {
+      ctx.font = `500 ${mini ? "8.5px" : "9.5px"} "JetBrains Mono", ui-monospace, monospace`;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      let lx = startX;
+      ctx.strokeStyle = "#f26464"; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(lx, yMid); ctx.lineTo(lx + 9, yMid); ctx.stroke();
+      ctx.fillStyle = "rgba(218, 232, 244, 0.86)";
+      ctx.fillText("Ask", lx + 12, yMid + 0.5);
+      lx += mini ? 33 : 36;
+      ctx.strokeStyle = "#2ec4b6"; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(lx, yMid); ctx.lineTo(lx + 9, yMid); ctx.stroke();
+      ctx.fillText("Bid", lx + 12, yMid + 0.5);
+      lx += mini ? 32 : 35;
+      ctx.save(); ctx.setLineDash([2, 2]); ctx.strokeStyle = "rgba(235, 244, 252, 0.75)"; ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.moveTo(lx, yMid); ctx.lineTo(lx + 9, yMid); ctx.stroke(); ctx.restore();
+      ctx.fillText("Micro", lx + 12, yMid + 0.5);
+      lx += mini ? 41 : 46;
+      const r = 3.2;
+      ctx.fillStyle = "#ffe394";
+      ctx.beginPath();
+      ctx.moveTo(lx + r, yMid - r); ctx.lineTo(lx + r * 2, yMid); ctx.lineTo(lx + r, yMid + r); ctx.lineTo(lx, yMid);
+      ctx.closePath(); ctx.fill();
+      ctx.fillText("Maker", lx + 9, yMid + 0.5);
+      lx += mini ? 41 : 46;
+      ctx.fillStyle = "#ff9442";
+      ctx.beginPath(); ctx.arc(lx + 3, yMid, 3, 0, Math.PI * 2); ctx.fill();
+      ctx.fillText("Taker", lx + 9, yMid + 0.5);
+      lx += mini ? 40 : 45;
+      ctx.fillStyle = "rgba(235, 245, 250, 0.94)";
+      ctx.beginPath(); ctx.arc(lx + 2.5, yMid, 2.3, 0, Math.PI * 2); ctx.fill();
+      ctx.fillText("Trade", lx + 8, yMid + 0.5);
+    };
+
+    if (compact) {
+      drawLegend(10, 12, true);
       if (data.captionRight) {
+        ctx.font = '500 9px "JetBrains Mono", ui-monospace, monospace';
         ctx.textAlign = "right";
-        ctx.fillStyle = "rgba(240, 190, 74, 0.92)";
-        ctx.fillText(data.captionRight, W - 12, 18);
+        ctx.textBaseline = "alphabetic";
+        ctx.fillStyle = "rgba(240, 190, 74, 0.94)";
+        ctx.fillText(data.captionRight, pl + pw - 4, 34);
+      }
+    } else {
+      drawLegend(pl, 14, false);
+      if (data.captionRight) {
+        ctx.font = '500 9.5px "JetBrains Mono", ui-monospace, monospace';
+        ctx.textAlign = "right";
+        ctx.textBaseline = "alphabetic";
+        ctx.fillStyle = "rgba(240, 190, 74, 0.94)";
+        ctx.fillText(data.captionRight, pl + pw - 8, 17);
       }
     }
   }
@@ -961,51 +1230,142 @@ export class BloodFieldCanvas {
     ctx.clearRect(0, 0, W, H);
     if (W < 260) return;
 
-    const metric = data.metric || "gamma";
+    const metric = data.metric || "iv";
     const lbl = metric.toUpperCase();
     const vmin = Number(data.vmin || 0);
     const vmax = Number(data.vmax || 0);
-    let rangeTxt;
-    if (metric === "iv") {
-      rangeTxt = `IV ${(vmin * 100).toFixed(1)}%–${(vmax * 100).toFixed(1)}%`;
-    } else if (metric === "theta") {
-      rangeTxt = `THETA ${vmin.toFixed(1)}..${vmax.toFixed(1)}/yr`;
-    } else if (metric === "gamma") {
-      rangeTxt = `GAMMA ${vmin.toFixed(4)}–${vmax.toFixed(4)}`;
-    } else {
-      rangeTxt = `${lbl} ${vmin.toFixed(2)}–${vmax.toFixed(2)}`;
-    }
+    const fmtVal = (v) => {
+      if (metric === "iv") return `${(v * 100).toFixed(1)}%`;
+      if (metric === "theta") return v.toFixed(1);
+      if (metric === "gamma") return v.toFixed(4);
+      return v.toFixed(2);
+    };
 
-    ctx.font = '500 10.5px "JetBrains Mono", ui-monospace, monospace';
-    ctx.textAlign = "right";
-    ctx.fillStyle = "rgba(218, 232, 244, 0.78)";
-    ctx.fillText(rangeTxt, W - 12, 18);
+    const rangeTxt = metric === "iv"
+      ? `IV ${fmtVal(vmin)}–${fmtVal(vmax)}`
+      : metric === "theta"
+        ? `THETA ${fmtVal(vmin)}..${fmtVal(vmax)}/yr`
+        : `${lbl} ${fmtVal(vmin)}–${fmtVal(vmax)}`;
 
-    if (W >= 500) {
-      ctx.textAlign = "left";
-      ctx.fillStyle = "rgba(154, 174, 194, 0.62)";
-      ctx.fillText("Black-Scholes · K/S 0.74–1.26 · T 22d–2.0y", 12, 18);
-    }
+    // 3D wireframe coordinate box, back walls, Z-axis ticks, and key SVI slices
+    if (mvp && data.z && data.nx && data.ny) {
+      const x0 = -0.975, x1 = 0.975, y0 = -0.825, y1 = 0.825, z0 = 0.0, z1 = 0.88;
+      const line3 = (a, b, stroke, lw = 1, dashed = false) => {
+        const pa = this._project3D(mvp, a[0], a[1], a[2]);
+        const pb = this._project3D(mvp, b[0], b[1], b[2]);
+        if (!pa || !pb) return;
+        ctx.save();
+        if (dashed) ctx.setLineDash([3, 3]);
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = lw;
+        ctx.beginPath();
+        ctx.moveTo(pa.x, pa.y); ctx.lineTo(pb.x, pb.y);
+        ctx.stroke();
+        ctx.restore();
+      };
 
-    // 3D-projected axis labels along the two front (camera-facing) floor edges (z = -0.18)
-    // K/S runs along x ∈ [-0.975, +0.975] at y = +0.98; Tenor T runs along y ∈ [-0.825, +0.825] at x = +1.10.
-    if (mvp) {
-      const labels = [
-        { pos: [-0.92,  1.00, -0.18], text: "0.74 K/S", color: "rgba(182, 200, 216, 0.82)" },
-        { pos: [ 0.0,   1.02, -0.18], text: "ATM 1.00", color: "rgba(46, 196, 182, 0.94)" },
-        { pos: [ 0.90,  1.00, -0.18], text: "1.26",     color: "rgba(182, 200, 216, 0.82)" },
-        { pos: [ 1.12, -0.78, -0.18], text: "22d",      color: "rgba(240, 190, 74, 0.92)" },
-        { pos: [ 1.14,  0.0,  -0.18], text: "1.0y",     color: "rgba(182, 200, 216, 0.82)" },
-        { pos: [ 1.10,  0.74, -0.18], text: "2.0y",     color: "rgba(182, 200, 216, 0.82)" },
-      ];
-      ctx.font = '500 10px "JetBrains Mono", ui-monospace, monospace';
-      ctx.textAlign = "center";
+      // Subtle back-wall grid lines at z levels (far x0=0.74 Put & back y1=2.0y walls)
+      for (const f of [0, 0.333, 0.667, 1.0]) {
+        const gz = z0 + f * (z1 - z0);
+        const col = f === 0 ? "rgba(120, 148, 174, 0.36)" : "rgba(120, 148, 174, 0.14)";
+        line3([x0, y1, gz], [x1, y1, gz], col, 1);
+        line3([x0, y0, gz], [x0, y1, gz], col, 1);
+      }
+      // Vertical box pillars on back/left corners (x0,y0), (x0,y1), (x1,y1)
+      line3([x0, y0, z0], [x0, y0, z1], "rgba(154, 174, 194, 0.52)", 1.15);
+      line3([x0, y1, z0], [x0, y1, z1], "rgba(154, 174, 194, 0.38)", 1.0);
+      line3([x1, y1, z0], [x1, y1, z1], "rgba(154, 174, 194, 0.28)", 1.0);
+
+      // Front floor base frame (y0 = 22d front edge, x1 = 1.26 Call front-right edge)
+      line3([x0, y0, z0], [x1, y0, z0], "rgba(154, 174, 194, 0.36)", 1.0);
+      line3([x1, y0, z0], [x1, y1, z0], "rgba(154, 174, 194, 0.36)", 1.0);
+
+      // Highlighted 3D surface slices: ATM Term Structure (u=0.5) & Front 22d Smile (v=0)
+      const nx = data.nx, ny = data.ny, zArr = data.z;
+      const traceSlice = (pts, stroke, lw) => {
+        ctx.save();
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = lw;
+        ctx.lineJoin = "round";
+        ctx.beginPath();
+        let started = false;
+        for (const [px, py, pz] of pts) {
+          const p2 = this._project3D(mvp, px, py, pz);
+          if (!p2) continue;
+          if (!started) { ctx.moveTo(p2.x, p2.y); started = true; }
+          else ctx.lineTo(p2.x, p2.y);
+        }
+        ctx.stroke();
+        ctx.restore();
+      };
+      const atmPts = [];
+      const ci = Math.floor(nx / 2);
+      const xAtCi = (ci / (nx - 1) - 0.5) * 1.95;
+      for (let j = 0; j < ny; j += 1) {
+        const v = j / (ny - 1);
+        atmPts.push([xAtCi, (v - 0.5) * 1.65, zArr[j * nx + ci] * z1 + 0.008]);
+      }
+      const frontPts = [];
+      for (let i = 0; i < nx; i += 1) {
+        const u = i / (nx - 1);
+        frontPts.push([(u - 0.5) * 1.95, y0, zArr[i] * z1 + 0.008]);
+      }
+      // Draw Gold 22d smile first, then White ATM curve on top so it crests visibly to the peak
+      traceSlice(frontPts, "rgba(248, 206, 102, 0.94)", 1.95);
+      traceSlice(atmPts, "rgba(235, 250, 252, 0.92)", 1.85);
+      const apexZ = zArr[ci] * z1 + 0.008;
+      if (metric === "gamma") {
+        line3([xAtCi, y0, z0], [xAtCi, y0, apexZ], "rgba(235, 250, 252, 0.36)", 1, true);
+      }
+      const pApex = this._project3D(mvp, xAtCi, y0, apexZ);
+      if (pApex) {
+        ctx.beginPath();
+        ctx.arc(pApex.x, pApex.y, 3.0, 0, Math.PI * 2);
+        ctx.fillStyle = "#ffffff";
+        ctx.fill();
+        ctx.strokeStyle = "rgba(46, 196, 182, 0.95)";
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+      }
+
+      // Z-axis numeric ticks pinned along far-left (x0, y0, z) pillar right next to the 22d Put peak
+      const compactVol = W < 460;
+      ctx.font = `500 ${compactVol ? "8.5px" : "9.5px"} "JetBrains Mono", ui-monospace, monospace`;
+      ctx.textAlign = "right";
       ctx.textBaseline = "middle";
       ctx.lineJoin = "round";
+      for (const f of [0.0, 0.5, 1.0]) {
+        const p2 = this._project3D(mvp, x0 - 0.05, y0 - 0.05, z0 + f * (z1 - z0));
+        if (!p2 || p2.x < 40 || p2.x > W - 70 || p2.y < 24 || p2.y > H - 14) continue;
+        const txt = fmtVal(vmin + f * (vmax - vmin));
+        ctx.strokeStyle = "rgba(7, 9, 13, 0.92)";
+        ctx.lineWidth = 3;
+        ctx.strokeText(txt, p2.x - 4, p2.y);
+        ctx.fillStyle = f === 1.0 ? "rgba(248, 212, 108, 0.96)" : "rgba(196, 212, 226, 0.86)";
+        ctx.fillText(txt, p2.x - 4, p2.y);
+      }
+
+      // Front-facing floor axis labels: Moneyness (K/S) along y0 & Tenor (T) along x1
+      const labels = [
+        { pos: [-0.88, -1.04, -0.18], text: "0.74 Put",  color: "rgba(182, 200, 216, 0.86)" },
+        { pos: [ 0.0,  -1.06, -0.18], text: "ATM 1.00",  color: "rgba(46, 196, 182, 0.96)" },
+        { pos: [ 0.78, -1.06, -0.18], text: "1.26 Call", color: "rgba(182, 200, 216, 0.86)" },
+        { pos: [ 1.24, -0.78, -0.18], text: "22d",       color: "rgba(248, 206, 102, 0.96)" },
+        { pos: [ 1.19,  0.0,  -0.18], text: "1.0y",      color: "rgba(182, 200, 216, 0.84)" },
+        { pos: [ 1.16,  0.76, -0.18], text: "2.0y",      color: "rgba(182, 200, 216, 0.84)" },
+      ];
+      if (!compactVol) {
+        labels.push(
+          { pos: [ 0.0,  -1.36, -0.18], text: "Moneyness (K/S)", color: "rgba(140, 162, 182, 0.72)" },
+          { pos: [ 1.44,  0.0,  -0.18], text: "Tenor (T)",       color: "rgba(140, 162, 182, 0.72)" },
+        );
+      }
+      ctx.font = `500 ${compactVol ? "8.5px" : "9.5px"} "JetBrains Mono", ui-monospace, monospace`;
+      ctx.textAlign = "center";
       for (const item of labels) {
         const pt = this._project3D(mvp, item.pos[0], item.pos[1], item.pos[2]);
-        if (!pt || pt.x < 18 || pt.x > W - 18 || pt.y < 28 || pt.y > H - 10) continue;
-        ctx.strokeStyle = "rgba(7, 9, 13, 0.90)";
+        if (!pt || pt.x < 22 || pt.x > W - 56 || pt.y < 26 || pt.y > H - 8) continue;
+        ctx.strokeStyle = "rgba(7, 9, 13, 0.92)";
         ctx.lineWidth = 3;
         ctx.strokeText(item.text, pt.x, pt.y);
         ctx.fillStyle = item.color;
@@ -1013,6 +1373,52 @@ export class BloodFieldCanvas {
       }
       ctx.textBaseline = "alphabetic";
     }
+
+    // Compact vertical Colorbar on the far right (Obsidian -> Teal -> Gold) with midpoint tick
+    if (W >= 300) {
+      const cbW = 8;
+      const cbH = Math.min(116, H * 0.44);
+      const cbX = W - 18;
+      const cbY = Math.round((H - cbH) / 2) + 8;
+      const grad = ctx.createLinearGradient(0, cbY + cbH, 0, cbY);
+      grad.addColorStop(0.0, "rgb(12, 20, 30)");
+      grad.addColorStop(0.35, "rgb(16, 72, 82)");
+      grad.addColorStop(0.74, "rgb(46, 196, 182)");
+      grad.addColorStop(1.0, "rgb(245, 198, 82)");
+      ctx.fillStyle = grad;
+      ctx.fillRect(cbX, cbY, cbW, cbH);
+      ctx.strokeStyle = "rgba(182, 200, 216, 0.30)";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(cbX + 0.5, cbY + 0.5, cbW, cbH);
+
+      // Subtle midpoint tick
+      const midY = Math.round(cbY + cbH / 2) + 0.5;
+      ctx.strokeStyle = "rgba(220, 236, 248, 0.55)";
+      ctx.beginPath();
+      ctx.moveTo(cbX - 2, midY); ctx.lineTo(cbX + 1, midY);
+      ctx.stroke();
+
+      ctx.font = '500 8.5px "JetBrains Mono", ui-monospace, monospace';
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = "rgba(248, 212, 108, 0.92)";
+      ctx.fillText(fmtVal(vmax), cbX - 4, cbY + 2);
+      ctx.fillStyle = "rgba(176, 198, 216, 0.78)";
+      ctx.fillText(fmtVal((vmin + vmax) * 0.5), cbX - 4, midY);
+      ctx.fillStyle = "rgba(154, 174, 194, 0.80)";
+      ctx.fillText(fmtVal(vmin), cbX - 4, cbY + cbH - 2);
+      ctx.textBaseline = "alphabetic";
+    }
+
+    // Top-corner legend (White: ATM term structure · Gold: 22d smile) on BOTH desktop & mobile
+    ctx.textBaseline = "alphabetic";
+    ctx.font = `500 ${W < 500 ? "9px" : "10px"} "JetBrains Mono", ui-monospace, monospace`;
+    ctx.textAlign = "right";
+    ctx.fillStyle = "rgba(218, 232, 244, 0.86)";
+    ctx.fillText(rangeTxt, W - 12, 17);
+    ctx.textAlign = "left";
+    ctx.fillStyle = "rgba(248, 206, 102, 0.92)";
+    ctx.fillText(W < 500 ? "Gold: 22d · White: ATM" : "Gold: 22d Smile · White: ATM Term Structure", 12, 17);
   }
 
   _drawFallback2d(data, now) {
@@ -1043,12 +1449,12 @@ export class BloodFieldCanvas {
 
     if (data.mode === "vol_surface") {
       const aspect = this.canvas.width / Math.max(1, this.canvas.height);
-      const dist = 3.85;
+      const dist = 4.05;
       const ex = dist * Math.cos(this.params.pitch) * Math.cos(this.params.yaw);
       const ey = dist * Math.cos(this.params.pitch) * Math.sin(this.params.yaw);
       const ez = dist * Math.sin(this.params.pitch) + 0.25;
       const proj = mat4Perspective((40 * Math.PI) / 180, aspect, 0.1, 20.0);
-      const view = mat4LookAt([ex, ey, ez], [0, 0, 0.18], [0, 0, 1]);
+      const view = mat4LookAt([ex, ey, ez], [0, 0, 0.16], [0, 0, 1]);
       const mvp = mat4Mul(proj, view);
 
       gl.enable(gl.DEPTH_TEST);
@@ -1076,12 +1482,18 @@ export class BloodFieldCanvas {
 
       this._drawOverlayVol(data, mvp);
     } else if (data.mode === "mcpt_density") {
+      const r = this._mcptPlotRect();
+      const rx = r.pl / Math.max(1, this.cssW);
+      const ry = r.pb / Math.max(1, this.cssH);
+      const rw = r.pw / Math.max(1, this.cssW);
+      const rh = r.ph / Math.max(1, this.cssH);
       gl.disable(gl.DEPTH_TEST);
       gl.useProgram(this.mcptProg);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, this.mcptTex);
       gl.uniform2f(gl.getUniformLocation(this.mcptProg, "u_res"), this.canvas.width, this.canvas.height);
       gl.uniform2f(gl.getUniformLocation(this.mcptProg, "u_tex_size"), data.nx, data.ny);
+      gl.uniform4f(gl.getUniformLocation(this.mcptProg, "u_plot_rect"), rx, ry, rw, rh);
       gl.uniform1f(gl.getUniformLocation(this.mcptProg, "u_time"), this.reducedMotion ? 0.0 : now * 0.001);
       gl.uniform2f(gl.getUniformLocation(this.mcptProg, "u_pointer"), this.ptrX, this.ptrY);
       gl.uniform1f(gl.getUniformLocation(this.mcptProg, "u_ptr_act"), this.ptrActive);
@@ -1091,12 +1503,18 @@ export class BloodFieldCanvas {
 
       this._drawOverlayMcpt(data, now);
     } else if (data.mode === "lob_heat") {
+      const r = this._lobPlotRect();
+      const rx = r.pl / Math.max(1, this.cssW);
+      const ry = r.pb / Math.max(1, this.cssH);
+      const rw = r.pw / Math.max(1, this.cssW);
+      const rh = r.ph / Math.max(1, this.cssH);
       gl.disable(gl.DEPTH_TEST);
       gl.useProgram(this.lobProg);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, this.lobTex);
       gl.uniform2f(gl.getUniformLocation(this.lobProg, "u_res"), this.canvas.width, this.canvas.height);
       gl.uniform2f(gl.getUniformLocation(this.lobProg, "u_tex_size"), data.nx, data.ny);
+      gl.uniform4f(gl.getUniformLocation(this.lobProg, "u_plot_rect"), rx, ry, rw, rh);
       gl.uniform1f(gl.getUniformLocation(this.lobProg, "u_time"), this.reducedMotion ? 0.0 : now * 0.001);
       gl.uniform2f(gl.getUniformLocation(this.lobProg, "u_pointer"), this.ptrX, this.ptrY);
       gl.uniform1f(gl.getUniformLocation(this.lobProg, "u_ptr_act"), this.ptrActive);
@@ -1140,9 +1558,11 @@ export class BloodFieldCanvas {
       if (!this.dragging && this.params.mode === "vol_surface") {
         if (Math.abs(this.velYaw) > 0.0002) {
           this.params.yaw += this.velYaw;
+          this.baseYaw = this.params.yaw;
           this.velYaw *= 0.92;
-        } else {
-          this.params.yaw += dt * 0.14;
+        } else if (!this.userOrbited) {
+          // Gentle breathing sway keeps 22d smile & front tenor edge always facing viewer
+          this.params.yaw = this.baseYaw + Math.sin(now * 0.00055) * 0.14;
         }
       }
       this._draw(now);

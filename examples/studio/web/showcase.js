@@ -260,7 +260,39 @@ function resampleArray(arr, targetLen) {
   return out;
 }
 
-function buildMcptSceneFromEngine(mcpt, bands) {
+function datasetYearRange(ds) {
+  const bars = ds?.series?.[0]?.bars;
+  if (!Array.isArray(bars) || !bars.length) return { start: "2021", mid: "2023", end: "2026" };
+  const t0 = Number(bars[0]?.open_ts_ns ?? bars[0]?.ts_ns ?? 0);
+  const t1 = Number(bars[bars.length - 1]?.open_ts_ns ?? bars[bars.length - 1]?.ts_ns ?? 0);
+  if (!t0 || !t1) return { start: "2021", mid: "2023", end: "2026" };
+  const tm = (t0 + t1) / 2;
+  const yr = (ns) => String(new Date(ns / 1e6).getUTCFullYear());
+  return { start: yr(t0), mid: yr(tm), end: yr(t1) };
+}
+
+function computeMcptLogBounds(obsLog, p05Log, p95Log, samplesLog = []) {
+  let yLo = 0;
+  let yHi = 0;
+  for (const arr of [obsLog, p05Log, p95Log, ...samplesLog]) {
+    for (const v of arr) {
+      if (v < yLo) yLo = v;
+      if (v > yHi) yHi = v;
+    }
+  }
+  const spanRaw = Math.max(0.16, yHi - yLo);
+  yLo -= spanRaw * 0.09;
+  yHi += spanRaw * 0.14;
+  return { yLo, yHi, ySpan: Math.max(1e-6, yHi - yLo) };
+}
+
+function fmtEqTick(v) {
+  if (v >= 1e6) return `$${(v / 1e6).toFixed(2)}M`;
+  if (v >= 1000) return `$${Math.round(v / 1000)}k`;
+  return `$${Math.round(v)}`;
+}
+
+function buildMcptSceneFromEngine(mcpt, bands, ds = null) {
   const nx = 120;
   const ny = 64;
   const obsRaw = bands?.observed_curve || [];
@@ -274,18 +306,8 @@ function buildMcptSceneFromEngine(mcpt, bands) {
   const p95Log = toLog(bands.p95 || obsRaw);
   const samplesLog = (bands.sample_curves || []).map(toLog);
 
-  let yLo = 0;
-  let yHi = 0;
-  for (const arr of [obsLog, p05Log, p95Log, ...samplesLog]) {
-    for (const v of arr) {
-      if (v < yLo) yLo = v;
-      if (v > yHi) yHi = v;
-    }
-  }
-  const pad = Math.max(0.05, (yHi - yLo) * 0.08);
-  yLo -= pad;
-  yHi += pad;
-  const ySpan = Math.max(1e-6, yHi - yLo);
+  // Shared deterministic bounds with Case Study SVG (use obs/p05/p95 so identical strategies match exactly)
+  const { yLo, yHi, ySpan } = computeMcptLogBounds(obsLog, p05Log, p95Log);
   const normY = (v) => Math.max(0.01, Math.min(0.99, (v - yLo) / ySpan));
 
   // Build empirical density field from REAL bar-permuted null curves
@@ -333,13 +355,20 @@ function buildMcptSceneFromEngine(mcpt, bands) {
   const obsScore = Number(mcpt?.observed_score ?? 0);
   const pVal = Number(mcpt?.p_value ?? 1);
   const passed = Boolean(mcpt?.passed);
-  const nPerms = Number(mcpt?.permutations ?? 40);
+  const nPerms = Number(mcpt?.permutations ?? 150);
+  const yrs = datasetYearRange(ds);
 
   return {
     mode: "mcpt_density",
     nx,
     ny,
     y0: normY(0),
+    eqLo: eq0 * Math.exp(yLo),
+    eqHi: eq0 * Math.exp(yHi),
+    dateStart: yrs.start,
+    dateMid: yrs.mid,
+    dateEnd: yrs.end,
+    nPerms,
     dens,
     p10: p05Log.map(normY),
     p50: p50Log.map(normY),
@@ -347,9 +376,69 @@ function buildMcptSceneFromEngine(mcpt, bands) {
     gold: obsLog.map(normY),
     samples: samplesLog.slice(0, 18).map((p) => p.map(normY)),
     passed,
-    captionLeft: `Gold: Observed · Teal: ${nPerms} Bar-Permuted Nulls`,
     captionRight: `Sharpe ${obsScore.toFixed(2)} · p = ${pVal.toFixed(3)} · ${passed ? "PASS" : "FAIL"}`,
   };
+}
+
+const VOL_REGIMES = {
+  contango: { skew: -0.18, smile: 0.65, base_vol: 0.24, term_slope: 0.08 },
+  crash:    { skew: -0.34, smile: 0.90, base_vol: 0.42, term_slope: -0.20 },
+  fx_smile: { skew: 0.00,  smile: 0.95, base_vol: 0.14, term_slope: 0.03 },
+};
+
+const VOL_EXPLAINERS = {
+  iv:    "Maps implied volatility across strike (put skew / wing smile) and expiry (contango vs. crash backwardation).",
+  gamma: "Maps convexity / expiry pin risk — peaks sharply at short-dated 22d ATM (proportional to 1/√T).",
+  vega:  "Maps sensitivity to volatility shocks — peaks at longer maturities (proportional to √T).",
+  theta: "Maps annualized time decay — steepest negative bleed near short-dated ATM expiry.",
+  delta: "Maps directional hedge ratio (1.0 deep ITM → 0.0 OTM), steepest near expiry.",
+};
+
+function renderCaseStudyFanSvg(svgEl, bands, passed, dates = null) {
+  if (!svgEl || !bands?.observed_curve?.length) return;
+  const W = 560, H = 184, pl = 56, pr = 14, pt = 12, pb = 26;
+  const pw = W - pl - pr, ph = H - pt - pb;
+  const n = Math.min(120, bands.observed_curve.length);
+  const obs = resampleArray(bands.observed_curve, n);
+  const p05 = resampleArray(bands.p05 || bands.observed_curve, n);
+  const p50 = resampleArray(bands.p50 || bands.observed_curve, n);
+  const p95 = resampleArray(bands.p95 || bands.observed_curve, n);
+  const eq0 = Math.max(1e-9, obs[0]);
+  const toLog = (arr) => arr.map((v) => Math.log(Math.max(1e-9, v) / eq0));
+  const oL = toLog(obs), loL = toLog(p05), mL = toLog(p50), hiL = toLog(p95);
+
+  const { yLo, yHi, ySpan } = computeMcptLogBounds(oL, loL, hiL);
+  const xAt = (i) => pl + (i / (n - 1)) * (pw - 6);
+  const yAt = (v) => pt + (1 - (v - yLo) / ySpan) * ph;
+
+  const lineOf = (arr) => arr.map((v, i) => `${i === 0 ? "M" : "L"}${xAt(i).toFixed(1)},${yAt(v).toFixed(1)}`).join(" ");
+  const bandD = `${lineOf(hiL)} ${loL.map((v, i) => [v, i]).reverse().map(([v, i]) => `L${xAt(i).toFixed(1)},${yAt(v).toFixed(1)}`).join(" ")} Z`;
+  const grid = [0, 0.5, 1].map((f) => {
+    const y = pt + f * ph;
+    const eqVal = eq0 * Math.exp(yHi - f * ySpan);
+    const lbl = fmtEqTick(eqVal);
+    return `<line x1="${pl}" y1="${y.toFixed(1)}" x2="${W - pr}" y2="${y.toFixed(1)}" stroke="#16212c" stroke-width="1"/>
+      <text x="${pl - 7}" y="${(y + 4).toFixed(1)}" fill="#7c91a6" font-size="11.5" text-anchor="end" font-family="ui-monospace,monospace">${lbl}</text>`;
+  }).join("");
+  const yrs = dates || { start: "2021", mid: "2023", end: "2026" };
+  const xTicks = [
+    { x: pl, anchor: "start", lbl: yrs.start },
+    { x: pl + pw / 2, anchor: "middle", lbl: yrs.mid },
+    { x: W - pr, anchor: "end", lbl: yrs.end },
+  ].map((t) => `<text x="${t.x.toFixed(1)}" y="${H - 6}" fill="#7c91a6" font-size="11" text-anchor="${t.anchor}" font-family="ui-monospace,monospace">${t.lbl}</text>`).join("");
+  const y0 = yAt(0);
+  const lastX = xAt(n - 1), lastY = yAt(oL[n - 1]);
+  svgEl.innerHTML = `
+    ${grid}
+    ${xTicks}
+    <line x1="${pl}" y1="${y0.toFixed(1)}" x2="${W - pr}" y2="${y0.toFixed(1)}" stroke="#304356" stroke-dasharray="4 3"/>
+    <path d="${bandD}" fill="rgba(46,196,182,0.16)" stroke="none"/>
+    <path d="${lineOf(hiL)}" fill="none" stroke="rgba(46,196,182,0.52)" stroke-width="1" stroke-dasharray="3 3"/>
+    <path d="${lineOf(loL)}" fill="none" stroke="rgba(46,196,182,0.34)" stroke-width="1" stroke-dasharray="3 3"/>
+    <path d="${lineOf(mL)}" fill="none" stroke="rgba(46,196,182,0.72)" stroke-width="1.2"/>
+    <path d="${lineOf(oL)}" fill="none" stroke="#f5c85c" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+    <circle cx="${lastX.toFixed(1)}" cy="${lastY.toFixed(1)}" r="3.6" fill="${passed ? "#ffe394" : "#f26464"}" stroke="#07090d" stroke-width="1"/>
+  `;
 }
 
 function buildRealLobReplaySpec(queueModelStr, latUs, makerBps) {
@@ -358,55 +447,76 @@ function buildRealLobReplaySpec(queueModelStr, latUs, makerBps) {
     ? { PowerProb: { power: Number(queueModelStr.split(":")[1] || 2) } }
     : "RiskAdverse";
 
-  // Realistic 4.5 ms multi-level discrete tick tape across 12 price ticks ($0.50 tick around $100,000)
+  // Realistic 5.0 ms discrete multi-level tick tape ($0.50 tick around $100,000).
+  // Every level change uses explicit DepthSet { qty: 0 } clears before crossing so
+  // best_bid < best_ask at EVERY nanosecond and engine state matches plotted L1–L5 1:1.
   const events = [
-    // Initial book snapshot (t = 1.00 ms)
-    { exch_ts_ns: 1000000, local_ts_ns: 1000000, kind: "DepthSet", side: "Buy",  price_tick: 199995, qty: 2.6 },
-    { exch_ts_ns: 1000000, local_ts_ns: 1000000, kind: "DepthSet", side: "Buy",  price_tick: 199996, qty: 1.9 },
-    { exch_ts_ns: 1000000, local_ts_ns: 1000000, kind: "DepthSet", side: "Buy",  price_tick: 199997, qty: 3.1 },
-    { exch_ts_ns: 1000000, local_ts_ns: 1000000, kind: "DepthSet", side: "Buy",  price_tick: 199998, qty: 1.5 },
-    { exch_ts_ns: 1000000, local_ts_ns: 1000000, kind: "DepthSet", side: "Buy",  price_tick: 199999, qty: 0.9 },
-    { exch_ts_ns: 1000000, local_ts_ns: 1000000, kind: "DepthSet", side: "Buy",  price_tick: 200000, qty: 0.5 },
-    { exch_ts_ns: 1000000, local_ts_ns: 1000000, kind: "DepthSet", side: "Sell", price_tick: 200001, qty: 0.7 },
-    { exch_ts_ns: 1000000, local_ts_ns: 1000000, kind: "DepthSet", side: "Sell", price_tick: 200002, qty: 1.4 },
-    { exch_ts_ns: 1000000, local_ts_ns: 1000000, kind: "DepthSet", side: "Sell", price_tick: 200003, qty: 2.8 },
-    { exch_ts_ns: 1000000, local_ts_ns: 1000000, kind: "DepthSet", side: "Sell", price_tick: 200004, qty: 2.1 },
-    { exch_ts_ns: 1000000, local_ts_ns: 1000000, kind: "DepthSet", side: "Sell", price_tick: 200005, qty: 3.3 },
-    { exch_ts_ns: 1000000, local_ts_ns: 1000000, kind: "DepthSet", side: "Sell", price_tick: 200006, qty: 1.8 },
+    // t = 1.00 ms — Opening L1–L6 book ($99,997.5 .. $100,003.0)
+    { exch_ts_ns: 1000000, local_ts_ns: 1000000, kind: "DepthSet", side: "Buy",  price_tick: 199995, qty: 2.9 },
+    { exch_ts_ns: 1000000, local_ts_ns: 1000000, kind: "DepthSet", side: "Buy",  price_tick: 199996, qty: 2.1 },
+    { exch_ts_ns: 1000000, local_ts_ns: 1000000, kind: "DepthSet", side: "Buy",  price_tick: 199997, qty: 3.3 },
+    { exch_ts_ns: 1000000, local_ts_ns: 1000000, kind: "DepthSet", side: "Buy",  price_tick: 199998, qty: 1.7 },
+    { exch_ts_ns: 1000000, local_ts_ns: 1000000, kind: "DepthSet", side: "Buy",  price_tick: 199999, qty: 1.1 },
+    { exch_ts_ns: 1000000, local_ts_ns: 1000000, kind: "DepthSet", side: "Buy",  price_tick: 200000, qty: 0.45 },
+    { exch_ts_ns: 1000000, local_ts_ns: 1000000, kind: "DepthSet", side: "Sell", price_tick: 200001, qty: 0.55 },
+    { exch_ts_ns: 1000000, local_ts_ns: 1000000, kind: "DepthSet", side: "Sell", price_tick: 200002, qty: 1.5 },
+    { exch_ts_ns: 1000000, local_ts_ns: 1000000, kind: "DepthSet", side: "Sell", price_tick: 200003, qty: 2.9 },
+    { exch_ts_ns: 1000000, local_ts_ns: 1000000, kind: "DepthSet", side: "Sell", price_tick: 200004, qty: 2.2 },
+    { exch_ts_ns: 1000000, local_ts_ns: 1000000, kind: "DepthSet", side: "Sell", price_tick: 200005, qty: 3.4 },
+    { exch_ts_ns: 1000000, local_ts_ns: 1000000, kind: "DepthSet", side: "Sell", price_tick: 200006, qty: 1.9 },
 
-    // Sweep down & bid replenishment (1.4 - 2.1 ms)
-    { exch_ts_ns: 1380000, local_ts_ns: 1380000, kind: "Trade",    side: "Sell", price_tick: 200000, qty: 0.35 },
-    { exch_ts_ns: 1550000, local_ts_ns: 1550000, kind: "DepthSet", side: "Buy",  price_tick: 199999, qty: 1.6 },
-    { exch_ts_ns: 1750000, local_ts_ns: 1750000, kind: "Trade",    side: "Sell", price_tick: 200000, qty: 0.55 },
-    { exch_ts_ns: 1950000, local_ts_ns: 1950000, kind: "DepthSet", side: "Sell", price_tick: 200001, qty: 1.3 },
-    { exch_ts_ns: 2100000, local_ts_ns: 2100000, kind: "DepthSet", side: "Buy",  price_tick: 199998, qty: 2.4 },
+    // Wave 1 (1.20–1.95 ms): Seller sweep clears best bid 200000; ask steps down to 200000
+    { exch_ts_ns: 1220000, local_ts_ns: 1220000, kind: "Trade",    side: "Sell", price_tick: 200000, qty: 0.45 },
+    { exch_ts_ns: 1225000, local_ts_ns: 1225000, kind: "DepthSet", side: "Buy",  price_tick: 200000, qty: 0.0 },
+    { exch_ts_ns: 1380000, local_ts_ns: 1380000, kind: "DepthSet", side: "Sell", price_tick: 200001, qty: 1.4 },
+    { exch_ts_ns: 1520000, local_ts_ns: 1520000, kind: "Trade",    side: "Sell", price_tick: 199999, qty: 0.70 },
+    { exch_ts_ns: 1525000, local_ts_ns: 1525000, kind: "DepthSet", side: "Buy",  price_tick: 199999, qty: 0.40 },
+    { exch_ts_ns: 1620000, local_ts_ns: 1620000, kind: "DepthSet", side: "Sell", price_tick: 200000, qty: 0.80 },
+    { exch_ts_ns: 1740000, local_ts_ns: 1740000, kind: "Trade",    side: "Sell", price_tick: 199999, qty: 0.40 },
+    { exch_ts_ns: 1850000, local_ts_ns: 1850000, kind: "DepthSet", side: "Buy",  price_tick: 199998, qty: 2.6 },
+    { exch_ts_ns: 1940000, local_ts_ns: 1940000, kind: "DepthSet", side: "Buy",  price_tick: 199999, qty: 1.3 },
 
-    // Aggressive lift up (2.3 - 3.0 ms)
-    { exch_ts_ns: 2300000, local_ts_ns: 2300000, kind: "Trade",    side: "Buy",  price_tick: 200001, qty: 0.7 },
-    { exch_ts_ns: 2450000, local_ts_ns: 2450000, kind: "DepthSet", side: "Buy",  price_tick: 200001, qty: 0.8 },
-    { exch_ts_ns: 2650000, local_ts_ns: 2650000, kind: "DepthSet", side: "Sell", price_tick: 200002, qty: 0.9 },
-    { exch_ts_ns: 2800000, local_ts_ns: 2800000, kind: "Trade",    side: "Buy",  price_tick: 200002, qty: 0.85 },
-    { exch_ts_ns: 2950000, local_ts_ns: 2950000, kind: "DepthSet", side: "Sell", price_tick: 200003, qty: 3.4 },
-    { exch_ts_ns: 3050000, local_ts_ns: 3050000, kind: "DepthSet", side: "Buy",  price_tick: 200000, qty: 1.8 },
+    // Wave 2 (2.10–3.20 ms): Buy impulse lifts 200000, 200001, 200002; clears asks cleanly first
+    { exch_ts_ns: 2120000, local_ts_ns: 2120000, kind: "Trade",    side: "Buy",  price_tick: 200000, qty: 0.80 },
+    { exch_ts_ns: 2125000, local_ts_ns: 2125000, kind: "DepthSet", side: "Sell", price_tick: 200000, qty: 0.0 },
+    { exch_ts_ns: 2240000, local_ts_ns: 2240000, kind: "DepthSet", side: "Buy",  price_tick: 200000, qty: 1.0 },
+    { exch_ts_ns: 2380000, local_ts_ns: 2380000, kind: "Trade",    side: "Buy",  price_tick: 200001, qty: 1.40 },
+    { exch_ts_ns: 2385000, local_ts_ns: 2385000, kind: "DepthSet", side: "Sell", price_tick: 200001, qty: 0.0 },
+    { exch_ts_ns: 2480000, local_ts_ns: 2480000, kind: "DepthSet", side: "Buy",  price_tick: 200001, qty: 1.2 },
+    { exch_ts_ns: 2620000, local_ts_ns: 2620000, kind: "Trade",    side: "Buy",  price_tick: 200002, qty: 1.50 },
+    { exch_ts_ns: 2625000, local_ts_ns: 2625000, kind: "DepthSet", side: "Sell", price_tick: 200002, qty: 0.0 },
+    { exch_ts_ns: 2740000, local_ts_ns: 2740000, kind: "DepthSet", side: "Buy",  price_tick: 200002, qty: 0.9 },
+    { exch_ts_ns: 2880000, local_ts_ns: 2880000, kind: "DepthSet", side: "Sell", price_tick: 200003, qty: 2.2 },
+    { exch_ts_ns: 3020000, local_ts_ns: 3020000, kind: "DepthSet", side: "Sell", price_tick: 200004, qty: 3.1 },
+    { exch_ts_ns: 3160000, local_ts_ns: 3160000, kind: "Trade",    side: "Buy",  price_tick: 200003, qty: 0.75 },
 
-    // Second wave: seller push & rebalance (3.2 - 4.4 ms)
-    { exch_ts_ns: 3250000, local_ts_ns: 3250000, kind: "Trade",    side: "Sell", price_tick: 200001, qty: 0.6 },
-    { exch_ts_ns: 3450000, local_ts_ns: 3450000, kind: "DepthSet", side: "Sell", price_tick: 200001, qty: 1.5 },
-    { exch_ts_ns: 3650000, local_ts_ns: 3650000, kind: "DepthSet", side: "Buy",  price_tick: 199999, qty: 2.8 },
-    { exch_ts_ns: 3850000, local_ts_ns: 3850000, kind: "Trade",    side: "Sell", price_tick: 200000, qty: 0.9 },
-    { exch_ts_ns: 4050000, local_ts_ns: 4050000, kind: "DepthSet", side: "Buy",  price_tick: 199999, qty: 2.2 },
-    { exch_ts_ns: 4250000, local_ts_ns: 4250000, kind: "DepthSet", side: "Sell", price_tick: 200002, qty: 2.1 },
-    { exch_ts_ns: 4450000, local_ts_ns: 4450000, kind: "Trade",    side: "Buy",  price_tick: 200002, qty: 0.65 },
+    // Wave 3 (3.35–4.30 ms): Mean-reverting sell pressure clears 200002 & 200001 bids cleanly
+    { exch_ts_ns: 3360000, local_ts_ns: 3360000, kind: "Trade",    side: "Sell", price_tick: 200002, qty: 0.90 },
+    { exch_ts_ns: 3365000, local_ts_ns: 3365000, kind: "DepthSet", side: "Buy",  price_tick: 200002, qty: 0.0 },
+    { exch_ts_ns: 3500000, local_ts_ns: 3500000, kind: "DepthSet", side: "Sell", price_tick: 200002, qty: 1.6 },
+    { exch_ts_ns: 3650000, local_ts_ns: 3650000, kind: "Trade",    side: "Sell", price_tick: 200001, qty: 1.20 },
+    { exch_ts_ns: 3655000, local_ts_ns: 3655000, kind: "DepthSet", side: "Buy",  price_tick: 200001, qty: 0.0 },
+    { exch_ts_ns: 3800000, local_ts_ns: 3800000, kind: "DepthSet", side: "Sell", price_tick: 200001, qty: 1.2 },
+    { exch_ts_ns: 3940000, local_ts_ns: 3940000, kind: "DepthSet", side: "Buy",  price_tick: 200000, qty: 2.1 },
+    { exch_ts_ns: 4120000, local_ts_ns: 4120000, kind: "Trade",    side: "Sell", price_tick: 200000, qty: 0.85 },
+    { exch_ts_ns: 4280000, local_ts_ns: 4280000, kind: "DepthSet", side: "Buy",  price_tick: 199999, qty: 2.7 },
+
+    // Wave 4 (4.45–5.00 ms): Late replenishment & closing print
+    { exch_ts_ns: 4460000, local_ts_ns: 4460000, kind: "DepthSet", side: "Sell", price_tick: 200002, qty: 2.4 },
+    { exch_ts_ns: 4620000, local_ts_ns: 4620000, kind: "Trade",    side: "Buy",  price_tick: 200001, qty: 0.55 },
+    { exch_ts_ns: 4780000, local_ts_ns: 4780000, kind: "DepthSet", side: "Buy",  price_tick: 200000, qty: 1.8 },
+    { exch_ts_ns: 4920000, local_ts_ns: 4920000, kind: "Trade",    side: "Sell", price_tick: 200000, qty: 0.45 },
   ];
 
-  // Quote submissions tuned so latency (0..2000us) & queue priority visibly change fills
+  // Low-latency market maker captures passive bid/ask spreads on waves 1–3;
+  // high latency arrives late and pays taker fees/spread instead of capturing maker rebates.
   const actions = [
-    { local_ts_ns: 1050000, kind: "submit", order_id: 0, side: "Buy",  price_tick: 200000, qty: 0.35, tif: "Gtc" },
-    { local_ts_ns: 1600000, kind: "submit", order_id: 0, side: "Sell", price_tick: 200001, qty: 0.25, tif: "Gtc" },
-    { local_ts_ns: 2150000, kind: "submit", order_id: 0, side: "Sell", price_tick: 200002, qty: 0.35, tif: "Gtc" },
-    { local_ts_ns: 2900000, kind: "submit", order_id: 0, side: "Buy",  price_tick: 200001, qty: 0.20, tif: "Ioc" },
-    { local_ts_ns: 3300000, kind: "submit", order_id: 0, side: "Buy",  price_tick: 200000, qty: 0.30, tif: "Gtc" },
-    { local_ts_ns: 3900000, kind: "submit", order_id: 0, side: "Sell", price_tick: 200002, qty: 0.25, tif: "Gtc" },
+    { local_ts_ns: 1020000, kind: "submit", order_id: 0, side: "Buy",  price_tick: 200000, qty: 0.30, tif: "Gtc" },
+    { local_ts_ns: 1550000, kind: "submit", order_id: 0, side: "Buy",  price_tick: 199999, qty: 0.30, tif: "Gtc" },
+    { local_ts_ns: 2560000, kind: "submit", order_id: 0, side: "Sell", price_tick: 200002, qty: 0.35, tif: "Gtc" },
+    { local_ts_ns: 2700000, kind: "submit", order_id: 0, side: "Sell", price_tick: 200003, qty: 0.30, tif: "Gtc" },
+    { local_ts_ns: 3320000, kind: "submit", order_id: 0, side: "Buy",  price_tick: 200000, qty: 0.30, tif: "Gtc" },
+    { local_ts_ns: 3920000, kind: "submit", order_id: 0, side: "Sell", price_tick: 200001, qty: 0.25, tif: "Gtc" },
   ];
 
   return {
@@ -428,12 +538,15 @@ function buildRealLobReplaySpec(queueModelStr, latUs, makerBps) {
 function buildLobSceneFromReplay(req, res) {
   const nx = 144;
   const ny = 72;
+  const nLv = 5;
   const events = req.events || [];
+  const tickSize = Number(req.config?.tick_size || 0.5);
   const tMin = 1000000;
-  const tMax = 4500000;
+  const tMax = 5200000;
   const pMin = 199994.5;
-  const pMax = 200006.5;
+  const pMax = 200007.0;
   const pSpan = pMax - pMin;
+  const normP = (tick) => Math.max(0.01, Math.min(0.99, (tick - pMin) / pSpan));
 
   const bids = new Map();
   const asks = new Map();
@@ -442,6 +555,10 @@ function buildLobSceneFromReplay(req, res) {
   const micro = new Array(nx);
   const bid1 = new Array(nx);
   const ask1 = new Array(nx);
+  const bidLevels = Array.from({ length: nLv }, () => new Array(nx));
+  const askLevels = Array.from({ length: nLv }, () => new Array(nx));
+  const bidQtys = Array.from({ length: nLv }, () => new Array(nx));
+  const askQtys = Array.from({ length: nLv }, () => new Array(nx));
   const grid = new Int16Array(nx * ny);
   let maxQty = 3.5;
 
@@ -450,17 +567,14 @@ function buildLobSceneFromReplay(req, res) {
     const t = tMin + (x / (nx - 1)) * (tMax - tMin);
     while (evIdx < events.length && events[evIdx].exch_ts_ns <= t) {
       const ev = events[evIdx++];
-      const map = ev.side === "Buy" ? bids : asks;
-      if (ev.kind === "DepthSet") {
+      if (ev.kind === "DepthClear") {
+        (ev.side === "Buy" ? bids : asks).clear();
+      } else if (ev.kind === "DepthSet") {
+        // Exact 1:1 parity with vagus_lob/exchange.blood: ONLY DepthSet/DepthClear mutate book levels.
+        const map = ev.side === "Buy" ? bids : asks;
         if (ev.qty > 0) map.set(ev.price_tick, ev.qty);
         else map.delete(ev.price_tick);
         if (ev.qty > maxQty) maxQty = ev.qty;
-      } else if (ev.kind === "Trade") {
-        const opp = ev.side === "Buy" ? asks : bids;
-        const cur = opp.get(ev.price_tick) || 0;
-        const rem = Math.max(0, cur - ev.qty);
-        if (rem > 0.01) opp.set(ev.price_tick, rem);
-        else opp.delete(ev.price_tick);
       }
     }
     const bTicks = Array.from(bids.keys()).sort((a, b) => b - a);
@@ -470,10 +584,17 @@ function buildLobSceneFromReplay(req, res) {
     const bq = bids.get(bb) || 0.5;
     const aq = asks.get(ba) || 0.5;
     const mp = (bb * aq + ba * bq) / Math.max(1e-9, bq + aq);
-    const normP = (tick) => Math.max(0.02, Math.min(0.98, (tick - pMin) / pSpan));
     micro[x] = normP(mp);
     bid1[x] = normP(bb);
     ask1[x] = normP(ba);
+    for (let lv = 0; lv < nLv; lv += 1) {
+      const bt = bTicks[lv] ?? (bTicks[bTicks.length - 1] ?? bb);
+      const at = aTicks[lv] ?? (aTicks[aTicks.length - 1] ?? ba);
+      bidLevels[lv][x] = normP(bt);
+      askLevels[lv][x] = normP(at);
+      bidQtys[lv][x] = (bids.get(bt) || 0) / maxQty;
+      askQtys[lv][x] = (asks.get(at) || 0) / maxQty;
+    }
     snapCols.push({ bids: new Map(bids), asks: new Map(asks) });
   }
 
@@ -486,36 +607,43 @@ function buildLobSceneFromReplay(req, res) {
       const col = snapCols[x];
       const bq = col.bids.get(tickR) || 0;
       const aq = col.asks.get(tickR) || 0;
-      if (bq > 0) {
-        grid[y * nx + x] = Math.min(127, Math.round((bq / maxQty) * levelFalloff * 127));
-      } else if (aq > 0) {
-        grid[y * nx + x] = -Math.min(127, Math.round((aq / maxQty) * levelFalloff * 127));
-      }
+      if (bq > 0) grid[y * nx + x] = Math.min(127, Math.round((bq / maxQty) * levelFalloff * 127));
+      else if (aq > 0) grid[y * nx + x] = -Math.min(127, Math.round((aq / maxQty) * levelFalloff * 127));
     }
   }
 
-  // Right-edge live Depth-of-Book Volume Profile from actual final L2 snapshot
+  // Right-edge Depth-of-Book Volume Profile aligned strictly to final L2 snapshot
   const bins = 24;
   const profBid = new Array(bins).fill(0);
   const profAsk = new Array(bins).fill(0);
   for (const lv of res?.top_bids || []) {
-    const tick = Number(lv.price) / (req.config.tick_size || 0.5);
+    const tick = Number(lv.price) / tickSize;
     const bi = Math.max(0, Math.min(bins - 1, Math.floor(((tick - pMin) / pSpan) * bins)));
     profBid[bi] += Number(lv.qty || 0);
   }
   for (const lv of res?.top_asks || []) {
-    const tick = Number(lv.price) / (req.config.tick_size || 0.5);
+    const tick = Number(lv.price) / tickSize;
     const bi = Math.max(0, Math.min(bins - 1, Math.floor(((tick - pMin) / pSpan) * bins)));
     profAsk[bi] += Number(lv.qty || 0);
   }
   const maxProf = Math.max(0.1, ...profBid, ...profAsk);
 
+  const marketTrades = events
+    .filter((ev) => ev.kind === "Trade")
+    .map((ev) => ({
+      t: Math.max(0.01, Math.min(0.99, (ev.exch_ts_ns - tMin) / (tMax - tMin))),
+      y: normP(ev.price_tick),
+      side: ev.side === "Buy" ? "buy" : "sell",
+      qty: Number(ev.qty || 0.3),
+    }));
+
   const fills = (res?.fills || []).map((f) => {
-    const tick = Number(f.price) / (req.config.tick_size || 0.5);
+    const tick = Number(f.price) / tickSize;
     return {
       t: Math.max(0.02, Math.min(0.96, (Number(f.ts_ns) - tMin) / (tMax - tMin))),
-      y: Math.max(0.04, Math.min(0.96, (tick - pMin) / pSpan)),
+      y: normP(tick),
       side: String(f.side).toLowerCase() === "buy" ? "buy" : "sell",
+      role: f.is_maker === false ? "taker" : "maker",
       qty: Number(f.qty || 0.2),
     };
   });
@@ -530,24 +658,47 @@ function buildLobSceneFromReplay(req, res) {
     mode: "lob_heat",
     nx,
     ny,
+    pMinPx: pMin * tickSize,
+    pMaxPx: pMax * tickSize,
+    tickSize,
+    tMinMs: tMin / 1e6,
+    tMaxMs: tMax / 1e6,
+    maxDepthQty: maxProf,
     grid: Array.from(grid),
     micro,
     bid1,
     ask1,
+    bidLevels,
+    askLevels,
+    bidQtys,
+    askQtys,
+    marketTrades,
     profile_bid: profBid.map((v) => v / maxProf),
     profile_ask: profAsk.map((v) => v / maxProf),
     fills,
-    captionLeft: "L2 Resting Depth · White: Microprice · Gold: Fills",
-    captionRight: `${mFills}M / ${tFills}T fills · Pos ${pos >= 0 ? "+" : ""}${pos.toFixed(2)} · RPnL ${fmtUsd(rpnl, 2)}`,
+    captionRight: `${mFills}M / ${tFills}T · Pos ${pos >= 0 ? "+" : ""}${pos.toFixed(2)} · RPnL ${fmtUsd(rpnl, 2)}`,
   };
 }
 
 // ── Hero Real-Engine Canvas Stage ────────────────────────────────────────
+function updateHeroExplainer(mode) {
+  const el = $("hero-test-explainer");
+  if (!el) return;
+  if (mode === "vol_surface") {
+    const m = $("hero-vol-metric")?.value || "iv";
+    el.textContent = VOL_EXPLAINERS[m] || VOL_EXPLAINERS.iv;
+  } else if (mode === "lob_heat") {
+    el.textContent = "Replays a 4 ms discrete BTC-USD L2 tick tape (teal-rim = Buy maker, coral-rim = Sell maker) under FIFO queue priority & wire latency.";
+  } else {
+    el.textContent = "Tests whether signal timing beats 150 shuffled-return paths of the same market drift (Sharpe rank; p < 0.05 rejects luck).";
+  }
+}
+
 async function loadHeroMcpt(force = false) {
-  const stratId = $("hero-mcpt-strategy")?.value || "crypto_binary_trend_rotation";
+  const stratId = $("hero-mcpt-strategy")?.value || "crypto_majors_donchian_ls";
   const preset = getPreset(stratId);
   if (!preset || !state.client || state.client.mode !== "wasm") return;
-  const seed = (Number(preset?.mcpt?.seed) || 20260501) + state.heroMcptSeedOffset;
+  const seed = (Number(preset?.mcpt?.seed) || 20260701) + state.heroMcptSeedOffset;
   const cacheKey = `${stratId}::${seed}`;
   if (!force && state.heroMcptCache.has(cacheKey)) {
     state.heroCanvas?.setSceneData(state.heroMcptCache.get(cacheKey));
@@ -561,15 +712,15 @@ async function loadHeroMcpt(force = false) {
       strategy: preset,
       dataset: ds.series,
       method: "is_mcpt",
-      permutations: 80,
-      block_size: Number(preset?.mcpt?.block_size) || 5,
+      permutations: 150,
+      block_size: Number(preset?.mcpt?.block_size) || 1,
       seed,
       max_sample_curves: 36,
       metric: "sharpe",
       alpha: 0.05,
     });
     if (res.data?.ok && res.data.bands) {
-      const scene = buildMcptSceneFromEngine(res.data.mcpt, res.data.bands);
+      const scene = buildMcptSceneFromEngine(res.data.mcpt, res.data.bands, ds);
       if (scene) {
         state.heroMcptCache.set(cacheKey, scene);
         if (state.heroMode === "mcpt_density") {
@@ -578,8 +729,55 @@ async function loadHeroMcpt(force = false) {
       }
     }
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = "Permute 80×"; }
+    if (btn) { btn.disabled = false; btn.textContent = "Permute 150×"; }
   }
+}
+
+async function loadCaseStudy() {
+  const { ds, vgbn } = await ensureDataset("crypto_spot_real");
+  const dates = datasetYearRange(ds);
+  const loadOne = async (presetId, prefix) => {
+    const preset = getPreset(presetId);
+    if (!preset) return;
+    const [run, mc] = await Promise.all([
+      state.client.runStrategy({ strategy: preset, dataset: ds.series, vgbnBytes: vgbn }),
+      state.client.runMcptCurves({
+        strategy: preset,
+        dataset: ds.series,
+        method: "is_mcpt",
+        permutations: 150,
+        block_size: Number(preset?.mcpt?.block_size) || 1,
+        seed: Number(preset?.mcpt?.seed) || 20260701,
+        max_sample_curves: 36,
+        metric: "sharpe",
+        alpha: 0.05,
+      }),
+    ]);
+    const bt = run.result?.backtest;
+    if (bt?.metrics) {
+      $(`${prefix}-sh`).textContent = fmtNum(bt.metrics.sharpe, 2);
+      $(`${prefix}-eq`).textContent = fmtUsd(bt.final_equity ?? bt.equity_curve?.at(-1)?.equity, 0);
+      $(`${prefix}-mdd`).textContent = fmtSignedPct(-Math.abs(bt.metrics.max_drawdown_frac), 1);
+    }
+    const m = mc.data?.mcpt;
+    if (m) {
+      const passed = Boolean(m.passed);
+      $(`${prefix}-p`).textContent = `${Number(m.p_value).toFixed(3)}`;
+      $(`${prefix}-p`).classList.toggle("pos", passed);
+      $(`${prefix}-p`).classList.toggle("neg", !passed);
+      const badge = $(`${prefix}-badge`);
+      if (badge) {
+        badge.textContent = passed ? "PASS" : "FAIL";
+        badge.classList.toggle("pass", passed);
+        badge.classList.toggle("fail", !passed);
+      }
+      renderCaseStudyFanSvg($(`${prefix}-svg`), mc.data.bands, passed, dates);
+    }
+  };
+  await Promise.all([
+    loadOne("crypto_majors_donchian_ls", "cs-pass"),
+    loadOne("crypto_naive_rsi_fail", "cs-fail"),
+  ]);
 }
 
 async function loadHeroLob() {
@@ -601,7 +799,7 @@ function setupHeroCanvas() {
 
   state.heroCanvas = new BloodFieldCanvas(canvas, {
     getClient: () => state.client,
-    initialParams: { mode: "vol_surface", skew: -0.18, smile: 0.65, base_vol: 0.24, metric: "iv" },
+    initialParams: { mode: "vol_surface", skew: -0.18, smile: 0.65, base_vol: 0.24, term_slope: 0.04, metric: "iv" },
   });
 
   async function applyHeroMode(mode) {
@@ -613,13 +811,16 @@ function setupHeroCanvas() {
     $("hero-ctrl-vol").hidden = mode !== "vol_surface";
     $("hero-ctrl-lob").hidden = mode !== "lob_heat";
     hint.hidden = mode !== "vol_surface";
+    updateHeroExplainer(mode);
 
     if (mode === "vol_surface") {
+      const reg = VOL_REGIMES[$("hero-vol-regime")?.value || "contango"] || VOL_REGIMES.contango;
       state.heroCanvas.setParams({
         mode: "vol_surface",
         skew: Number($("hero-vol-skew").value),
         smile: Number($("hero-vol-smile").value),
         base_vol: Number($("hero-vol-base").value),
+        term_slope: reg.term_slope,
         metric: $("hero-vol-metric").value,
       });
     } else if (mode === "lob_heat") {
@@ -633,18 +834,22 @@ function setupHeroCanvas() {
     btn.addEventListener("click", () => applyHeroMode(btn.dataset.heroMode));
   });
 
-  // Mode 1: Real MCPT strategy + Permute button
-  $("hero-mcpt-strategy")?.addEventListener("change", () => loadHeroMcpt(false));
+  // Mode 1: Real MCPT strategy + Permute button (reset seed offset on switch for deterministic parity with Case Study)
+  $("hero-mcpt-strategy")?.addEventListener("change", () => {
+    state.heroMcptSeedOffset = 0;
+    loadHeroMcpt(false);
+  });
   $("hero-mcpt-rerun")?.addEventListener("click", () => {
     state.heroMcptSeedOffset = (state.heroMcptSeedOffset + 7919) % 99999991;
     loadHeroMcpt(true);
   });
 
-  // Mode 2: Real Black-Scholes surface controls
+  // Mode 2: Real Black-Scholes surface controls + Regime presets
   const updateVol = () => {
     const skew = Number($("hero-vol-skew").value);
     const smile = Number($("hero-vol-smile").value);
     const baseVol = Number($("hero-vol-base").value);
+    const reg = VOL_REGIMES[$("hero-vol-regime")?.value || "contango"] || VOL_REGIMES.contango;
     $("hero-vol-skew-val").textContent = skew.toFixed(2);
     $("hero-vol-smile-val").textContent = smile.toFixed(2);
     $("hero-vol-base-val").textContent = `${Math.round(baseVol * 100)}%`;
@@ -653,9 +858,18 @@ function setupHeroCanvas() {
       skew,
       smile,
       base_vol: baseVol,
+      term_slope: reg.term_slope,
       metric: $("hero-vol-metric").value,
     });
+    if (state.heroMode === "vol_surface") updateHeroExplainer("vol_surface");
   };
+  $("hero-vol-regime")?.addEventListener("change", () => {
+    const reg = VOL_REGIMES[$("hero-vol-regime").value] || VOL_REGIMES.contango;
+    $("hero-vol-skew").value = String(reg.skew);
+    $("hero-vol-smile").value = String(reg.smile);
+    $("hero-vol-base").value = String(reg.base_vol);
+    updateVol();
+  });
   $("hero-vol-skew")?.addEventListener("input", updateVol);
   $("hero-vol-smile")?.addEventListener("input", updateVol);
   $("hero-vol-base")?.addEventListener("input", updateVol);
@@ -664,6 +878,7 @@ function setupHeroCanvas() {
   // Mode 3: Real L2 LOB controls
   $("hero-lob-qm")?.addEventListener("change", () => loadHeroLob());
   $("hero-lob-lat")?.addEventListener("input", () => loadHeroLob());
+  updateHeroExplainer("mcpt_density");
 }
 
 // ── Desk 1: Fixed Income & Credit ────────────────────────────────────────
@@ -769,7 +984,7 @@ async function loadRatesCreditDesk() {
   if (!state.fiSurfaceCanvas) {
     state.fiSurfaceCanvas = new BloodFieldCanvas($("fi-surface-canvas"), {
       getClient: () => state.client,
-      initialParams: { mode: "vol_surface", yaw: 0.78, pitch: 0.54, metric: "gamma", base_vol: 0.22 },
+      initialParams: { mode: "vol_surface", yaw: -0.74, pitch: 0.48, metric: "gamma", base_vol: 0.22 },
     });
     state.fiSurfaceCanvas.start();
   }
@@ -1278,7 +1493,7 @@ async function init() {
   }
 
   if (conn.mode === "wasm") {
-    await Promise.all([activateDesk("rates_credit"), loadHeroMcpt(false)]);
+    await Promise.all([loadHeroMcpt(false), loadCaseStudy(), activateDesk("rates_credit")]);
     state.heroCanvas?.start();
   }
 }

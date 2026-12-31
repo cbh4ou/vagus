@@ -1,0 +1,165 @@
+{
+  "schema_version": "1.0",
+  "id": "cta_vol_parity_tsmom",
+  "name": "CTA · 7-Asset Macro Trend",
+  "description": "Long/short EMA(15/80) time-series momentum across 7 multi-asset futures proxies — equities (SPY 16%, EFA 8%), Treasuries (IEF 12%, TLT 18%), gold (GLD 24%), agriculture (DBA 12%), and JPY (FXY 10%) — weekly rebalance, 1.5 bps slippage.",
+  "timeframe": "1d",
+  "annualization_bars": 252.0,
+  "initial_equity": 100000.0,
+  "quote_currency": "USD",
+  "rebalance_every_bars": 5,
+  "fill_timing": "next_open",
+  "slippage_bps": 1.5,
+  "sleeves": [
+    {
+      "id": "cta_7asset_tsmom",
+      "name": "7-Asset Macro Trend",
+      "kind": "breakout_donchian",
+      "asset_class": "etf",
+      "weight_frac": 1.0,
+      "symbols": ["SPY", "EFA", "IEF", "TLT", "GLD", "DBA", "FXY"],
+      "lookback_bars": 80
+    }
+  ],
+  "root": {
+    "CapitalSplit": {
+      "sleeves": [
+        {
+          "sleeve_id": "ts_SPY",
+          "weight_frac": 0.16,
+          "node": {
+            "IfElse": {
+              "node_id": "g_SPY",
+              "lhs": { "Ema": { "symbol": "SPY", "period": 15 } },
+              "op": "Gt",
+              "rhs": { "Ema": { "symbol": "SPY", "period": 80 } },
+              "hysteresis_pct": 0.005,
+              "true_label": "long",
+              "false_label": "short",
+              "then_branch": [{ "Asset": { "symbol": "SPY", "is_perp": false, "leverage": 1.0, "side_sign": 1.0 } }],
+              "else_branch": [{ "Asset": { "symbol": "SPY", "is_perp": false, "leverage": 1.0, "side_sign": -1.0 } }]
+            }
+          }
+        },
+        {
+          "sleeve_id": "ts_EFA",
+          "weight_frac": 0.08,
+          "node": {
+            "IfElse": {
+              "node_id": "g_EFA",
+              "lhs": { "Ema": { "symbol": "EFA", "period": 15 } },
+              "op": "Gt",
+              "rhs": { "Ema": { "symbol": "EFA", "period": 80 } },
+              "hysteresis_pct": 0.005,
+              "true_label": "long",
+              "false_label": "short",
+              "then_branch": [{ "Asset": { "symbol": "EFA", "is_perp": false, "leverage": 1.0, "side_sign": 1.0 } }],
+              "else_branch": [{ "Asset": { "symbol": "EFA", "is_perp": false, "leverage": 1.0, "side_sign": -1.0 } }]
+            }
+          }
+        },
+        {
+          "sleeve_id": "ts_IEF",
+          "weight_frac": 0.12,
+          "node": {
+            "IfElse": {
+              "node_id": "g_IEF",
+              "lhs": { "Ema": { "symbol": "IEF", "period": 15 } },
+              "op": "Gt",
+              "rhs": { "Ema": { "symbol": "IEF", "period": 80 } },
+              "hysteresis_pct": 0.005,
+              "true_label": "long",
+              "false_label": "short",
+              "then_branch": [{ "Asset": { "symbol": "IEF", "is_perp": false, "leverage": 1.0, "side_sign": 1.0 } }],
+              "else_branch": [{ "Asset": { "symbol": "IEF", "is_perp": false, "leverage": 1.0, "side_sign": -1.0 } }]
+            }
+          }
+        },
+        {
+          "sleeve_id": "ts_TLT",
+          "weight_frac": 0.18,
+          "node": {
+            "IfElse": {
+              "node_id": "g_TLT",
+              "lhs": { "Ema": { "symbol": "TLT", "period": 15 } },
+              "op": "Gt",
+              "rhs": { "Ema": { "symbol": "TLT", "period": 80 } },
+              "hysteresis_pct": 0.005,
+              "true_label": "long",
+              "false_label": "short",
+              "then_branch": [{ "Asset": { "symbol": "TLT", "is_perp": false, "leverage": 1.0, "side_sign": 1.0 } }],
+              "else_branch": [{ "Asset": { "symbol": "TLT", "is_perp": false, "leverage": 1.0, "side_sign": -1.0 } }]
+            }
+          }
+        },
+        {
+          "sleeve_id": "ts_GLD",
+          "weight_frac": 0.24,
+          "node": {
+            "IfElse": {
+              "node_id": "g_GLD",
+              "lhs": { "Ema": { "symbol": "GLD", "period": 15 } },
+              "op": "Gt",
+              "rhs": { "Ema": { "symbol": "GLD", "period": 80 } },
+              "hysteresis_pct": 0.005,
+              "true_label": "long",
+              "false_label": "short",
+              "then_branch": [{ "Asset": { "symbol": "GLD", "is_perp": false, "leverage": 1.0, "side_sign": 1.0 } }],
+              "else_branch": [{ "Asset": { "symbol": "GLD", "is_perp": false, "leverage": 1.0, "side_sign": -1.0 } }]
+            }
+          }
+        },
+        {
+          "sleeve_id": "ts_DBA",
+          "weight_frac": 0.12,
+          "node": {
+            "IfElse": {
+              "node_id": "g_DBA",
+              "lhs": { "Ema": { "symbol": "DBA", "period": 15 } },
+              "op": "Gt",
+              "rhs": { "Ema": { "symbol": "DBA", "period": 80 } },
+              "hysteresis_pct": 0.005,
+              "true_label": "long",
+              "false_label": "short",
+              "then_branch": [{ "Asset": { "symbol": "DBA", "is_perp": false, "leverage": 1.0, "side_sign": 1.0 } }],
+              "else_branch": [{ "Asset": { "symbol": "DBA", "is_perp": false, "leverage": 1.0, "side_sign": -1.0 } }]
+            }
+          }
+        },
+        {
+          "sleeve_id": "ts_FXY",
+          "weight_frac": 0.10,
+          "node": {
+            "IfElse": {
+              "node_id": "g_FXY",
+              "lhs": { "Ema": { "symbol": "FXY", "period": 15 } },
+              "op": "Gt",
+              "rhs": { "Ema": { "symbol": "FXY", "period": 80 } },
+              "hysteresis_pct": 0.005,
+              "true_label": "long",
+              "false_label": "short",
+              "then_branch": [{ "Asset": { "symbol": "FXY", "is_perp": false, "leverage": 1.0, "side_sign": 1.0 } }],
+              "else_branch": [{ "Asset": { "symbol": "FXY", "is_perp": false, "leverage": 1.0, "side_sign": -1.0 } }]
+            }
+          }
+        }
+      ]
+    }
+  },
+  "risk": {
+    "max_drawdown_halt_frac": 0.45,
+    "max_gross_exposure": 1.5,
+    "max_net_exposure": 1.5,
+    "max_symbol_weight": 1.0,
+    "min_margin_ratio": 0.20,
+    "min_liq_buffer_frac": 0.20
+  },
+  "mcpt": {
+    "method": "bar_return_perm",
+    "metric": "sharpe",
+    "seed": 20260703,
+    "permutations": 150,
+    "block_size": 1,
+    "alpha": 0.05
+  }
+}

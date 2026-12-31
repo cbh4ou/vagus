@@ -331,17 +331,15 @@ select {
   touch-action: none;
 }
 
-.sc-canvas-hint {
-  position: absolute;
-  left: 10px;
-  bottom: 8px;
-  font-size: 11px;
-  color: var(--ink-secondary);
-  background: rgba(7, 9, 13, 0.72);
-  border: 1px solid rgba(39, 54, 71, 0.7);
-  border-radius: 5px;
-  padding: 2px 7px;
-  pointer-events: none;
+.sc-canvas-head-hint {
+  font-size: 10.5px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.sc-canvas-head-hint[hidden] {
+  display: none;
 }
 
 .sc-canvas-controls {
@@ -353,6 +351,63 @@ select {
   border-top: 1px solid var(--border);
   background: var(--bg-surface);
   flex-wrap: wrap;
+}
+
+.sc-vol-ctrl {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+
+.sc-vol-ctrl[hidden] {
+  display: none;
+}
+
+.sc-vol-top {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px 12px;
+  align-items: center;
+}
+
+.sc-vol-metric-lbl {
+  display: none;
+}
+
+.sc-vol-top .sc-slider-inline {
+  min-width: 0;
+}
+
+.sc-vol-top select {
+  max-width: 100%;
+}
+
+.sc-vol-sliders {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px 12px;
+  align-items: center;
+}
+
+.sc-vol-sliders .sc-slider-inline {
+  display: grid;
+  grid-template-columns: auto minmax(44px, 1fr) 36px;
+  gap: 7px;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+}
+
+.sc-vol-sliders .sc-slider-inline input[type="range"] {
+  width: 100%;
+  min-width: 44px;
+}
+
+.sc-vol-sliders .sc-slider-inline span:last-child {
+  text-align: right;
+  font-size: 11px;
+  color: var(--ink-primary);
 }
 
 .sc-slider-inline {
@@ -367,6 +422,124 @@ select {
   width: 116px;
   accent-color: var(--vagal);
   cursor: pointer;
+}
+
+.sc-canvas-explainer {
+  padding: 8px 12px 9px;
+  border-top: 1px solid var(--border);
+  background: rgba(8, 12, 18, 0.92);
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--ink-muted);
+}
+
+/* ── Real-Data Case Study ── */
+.sc-cs-card {
+  display: flex;
+  flex-direction: column;
+}
+
+.sc-cs-legend {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 10.5px;
+  color: var(--ink-muted);
+  margin: 12px 0 6px;
+  flex-wrap: wrap;
+}
+
+.sc-cs-leg-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.sc-leg-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: rgba(154, 214, 210, 0.90);
+}
+
+.sc-leg-item.obs {
+  color: rgba(245, 200, 92, 0.95);
+}
+
+.sc-leg-box {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  background: rgba(46, 196, 182, 0.42);
+  border: 1px solid rgba(46, 196, 182, 0.85);
+}
+
+.sc-leg-line {
+  display: inline-block;
+  width: 12px;
+  height: 2px;
+  border-radius: 1px;
+  background: #f5c85c;
+}
+
+.sc-cs-card .sc-chart-svg {
+  height: 184px;
+  width: 100%;
+  display: block;
+}
+
+.sc-cs-card.pass {
+  border-color: rgba(46, 196, 182, 0.28);
+}
+
+.sc-cs-card.fail {
+  border-color: rgba(232, 93, 93, 0.28);
+}
+
+.sc-cs-verdict {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.sc-cs-verdict.pass {
+  background: var(--vagal-soft);
+  color: var(--vagal);
+  border: 1px solid var(--vagal-border);
+}
+
+.sc-cs-verdict.fail {
+  background: rgba(232, 93, 93, 0.12);
+  color: var(--coral);
+  border: 1px solid rgba(232, 93, 93, 0.36);
+}
+
+.sc-kpi-v.neg {
+  color: var(--coral);
+}
+
+.sc-cs-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.sc-cs-note {
+  flex: 1 1 250px;
+  font-size: 12.2px;
+  line-height: 1.48;
+  color: var(--ink-secondary);
 }
 
 /* ── Sections ── */
@@ -1102,6 +1275,35 @@ select {
     padding: 5px 4px;
     font-size: 11px;
     text-align: center;
+  }
+  .sc-canvas-head-hint {
+    display: none;
+  }
+  .sc-vol-top {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+  .sc-vol-metric-lbl {
+    display: inline;
+  }
+  .sc-vol-top .sc-slider-inline {
+    display: grid;
+    grid-template-columns: 50px minmax(0, 1fr);
+    gap: 8px;
+    width: 100%;
+  }
+  .sc-vol-top select {
+    width: 100%;
+  }
+  .sc-vol-sliders {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+  .sc-vol-sliders .sc-slider-inline {
+    grid-template-columns: 44px minmax(0, 1fr) 40px;
+  }
+  .sc-cs-card .sc-chart-svg {
+    height: auto;
   }
 }
 
