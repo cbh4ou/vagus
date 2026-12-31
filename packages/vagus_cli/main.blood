@@ -245,6 +245,7 @@ fn bsqlite_err_str(err: bsqlite.Error) -> str {
         bsqlite.Error.Constraint => "constraint violation",
         bsqlite.Error.Mismatch => "type mismatch",
         bsqlite.Error.Transaction => "transaction error",
+        bsqlite.Error.UnseededRandom => "unseeded random",
     }
 }
 

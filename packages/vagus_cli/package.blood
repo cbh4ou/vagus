@@ -13,6 +13,6 @@ Package {
         Dep { name: "vagus_rpc", source: .Path { path: "../vagus_rpc" }, caps: [] }
         Dep { name: "vagus_server", source: .Path { path: "../vagus_server" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "vagus_mcp", source: .Path { path: "../vagus_mcp" }, caps: [.Clock, .Env, .Fs, .Stdio] }
-        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
     ]
 }
