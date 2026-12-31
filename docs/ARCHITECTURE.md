@@ -1,6 +1,6 @@
 # Vagus Architecture (`v0.6.0`)
 
-Single source of truth for Vagus's package graph, capability boundaries, CLI subcommands, HTTP/WS routes, MCP tools, and Blood `v0.0.26` conventions.
+Single source of truth for Vagus's package graph, capability boundaries, CLI subcommands, HTTP/WS routes, MCP tools, and Blood `v0.0.28` conventions.
 
 ## Design Principles
 
@@ -44,9 +44,9 @@ packages/vagus-ui (standalone zero-dep ES-module Web Components)                
 - **HTTP/WS (`vagus_server`):** `GET /api/health`, `GET /api/presets`, `GET /api/dashboard.svg`, `POST /api/{run,plan,mcpt_curves,split_eval,analytics,lob_replay,audit,cscv_pbo,sweep,eval_expr,options,optimize,run_portfolio_signals}`, `WS /ws`, plus static Studio assets (11 presets, Formula/HTF DSL mode).
 - **MCP (`vagus_mcp`):** `list_presets`, `validate_strategy`, `run_backtest`, `run_mcpt`, `run_mcpt_curves`, `run_split_eval`, `run_analytics`, `run_audit`, `compute_cscv_pbo`, `permute_bars`, `plan_rebalance`, `render_dashboard_svg`, `price_option`, `optimize_weights`, `run_portfolio_signals`. Supports `ext_perm_mode`, opt-in `compact: true`, and `envelope: "v2"` ([`examples/mcp/README.md`](../examples/mcp/README.md)).
 
-## Blood `v0.0.26` Guardrails
+## Blood `v0.0.28` Guardrails
 
-- **Toolchain & version:** `workspace.blood` pins `toolchain: "0.0.26"`. Release version lives in `vagus_core.VAGUS_VERSION` (`"0.6.0"`).
+- **Toolchain & version:** `workspace.blood` pins `toolchain: "0.0.28"`. Release version lives in `vagus_core.VAGUS_VERSION` (`"0.6.0"`).
 - **Explicit `caps`:** Every workspace member declares `caps` explicitly (omitted grants all host caps locally).
 - **Timestamps:** UTC epoch `i64` nanoseconds (`~1.79e18` exceeds JS `Number.MAX_SAFE_INTEGER`); browser/Wasm callers must parse with `BigInt`.
 - **Pattern rule (`#7118`):** `{ CONST }` in `match`/`is`/`let`/`catch` binds a local; write `{ CONST: CONST }` to match a constant.

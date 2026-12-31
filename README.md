@@ -3,7 +3,7 @@
 [![CI](https://github.com/cbh4ou/vagus/actions/workflows/ci.yml/badge.svg)](https://github.com/cbh4ou/vagus/actions/workflows/ci.yml)
 [![Pages](https://github.com/cbh4ou/vagus/actions/workflows/pages.yml/badge.svg)](https://github.com/cbh4ou/vagus/actions/workflows/pages.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Blood v0.0.26](https://img.shields.io/badge/blood-v0.0.26-8b1e3f.svg)](https://github.com/anomalyco/blood)
+[![Blood v0.0.28](https://img.shields.io/badge/blood-v0.0.28-8b1e3f.svg)](https://github.com/anomalyco/blood)
 
 Vagus (`v0.6.0`) is a deterministic, capability-isolated (`caps: []`) quantitative backtesting, statistical validation, and risk-planning engine written in [Blood](https://github.com/anomalyco/blood). One pure-math core compiles to a native CLI, C11 shared library (`libvagus.so`), freestanding WebAssembly (`vagus.wasm`), stdio MCP server, and zero-dependency [`@vagus/ui`](packages/vagus-ui/README.md) Web Components.
 
@@ -11,7 +11,7 @@ Vagus (`v0.6.0`) is a deterministic, capability-isolated (`caps: []`) quantitati
 
 ## Quick Start
 
-Requires [Blood](https://github.com/anomalyco/blood) `v0.0.26` and Clang 16+ (plus `wasm-ld` for Wasm builds).
+Requires [Blood](https://github.com/anomalyco/blood) `v0.0.28` and Clang 16+ (plus `wasm-ld` for Wasm builds).
 
 ```sh
 git clone https://github.com/cbh4ou/vagus.git && cd vagus
@@ -39,7 +39,7 @@ Example output (real Coinbase daily bars, 2021–2026):
 ### Limitations & Scope
 
 - **No live execution or key custody:** Pure core packages enforce `caps: []` at compile time. Connect your venue, broker, OMS, or DEX via a thin Execution Router ([docs/routers.md](docs/routers.md)).
-- **Alpha compiler:** Blood `v0.0.26` is pre-1.0; core math is guarded by unit, golden-number, and `pkg/verify` property tests.
+- **Alpha compiler:** Blood `v0.0.28` is pre-1.0; core math is guarded by unit, golden-number, and `pkg/verify` property tests.
 - **Single-threaded Wasm:** Client-side `vagus.wasm` runs single-threaded; native CLI uses `std.tasks.PoolTasks` (`--workers`).
 
 ## Common Workflows

@@ -861,7 +861,7 @@ export class VagusEngineClient {
   }
 
   /**
-   * Generic UTF-8 JSON-in / raw-text-out Wasm ABI helper following Blood v0.0.26
+   * Generic UTF-8 JSON-in / raw-text-out Wasm ABI helper following Blood v0.0.28
    * `--emit cdylib --target wasm32-unknown` caller-owned buffer conventions:
    *   `needed = vagus_*(inPtr, inLen, outPtr, outCap)` (u32 pointers via `>>> 0`,
    *   u64 return values via `BigInt` -> `Number`).
