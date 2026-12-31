@@ -524,6 +524,7 @@ fn cmd_plan(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
 
     try {
         let spec = vagus_report.parse_strategy_spec_flex(read_text(strat_path)?)?
+        vagus_engine.validate_strategy_root(spec)?
         let (acct, aks) = vagus_report.parse_account_state_flex(read_text(acct_path)?)?
         if (ks_flag || aks) { spec.risk.kill_switch = true }
         let venues = spec.venues.clone()
@@ -596,7 +597,7 @@ fn cmd_verify(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         let mismatch_at = pi.mismatch_bar
 
         let mc_cfg = vagus_report.parse_mcpt_config_flex(strat_text)
-        let root = vagus_engine.compile_strategy_spec(spec)
+        let root = vagus_engine.compile_strategy_spec_checked(spec)?
         let mr = vagus_stats.run_is_mcpt_mode_mv(spec, root, market, perms, seed, mc_cfg.block_size, mc_cfg.metric, mc_cfg.alpha, ext_perm)
         let verdict = prefix_ok
         let _ok = outln("{\"strategy_id\":\"${vagus_report.json_escape(spec.id)}\",\"prefix_invariant\":${prefix_ok},\"cuts_checked\":${cuts_checked},\"mismatch_bar\":${mismatch_at},\"ext_perm_mode\":\"${vagus_report.json_escape(ext_perm)}\",\"mcpt_p_value\":${vagus_report.fmt_fixed(mr.p_value, 4)},\"mcpt_deflated_sharpe\":${vagus_report.fmt_fixed(mr.deflated_sharpe, 4)},\"mcpt_passed\":${mr.passed},\"verified\":${verdict}}")
@@ -634,6 +635,7 @@ fn cmd_audit(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         let strat_text = read_text(strat_path)?
         let spec = vagus_report.parse_strategy_spec_flex(strat_text)?
         vagus_core.validate_strategy_spec(spec)?
+        vagus_engine.validate_strategy_root(spec)?
         let (_ds, _exts, market) = load_market_with_external(data_path, ext_path, spec.timeframe)?
         let checks_text = read_text(checks_path)?
         let checks: Vec<vagus_audit.AuditCheckSpec> = std.json.decode<Vec<vagus_audit.AuditCheckSpec>>(checks_text) catch {
@@ -695,7 +697,7 @@ fn cmd_bench(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio
         let mc_cfg = vagus_report.parse_mcpt_config_flex(strat_text)
         let n_seed = if (seed_set) { seed } else { mc_cfg.seed }
         let (_ds, _exts, market) = load_market_with_external(data_path, ext_path, spec.timeframe)?
-        let root = vagus_engine.compile_strategy_spec(spec)
+        let root = vagus_engine.compile_strategy_spec_checked(spec)?
         let t1 = std.sys.Clock.now()
         let load_ms = elapsed_ms(t0, t1)
 
@@ -762,6 +764,7 @@ fn cmd_sweep(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     }
     try {
         let spec = vagus_report.parse_strategy_spec_flex(read_text(strat_path)?)?
+        vagus_engine.validate_strategy_root(spec)?
         let (param_key, values) = parse_param_spec(param_arg)?
         let (_ds, _exts, market) = load_market_with_external(data_path, ext_path, spec.timeframe)?
         let grid = vagus_stats.run_param_grid(spec, market, param_key, values.view_of(), metric)
@@ -804,6 +807,7 @@ fn cmd_wfo(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     }
     try {
         let spec = vagus_report.parse_strategy_spec_flex(read_text(strat_path)?)?
+        vagus_engine.validate_strategy_root(spec)?
         let (param_key, values) = parse_param_spec(param_arg)?
         let (_ds, _exts, market) = load_market_with_external(data_path, ext_path, spec.timeframe)?
         let wfo = vagus_stats.run_wfo(spec, market, param_key, values.view_of(), train_bars, test_bars, step_bars, metric)
@@ -844,7 +848,7 @@ fn cmd_tui(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks
         let spec = vagus_report.parse_strategy_spec_flex(strat_text)?
         let mc_cfg = vagus_report.parse_mcpt_config_flex(strat_text)
         let (_ds, _exts, market) = load_market_with_external(data_path, ext_path, spec.timeframe)?
-        let root = vagus_engine.compile_strategy_spec(spec)
+        let root = vagus_engine.compile_strategy_spec_checked(spec)?
         let bt = vagus_engine.run_backtest_ast_mv(spec, root, market)
         let mr = run_is_mcpt_parallel(spec, root, market, bt, perms, mc_cfg.seed, mc_cfg.block_size, mc_cfg.metric, mc_cfg.alpha, workers)
         let status = match bt.risk_gauges {

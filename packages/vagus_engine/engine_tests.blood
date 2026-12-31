@@ -1246,3 +1246,56 @@ test "RankMode.ZScoreNeutral dollar neutrality, inverse_vol, max_weight cap, and
         }
     }
 }
+
+test "validate_strategy_root and compile_strategy_spec_checked reject malformed root JSON" {
+    let base = vagus_core.StrategySpec {
+        schema_version: vagus_core.SCHEMA_VERSION,
+        id: "root_chk",
+        name: "Root Check",
+        timeframe: "1d",
+        annualization_bars: 252.0,
+        initial_equity: 10000.0,
+        quote_currency: "USD",
+        rebalance_every_bars: 1,
+        fill_timing: "next_open",
+        slippage_bps: 1.0,
+        sleeves: [
+            vagus_core.SleeveSpec {
+                id: "s1",
+                name: "S1",
+                kind: "buy_and_hold",
+                asset_class: "etf",
+                symbols: ["SPY"],
+                weight_frac: 1.0,
+                enabled: true,
+                params: [],
+            },
+        ],
+        risk: vagus_core.default_risk_config(),
+        venues: [],
+        root: "",
+    }
+    assert (try validate_strategy_root(base)).is_ok()
+    assert (try compile_strategy_spec_checked(base)).is_ok()
+
+    let null_root = base.clone()
+    null_root.root = "null"
+    assert (try validate_strategy_root(null_root)).is_ok()
+    assert (try compile_strategy_spec_checked(null_root)).is_ok()
+
+    let cash_root = base.clone()
+    cash_root.root = "\"Cash\""
+    assert (try validate_strategy_root(cash_root)).is_ok()
+    let cash_node = compile_strategy_spec_checked(cash_root)?
+    assert cash_node is .Cash
+
+    let bad_cash = base.clone()
+    bad_cash.root = "{\"Cash\":null}"
+    assert (try validate_strategy_root(bad_cash)).is_err()
+    assert (try compile_strategy_spec_checked(bad_cash)).is_err()
+
+    let bad_node = base.clone()
+    bad_node.root = "{\"BogusNode\":{}}"
+    assert (try validate_strategy_root(bad_node)).is_err()
+    assert (try compile_strategy_spec_checked(bad_node)).is_err()
+}

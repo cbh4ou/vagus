@@ -444,6 +444,19 @@ fn compile_sleeve(sl: vagus_core.SleeveSpec, venues: [vagus_core.VenueRules]) ->
     }
 }
 
+pub fn validate_strategy_root(spec: vagus_core.StrategySpec) fails { vagus_core.CoreError } {
+    if (!spec.root.is_empty() && spec.root != "null") {
+        let _ = decode_strategy_node(spec.root)?
+    }
+}
+
+pub fn compile_strategy_spec_checked(spec: vagus_core.StrategySpec) -> StrategyNode fails { vagus_core.CoreError } {
+    if (!spec.root.is_empty() && spec.root != "null") {
+        return decode_strategy_node(spec.root)?
+    }
+    compile_strategy_spec(spec)
+}
+
 pub fn compile_strategy_spec(spec: vagus_core.StrategySpec) -> StrategyNode {
     if (!spec.root.is_empty() && spec.root != "null") {
         let decoded = try decode_strategy_node(spec.root)
