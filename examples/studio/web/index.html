@@ -25,6 +25,7 @@
         </a>
 
         <nav class="sc-nav-links" aria-label="Primary">
+          <a href="#case-study">Case Study</a>
           <a href="#workflows">Workflows</a>
           <a href="#surfaces">Surfaces</a>
           <a href="#blood">Blood Engine</a>
@@ -45,13 +46,13 @@
           <div>
             <h1 class="sc-hero-title">
               Deterministic quant engine.
-              <span class="sc-hero-title-sub">Zero capabilities.</span>
+              <span class="sc-hero-title-sub">Zero ambient authority.</span>
             </h1>
             <p class="sc-hero-lead">
               Pure Blood backtesting, 52 TA-Lib kernels, Ledoit–Wolf HRP optimization, exact CSCV-PBO, Black-Scholes Greeks, and L2 queue-priority replay. One core compiled to native C11, MCP, and freestanding Wasm32 running live below.
             </p>
             <div class="sc-hero-actions">
-              <a class="sc-btn sc-btn-primary" href="./studio.html">Open Workbench</a>
+              <a class="sc-btn sc-btn-primary" href="./studio.html">Launch Quant Studio</a>
               <a class="sc-btn" href="#workflows">Explore Desk Workflows</a>
             </div>
             <div class="sc-metric-rail">
@@ -69,7 +70,7 @@
               </div>
               <div>
                 <div class="sc-metric-val mono">29 ABI</div>
-                <div class="sc-metric-label">C11 &amp; Wasm exports</div>
+                <div class="sc-metric-label">C11 &amp; Wasm ABI</div>
               </div>
             </div>
           </div>
@@ -81,49 +82,63 @@
                 <button class="sc-mode-tab" role="tab" type="button" data-hero-mode="vol_surface" aria-selected="false">Vol Surface</button>
                 <button class="sc-mode-tab" role="tab" type="button" data-hero-mode="lob_heat" aria-selected="false">L2 Order Book</button>
               </div>
+              <span id="hero-canvas-hint" class="sc-canvas-head-hint mono" hidden>Drag to orbit</span>
             </div>
             <div class="sc-canvas-wrap">
               <canvas id="hero-blood-canvas" aria-label="Interactive WebGL2 quantitative visualization"></canvas>
-              <div id="hero-canvas-hint" class="sc-canvas-hint mono" hidden>Drag to orbit 3D surface</div>
             </div>
             <div class="sc-canvas-controls">
               <div id="hero-ctrl-mcpt" style="display:flex; width:100%; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap">
                 <label class="sc-slider-inline" for="hero-mcpt-strategy">
                   <span>Strategy</span>
                   <select id="hero-mcpt-strategy" class="sc-btn sc-btn-sm mono" aria-label="Strategy for MCPT permutation test">
-                    <option value="crypto_binary_trend_rotation">Crypto · Trend Rotation (PASS)</option>
-                    <option value="eqmn_residual_momentum">Equity Pod · Residual Mom</option>
-                    <option value="fi_rates_curve_credit_rv">Rates · Curve &amp; Credit RV</option>
-                    <option value="cta_multi_horizon_trend">Macro CTA · Trend</option>
-                    <option value="crypto_naive_rsi_fail">Fail Case · Naive RSI (FAIL)</option>
+                    <option value="crypto_majors_donchian_ls">Crypto · Majors Donchian 40d L/S</option>
+                    <option value="tradfi_cross_asset_tsmom">Macro · Cross-Asset L/S TSMOM</option>
+                    <option value="cta_vol_parity_tsmom">CTA · 7-Asset Macro Trend</option>
+                    <option value="crypto_naive_rsi_fail">Fail Case · Naive RSI Dip Buyer</option>
                   </select>
                 </label>
-                <button id="hero-mcpt-rerun" class="sc-btn sc-btn-sm" type="button">Permute 80×</button>
+                <button id="hero-mcpt-rerun" class="sc-btn sc-btn-sm" type="button">Permute 150×</button>
               </div>
 
-              <div id="hero-ctrl-vol" hidden style="display:flex; width:100%; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap">
-                <label class="sc-slider-inline" for="hero-vol-skew">
-                  <span>Skew</span>
-                  <input id="hero-vol-skew" type="range" min="-0.46" max="0.24" step="0.02" value="-0.18" style="width:64px" />
-                  <span id="hero-vol-skew-val" class="mono">-0.18</span>
-                </label>
-                <label class="sc-slider-inline" for="hero-vol-smile">
-                  <span>Smile</span>
-                  <input id="hero-vol-smile" type="range" min="0.00" max="1.40" step="0.05" value="0.65" style="width:62px" />
-                  <span id="hero-vol-smile-val" class="mono">0.65</span>
-                </label>
-                <label class="sc-slider-inline" for="hero-vol-base">
-                  <span>Vol σ</span>
-                  <input id="hero-vol-base" type="range" min="0.10" max="0.60" step="0.02" value="0.24" style="width:62px" />
-                  <span id="hero-vol-base-val" class="mono">24%</span>
-                </label>
-                <select id="hero-vol-metric" class="sc-btn sc-btn-sm mono" aria-label="Surface metric">
-                  <option value="iv" selected>Local IV</option>
-                  <option value="gamma">Gamma</option>
-                  <option value="vega">Vega</option>
-                  <option value="theta">Theta</option>
-                  <option value="delta">Delta</option>
-                </select>
+              <div id="hero-ctrl-vol" hidden class="sc-vol-ctrl">
+                <div class="sc-vol-top">
+                  <label class="sc-slider-inline" for="hero-vol-regime">
+                    <span>Regime</span>
+                    <select id="hero-vol-regime" class="sc-btn sc-btn-sm mono" aria-label="Volatility surface regime preset">
+                      <option value="contango" selected>Normal Skew (Contango)</option>
+                      <option value="crash">Crash Stress (Inverted)</option>
+                      <option value="fx_smile">FX Symmetric Smile</option>
+                    </select>
+                  </label>
+                  <label class="sc-slider-inline" for="hero-vol-metric">
+                    <span class="sc-vol-metric-lbl">Metric</span>
+                    <select id="hero-vol-metric" class="sc-btn sc-btn-sm mono" aria-label="Surface metric">
+                      <option value="iv" selected>Implied Vol</option>
+                      <option value="gamma">Gamma</option>
+                      <option value="vega">Vega</option>
+                      <option value="theta">Theta</option>
+                      <option value="delta">Delta</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="sc-vol-sliders">
+                  <label class="sc-slider-inline" for="hero-vol-skew">
+                    <span>Skew</span>
+                    <input id="hero-vol-skew" type="range" min="-0.46" max="0.24" step="0.02" value="-0.18" />
+                    <span id="hero-vol-skew-val" class="mono">-0.18</span>
+                  </label>
+                  <label class="sc-slider-inline" for="hero-vol-smile">
+                    <span>Smile</span>
+                    <input id="hero-vol-smile" type="range" min="0.00" max="1.40" step="0.05" value="0.65" />
+                    <span id="hero-vol-smile-val" class="mono">0.65</span>
+                  </label>
+                  <label class="sc-slider-inline" for="hero-vol-base">
+                    <span>Vol σ</span>
+                    <input id="hero-vol-base" type="range" min="0.10" max="0.60" step="0.02" value="0.24" />
+                    <span id="hero-vol-base-val" class="mono">24%</span>
+                  </label>
+                </div>
               </div>
 
               <div id="hero-ctrl-lob" hidden style="display:flex; width:100%; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap">
@@ -142,6 +157,81 @@
                 </label>
               </div>
             </div>
+            <div id="hero-test-explainer" class="sc-canvas-explainer">
+              Tests whether signal timing beats 150 shuffled-return paths of the same market drift (Sharpe rank; p &lt; 0.05 rejects luck).
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ── Real-Data Case Study: Signal vs. Luck ── -->
+      <section id="case-study" class="sc-section">
+        <div class="sc-container">
+          <div class="sc-section-head">
+            <div>
+              <h2 class="sc-section-title">Real-data case study: profit vs. statistical edge</h2>
+              <p class="sc-section-desc">
+                Both strategies below run live in <code class="mono">vagus.wasm</code> on identical 2021–2026 Coinbase daily bars (<code class="mono">2,182</code> bars, <code class="mono">next_open</code> fills, <code class="mono">4 bps</code> slippage). Both make money — only one beats random luck.
+              </p>
+            </div>
+          </div>
+
+          <div class="sc-desk-grid">
+            <article class="sc-subcard sc-cs-card pass">
+              <div class="sc-subcard-head">
+                <div>
+                  <span class="sc-tag crypto mono">CASE A · PASS</span>
+                  <h3 class="sc-subcard-title" style="margin-top:6px">Majors Donchian 40d L/S</h3>
+                </div>
+                <span id="cs-pass-badge" class="sc-cs-verdict pass mono">PASS</span>
+              </div>
+              <div class="sc-kpi-row">
+                <div class="sc-kpi"><div class="sc-kpi-k">Sharpe</div><div id="cs-pass-sh" class="sc-kpi-v mono pos">—</div></div>
+                <div class="sc-kpi"><div class="sc-kpi-k">Final Eq</div><div id="cs-pass-eq" class="sc-kpi-v mono">—</div></div>
+                <div class="sc-kpi"><div class="sc-kpi-k">Max DD</div><div id="cs-pass-mdd" class="sc-kpi-v mono gold">—</div></div>
+                <div class="sc-kpi"><div class="sc-kpi-k">MCPT p</div><div id="cs-pass-p" class="sc-kpi-v mono pos">—</div></div>
+              </div>
+              <div class="sc-cs-legend mono">
+                <span>Log scale</span>
+                <span class="sc-cs-leg-right">
+                  <span class="sc-leg-item"><i class="sc-leg-box"></i>150 Nulls (p05–p95)</span>
+                  <span class="sc-leg-item obs"><i class="sc-leg-line"></i>Observed</span>
+                </span>
+              </div>
+              <svg id="cs-pass-svg" class="sc-chart-svg" viewBox="0 0 560 184" role="img" aria-label="Majors Donchian 40d L/S equity vs 150-permutation null band"></svg>
+              <div class="sc-cs-foot">
+                <span class="sc-cs-note">Clears the 95th percentile of 150 shuffled nulls — confirming real breakout timing edge across BTC, ETH, and SOL.</span>
+                <a class="sc-btn sc-btn-teal sc-btn-sm" href="./studio.html?preset=crypto_majors_donchian_ls&tab=tearsheet">Inspect PASS</a>
+              </div>
+            </article>
+
+            <article class="sc-subcard sc-cs-card fail">
+              <div class="sc-subcard-head">
+                <div>
+                  <span class="sc-tag fail mono">CASE B · FAIL</span>
+                  <h3 class="sc-subcard-title" style="margin-top:6px">Naive RSI(14) &lt; 35 Dip Buyer</h3>
+                </div>
+                <span id="cs-fail-badge" class="sc-cs-verdict fail mono">FAIL</span>
+              </div>
+              <div class="sc-kpi-row">
+                <div class="sc-kpi"><div class="sc-kpi-k">Sharpe</div><div id="cs-fail-sh" class="sc-kpi-v mono">—</div></div>
+                <div class="sc-kpi"><div class="sc-kpi-k">Final Eq</div><div id="cs-fail-eq" class="sc-kpi-v mono">—</div></div>
+                <div class="sc-kpi"><div class="sc-kpi-k">Max DD</div><div id="cs-fail-mdd" class="sc-kpi-v mono gold">—</div></div>
+                <div class="sc-kpi"><div class="sc-kpi-k">MCPT p</div><div id="cs-fail-p" class="sc-kpi-v mono neg">—</div></div>
+              </div>
+              <div class="sc-cs-legend mono">
+                <span>Log scale</span>
+                <span class="sc-cs-leg-right">
+                  <span class="sc-leg-item"><i class="sc-leg-box"></i>150 Nulls (p05–p95)</span>
+                  <span class="sc-leg-item obs"><i class="sc-leg-line"></i>Observed</span>
+                </span>
+              </div>
+              <svg id="cs-fail-svg" class="sc-chart-svg" viewBox="0 0 560 184" role="img" aria-label="Naive RSI dip buyer equity buried inside 150-permutation null band"></svg>
+              <div class="sc-cs-foot">
+                <span class="sc-cs-note">Profitable on paper yet buried in the null band — return came from secular drift, not the RSI entry signal.</span>
+                <a class="sc-btn sc-btn-sm" href="./studio.html?preset=crypto_naive_rsi_fail&tab=tearsheet">Inspect FAIL</a>
+              </div>
+            </article>
           </div>
         </div>
       </section>

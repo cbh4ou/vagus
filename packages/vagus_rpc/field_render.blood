@@ -340,6 +340,7 @@ priv fn render_vol_surface(
     base_vol: f64,
     skew: f64,
     smile: f64,
+    term_slope: f64,
     metric: str,
     phase: f64,
 ) {
@@ -364,7 +365,7 @@ priv fn render_vol_surface(
             let lm = std.f64.ln(moneyness)
             let breath = 0.015 * std.f64.sin(phase + u_frac * 3.1 + v_frac * 2.0)
             let local_iv = vagus_core.clamp_f64(
-                base_vol + skew * lm + smile * lm * lm + 0.03 * std.f64.sqrt(tenor) + breath,
+                base_vol + skew * lm + smile * lm * lm + term_slope * (std.f64.sqrt(tenor) - std.f64.sqrt(0.5)) + breath,
                 0.05,
                 1.6,
             )
@@ -564,6 +565,7 @@ priv fn scene_vol_surface_json(
     base_vol: f64,
     skew: f64,
     smile: f64,
+    term_slope: f64,
     metric: str,
     phase: f64,
 ) -> str {
@@ -587,7 +589,7 @@ priv fn scene_vol_surface_json(
             let lm = std.f64.ln(moneyness)
             let breath = 0.012 * std.f64.sin(phase + u_frac * 3.1 + v_frac * 2.0)
             let local_iv = vagus_core.clamp_f64(
-                base_vol + skew * lm + smile * lm * lm + 0.03 * std.f64.sqrt(tenor) + breath,
+                base_vol + skew * lm + smile * lm * lm + term_slope * (std.f64.sqrt(tenor) - std.f64.sqrt(0.5)) + breath,
                 0.05,
                 1.6,
             )
@@ -860,6 +862,7 @@ pub fn handle_scene_data_json(req_text: str) -> str {
     let base_vol: f64 = 0.24
     let skew: f64 = -0.18
     let smile: f64 = 0.65
+    let term_slope: f64 = 0.03
     let metric = "gamma"
     let sharpe: f64 = 1.65
     let vol: f64 = 0.22
@@ -877,6 +880,7 @@ pub fn handle_scene_data_json(req_text: str) -> str {
         base_vol = c_res.f64_or("base_vol", base_vol)?
         skew = c_res.f64_or("skew", skew)?
         smile = c_res.f64_or("smile", smile)?
+        term_slope = c_res.f64_or("term_slope", term_slope)?
         metric = c_res.str_or("metric", metric)?
         sharpe = c_res.f64_or("sharpe", sharpe)?
         vol = c_res.f64_or("vol", vol)?
@@ -893,7 +897,7 @@ pub fn handle_scene_data_json(req_text: str) -> str {
     if (n_paths > 200u64) { n_paths = 200u64 }
 
     if (mode == "vol_surface") {
-        scene_vol_surface_json(spot, rate, base_vol, skew, smile, metric, phase)
+        scene_vol_surface_json(spot, rate, base_vol, skew, smile, term_slope, metric, phase)
     } else if (mode == "lob_heat") {
         scene_lob_heat_json(lat_us, queue_power, phase, seed)
     } else {
@@ -914,6 +918,7 @@ pub fn handle_render_field_rgba(req_text: str, mut out: [u8]) -> u64 {
     let base_vol: f64 = 0.24
     let skew: f64 = -0.18
     let smile: f64 = 0.65
+    let term_slope: f64 = 0.03
     let metric = "gamma"
     let sharpe: f64 = 1.65
     let vol: f64 = 0.22
@@ -935,6 +940,7 @@ pub fn handle_render_field_rgba(req_text: str, mut out: [u8]) -> u64 {
         base_vol = c_res.f64_or("base_vol", base_vol)?
         skew = c_res.f64_or("skew", skew)?
         smile = c_res.f64_or("smile", smile)?
+        term_slope = c_res.f64_or("term_slope", term_slope)?
         metric = c_res.str_or("metric", metric)?
         sharpe = c_res.f64_or("sharpe", sharpe)?
         vol = c_res.f64_or("vol", vol)?
@@ -960,7 +966,7 @@ pub fn handle_render_field_rgba(req_text: str, mut out: [u8]) -> u64 {
     }
 
     if (mode == "vol_surface") {
-        render_vol_surface(mut out, width, height, yaw, pitch, spot, rate, base_vol, skew, smile, metric, phase)
+        render_vol_surface(mut out, width, height, yaw, pitch, spot, rate, base_vol, skew, smile, term_slope, metric, phase)
     } else if (mode == "lob_heat") {
         render_lob_heat(mut out, width, height, lat_us, queue_power, phase, seed)
     } else {
@@ -1020,4 +1026,15 @@ test "field_render produces deterministic opaque RGBA for all 3 modes and reacts
 test "scene_vol_surface_json supports theta metric" {
     let out = handle_scene_data_json("{\"mode\":\"vol_surface\",\"metric\":\"theta\"}")
     assert out.contains("\"ok\":true") && out.contains("\"metric\":\"theta\"")
+}
+
+test "scene_vol_surface_json term_slope switches contango vs backwardation" {
+    let cont = handle_scene_data_json("{\"mode\":\"vol_surface\",\"metric\":\"iv\",\"skew\":0.0,\"smile\":0.0,\"base_vol\":0.25,\"term_slope\":0.08}")
+    let back = handle_scene_data_json("{\"mode\":\"vol_surface\",\"metric\":\"iv\",\"skew\":0.0,\"smile\":0.0,\"base_vol\":0.25,\"term_slope\":-0.12}")
+    assert cont.contains("\"ok\":true") && back.contains("\"ok\":true")
+    let c_cur = std.json.Cursor.new(std.bytes.of_str(cont).view_of())
+    let b_cur = std.json.Cursor.new(std.bytes.of_str(back).view_of())
+    let c_pv = try { c_cur.f64_or("peak_v", 0.0)? } catch { std.json.Bad { .. } => 0.0 }
+    let b_pv = try { b_cur.f64_or("peak_v", 1.0)? } catch { std.json.Bad { .. } => 1.0 }
+    assert c_pv > 0.7 && b_pv < 0.2
 }

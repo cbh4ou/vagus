@@ -42,6 +42,22 @@
       "archetype": "Credit RV"
     },
     {
+      "file": "cta_vol_parity_tsmom.json",
+      "id": "cta_vol_parity_tsmom",
+      "dataset": "cta_macro_real",
+      "group": "macro_cta",
+      "short_label": "7-Asset Trend",
+      "archetype": "CTA Trend"
+    },
+    {
+      "file": "tradfi_cross_asset_tsmom.json",
+      "id": "tradfi_cross_asset_tsmom",
+      "dataset": "tradfi_etfs_real",
+      "group": "macro_cta",
+      "short_label": "Cross-Asset L/S",
+      "archetype": "TSMOM L/S"
+    },
+    {
       "file": "cta_multi_horizon_trend.json",
       "id": "cta_multi_horizon_trend",
       "dataset": "cta_macro_real",
@@ -56,6 +72,14 @@
       "group": "macro_cta",
       "short_label": "HRP + HTF",
       "archetype": "HRP + HTF"
+    },
+    {
+      "file": "crypto_majors_donchian_ls.json",
+      "id": "crypto_majors_donchian_ls",
+      "dataset": "crypto_spot_real",
+      "group": "crypto",
+      "short_label": "Donchian L/S",
+      "archetype": "Donchian 40d"
     },
     {
       "file": "crypto_binary_trend_rotation.json",

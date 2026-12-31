@@ -1,0 +1,131 @@
+{
+  "schema_version": "1.0",
+  "id": "tradfi_cross_asset_tsmom",
+  "name": "Macro · Cross-Asset L/S TSMOM",
+  "description": "Long/short EMA(15/80) time-series momentum across equities (SPY 15%, QQQ 15%, EFA 15%), long-duration Treasuries (TLT 25%), and gold (GLD 30%) with 0.5% hysteresis, weekly next-open rebalancing, and 1.5 bps slippage on 2019–2026 daily ETF bars.",
+  "timeframe": "1d",
+  "annualization_bars": 252.0,
+  "initial_equity": 100000.0,
+  "quote_currency": "USD",
+  "rebalance_every_bars": 5,
+  "fill_timing": "next_open",
+  "slippage_bps": 1.5,
+  "sleeves": [
+    {
+      "id": "tradfi_tsmom_ls",
+      "name": "Cross-Asset L/S TSMOM",
+      "kind": "breakout_donchian",
+      "asset_class": "etf",
+      "weight_frac": 1.0,
+      "symbols": ["SPY", "QQQ", "EFA", "TLT", "GLD"],
+      "lookback_bars": 80
+    }
+  ],
+  "root": {
+    "CapitalSplit": {
+      "sleeves": [
+        {
+          "sleeve_id": "ts_SPY",
+          "weight_frac": 0.15,
+          "node": {
+            "IfElse": {
+              "node_id": "g_SPY",
+              "lhs": { "Ema": { "symbol": "SPY", "period": 15 } },
+              "op": "Gt",
+              "rhs": { "Ema": { "symbol": "SPY", "period": 80 } },
+              "hysteresis_pct": 0.005,
+              "true_label": "long",
+              "false_label": "short",
+              "then_branch": [{ "Asset": { "symbol": "SPY", "is_perp": false, "leverage": 1.0, "side_sign": 1.0 } }],
+              "else_branch": [{ "Asset": { "symbol": "SPY", "is_perp": false, "leverage": 1.0, "side_sign": -1.0 } }]
+            }
+          }
+        },
+        {
+          "sleeve_id": "ts_QQQ",
+          "weight_frac": 0.15,
+          "node": {
+            "IfElse": {
+              "node_id": "g_QQQ",
+              "lhs": { "Ema": { "symbol": "QQQ", "period": 15 } },
+              "op": "Gt",
+              "rhs": { "Ema": { "symbol": "QQQ", "period": 80 } },
+              "hysteresis_pct": 0.005,
+              "true_label": "long",
+              "false_label": "short",
+              "then_branch": [{ "Asset": { "symbol": "QQQ", "is_perp": false, "leverage": 1.0, "side_sign": 1.0 } }],
+              "else_branch": [{ "Asset": { "symbol": "QQQ", "is_perp": false, "leverage": 1.0, "side_sign": -1.0 } }]
+            }
+          }
+        },
+        {
+          "sleeve_id": "ts_EFA",
+          "weight_frac": 0.15,
+          "node": {
+            "IfElse": {
+              "node_id": "g_EFA",
+              "lhs": { "Ema": { "symbol": "EFA", "period": 15 } },
+              "op": "Gt",
+              "rhs": { "Ema": { "symbol": "EFA", "period": 80 } },
+              "hysteresis_pct": 0.005,
+              "true_label": "long",
+              "false_label": "short",
+              "then_branch": [{ "Asset": { "symbol": "EFA", "is_perp": false, "leverage": 1.0, "side_sign": 1.0 } }],
+              "else_branch": [{ "Asset": { "symbol": "EFA", "is_perp": false, "leverage": 1.0, "side_sign": -1.0 } }]
+            }
+          }
+        },
+        {
+          "sleeve_id": "ts_TLT",
+          "weight_frac": 0.25,
+          "node": {
+            "IfElse": {
+              "node_id": "g_TLT",
+              "lhs": { "Ema": { "symbol": "TLT", "period": 15 } },
+              "op": "Gt",
+              "rhs": { "Ema": { "symbol": "TLT", "period": 80 } },
+              "hysteresis_pct": 0.005,
+              "true_label": "long",
+              "false_label": "short",
+              "then_branch": [{ "Asset": { "symbol": "TLT", "is_perp": false, "leverage": 1.0, "side_sign": 1.0 } }],
+              "else_branch": [{ "Asset": { "symbol": "TLT", "is_perp": false, "leverage": 1.0, "side_sign": -1.0 } }]
+            }
+          }
+        },
+        {
+          "sleeve_id": "ts_GLD",
+          "weight_frac": 0.30,
+          "node": {
+            "IfElse": {
+              "node_id": "g_GLD",
+              "lhs": { "Ema": { "symbol": "GLD", "period": 15 } },
+              "op": "Gt",
+              "rhs": { "Ema": { "symbol": "GLD", "period": 80 } },
+              "hysteresis_pct": 0.005,
+              "true_label": "long",
+              "false_label": "short",
+              "then_branch": [{ "Asset": { "symbol": "GLD", "is_perp": false, "leverage": 1.0, "side_sign": 1.0 } }],
+              "else_branch": [{ "Asset": { "symbol": "GLD", "is_perp": false, "leverage": 1.0, "side_sign": -1.0 } }]
+            }
+          }
+        }
+      ]
+    }
+  },
+  "risk": {
+    "max_drawdown_halt_frac": 0.45,
+    "max_gross_exposure": 1.5,
+    "max_net_exposure": 1.5,
+    "max_symbol_weight": 1.0,
+    "min_margin_ratio": 0.20,
+    "min_liq_buffer_frac": 0.20
+  },
+  "mcpt": {
+    "method": "bar_return_perm",
+    "metric": "sharpe",
+    "seed": 20260702,
+    "permutations": 150,
+    "block_size": 1,
+    "alpha": 0.05
+  }
+}

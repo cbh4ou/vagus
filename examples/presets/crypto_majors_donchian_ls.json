@@ -1,0 +1,97 @@
+{
+  "schema_version": "1.0",
+  "id": "crypto_majors_donchian_ls",
+  "name": "Crypto · Majors Donchian 40d L/S",
+  "description": "Long/short 40-day Donchian channel breakout across BTC-USD (35%), ETH-USD (35%), and SOL-USD (30%) with 8% channel hysteresis, daily next-open rebalancing, and 4 bps slippage on real 2021–2026 Coinbase daily bars.",
+  "timeframe": "1d",
+  "annualization_bars": 365.0,
+  "initial_equity": 100000.0,
+  "quote_currency": "USD",
+  "rebalance_every_bars": 1,
+  "fill_timing": "next_open",
+  "slippage_bps": 4.0,
+  "sleeves": [
+    {
+      "id": "crypto_donch40_ls",
+      "name": "Majors Donchian 40d L/S",
+      "kind": "breakout_donchian",
+      "asset_class": "crypto_spot",
+      "weight_frac": 1.0,
+      "symbols": ["BTC-USD", "ETH-USD", "SOL-USD"],
+      "lookback_bars": 40
+    }
+  ],
+  "root": {
+    "CapitalSplit": {
+      "sleeves": [
+        {
+          "sleeve_id": "d_BTC-USD",
+          "weight_frac": 0.35,
+          "node": {
+            "IfElse": {
+              "node_id": "dc_BTC-USD",
+              "lhs": { "DonchianPos": { "symbol": "BTC-USD", "period": 40 } },
+              "op": "Gt",
+              "rhs": { "Constant": { "value": 0.5 } },
+              "hysteresis_pct": 0.08,
+              "true_label": "long",
+              "false_label": "short",
+              "then_branch": [{ "Asset": { "symbol": "BTC-USD", "is_perp": false, "leverage": 1.0, "side_sign": 1.0 } }],
+              "else_branch": [{ "Asset": { "symbol": "BTC-USD", "is_perp": false, "leverage": 1.0, "side_sign": -1.0 } }]
+            }
+          }
+        },
+        {
+          "sleeve_id": "d_ETH-USD",
+          "weight_frac": 0.35,
+          "node": {
+            "IfElse": {
+              "node_id": "dc_ETH-USD",
+              "lhs": { "DonchianPos": { "symbol": "ETH-USD", "period": 40 } },
+              "op": "Gt",
+              "rhs": { "Constant": { "value": 0.5 } },
+              "hysteresis_pct": 0.08,
+              "true_label": "long",
+              "false_label": "short",
+              "then_branch": [{ "Asset": { "symbol": "ETH-USD", "is_perp": false, "leverage": 1.0, "side_sign": 1.0 } }],
+              "else_branch": [{ "Asset": { "symbol": "ETH-USD", "is_perp": false, "leverage": 1.0, "side_sign": -1.0 } }]
+            }
+          }
+        },
+        {
+          "sleeve_id": "d_SOL-USD",
+          "weight_frac": 0.30,
+          "node": {
+            "IfElse": {
+              "node_id": "dc_SOL-USD",
+              "lhs": { "DonchianPos": { "symbol": "SOL-USD", "period": 40 } },
+              "op": "Gt",
+              "rhs": { "Constant": { "value": 0.5 } },
+              "hysteresis_pct": 0.08,
+              "true_label": "long",
+              "false_label": "short",
+              "then_branch": [{ "Asset": { "symbol": "SOL-USD", "is_perp": false, "leverage": 1.0, "side_sign": 1.0 } }],
+              "else_branch": [{ "Asset": { "symbol": "SOL-USD", "is_perp": false, "leverage": 1.0, "side_sign": -1.0 } }]
+            }
+          }
+        }
+      ]
+    }
+  },
+  "risk": {
+    "max_drawdown_halt_frac": 0.45,
+    "max_gross_exposure": 1.5,
+    "max_net_exposure": 1.5,
+    "max_symbol_weight": 1.0,
+    "min_margin_ratio": 0.20,
+    "min_liq_buffer_frac": 0.20
+  },
+  "mcpt": {
+    "method": "bar_return_perm",
+    "metric": "sharpe",
+    "seed": 20260701,
+    "permutations": 150,
+    "block_size": 1,
+    "alpha": 0.05
+  }
+}
