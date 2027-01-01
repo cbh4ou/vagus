@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Fast local pre-push gate mirroring CI's check-and-test job (~3s warm).
+# Enable with: git config core.hooksPath .githooks
+# Bypass once: git push --no-verify
+
+if command -v blood >/dev/null 2>&1; then
+  BLOOD_BIN="blood"
+elif [ -x "$HOME/.blood/bin/blood" ]; then
+  BLOOD_BIN="$HOME/.blood/bin/blood"
+else
+  echo "pre-push: warning: blood not found on PATH or at \$HOME/.blood/bin/blood; skipping local checks." >&2
+  exit 0
+fi
+
+echo "pre-push: running blood check, lint, and test..."
+"$BLOOD_BIN" check
+"$BLOOD_BIN" lint
+"$BLOOD_BIN" test

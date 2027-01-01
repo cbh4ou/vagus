@@ -1,0 +1,102 @@
+name: Setup Blood toolchain and caches
+description: Reuse pre-installed Clang/lld when available, install/cache Blood toolchain, and cache compiler object store.
+
+inputs:
+  blood-version:
+    description: Exact Blood toolchain version (e.g. 0.0.28)
+    required: true
+  cache-scope:
+    description: Cache scope suffix for ~/.cache/blood (e.g. check-test, cli, cabi, wasm)
+    required: true
+  need-wasm-ld:
+    description: Whether wasm-ld must be available on PATH
+    required: false
+    default: "false"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Ensure Clang and lld (wasm-ld)
+      shell: bash
+      env:
+        NEED_WASM_LD: ${{ inputs.need-wasm-ld }}
+      run: |
+        set -euo pipefail
+        mkdir -p "$HOME/.local/bin"
+        echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+        export PATH="$HOME/.local/bin:$PATH"
+
+        link_highest() {
+          local base="$1"
+          local regex="$2"
+          if command -v "$base" >/dev/null 2>&1; then
+            return 0
+          fi
+          local candidate
+          candidate="$(compgen -c "${base}-" | grep -E "$regex" | sort -V | tail -n 1 || true)"
+          if [ -n "$candidate" ]; then
+            ln -sf "$(command -v "$candidate")" "$HOME/.local/bin/$base"
+            echo "Linked $base -> $(command -v "$candidate")"
+          fi
+        }
+
+        link_highest clang '^clang-[0-9]+$'
+        link_highest wasm-ld '^wasm-ld-[0-9]+$'
+        link_highest ld.lld '^ld\.lld-[0-9]+$'
+
+        need_apt=0
+        if ! command -v clang >/dev/null 2>&1; then
+          need_apt=1
+        fi
+        if [ "$NEED_WASM_LD" = "true" ] && ! command -v wasm-ld >/dev/null 2>&1; then
+          need_apt=1
+        fi
+
+        if [ "$need_apt" -eq 1 ]; then
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld
+        else
+          echo "Reusing pre-installed clang/lld without apt-get."
+        fi
+
+    - name: Cache Blood toolchain
+      id: cache-blood-toolchain
+      uses: actions/cache@v4
+      with:
+        path: ~/.blood
+        key: blood-toolchain-${{ runner.os }}-v${{ inputs.blood-version }}
+
+    - name: Install Blood v${{ inputs.blood-version }}
+      if: steps.cache-blood-toolchain.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        BLOOD_VERSION: ${{ inputs.blood-version }}
+      run: |
+        set -euo pipefail
+        curl -fsSL https://blood-lang.org/install.sh | sh
+
+    - name: Add Blood to PATH and verify toolchain
+      shell: bash
+      env:
+        BLOOD_VERSION: ${{ inputs.blood-version }}
+      run: |
+        set -euo pipefail
+        if [ ! -x "$HOME/.blood/bin/blood" ]; then
+          echo "Blood binary missing after cache restore; reinstalling v${BLOOD_VERSION}."
+          curl -fsSL https://blood-lang.org/install.sh | sh
+        fi
+        echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+        clang --version | head -n 1
+        if command -v wasm-ld >/dev/null 2>&1; then
+          wasm-ld --version | head -n 1
+        fi
+        "$HOME/.blood/bin/blood" --version
+
+    - name: Cache Blood compiler and object cache
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/blood
+        key: blood-cache-${{ runner.os }}-v${{ inputs.blood-version }}-${{ inputs.cache-scope }}-${{ hashFiles('workspace.blood', 'package.lock', 'packages/**/*.blood') }}
+        restore-keys: |
+          blood-cache-${{ runner.os }}-v${{ inputs.blood-version }}-${{ inputs.cache-scope }}-
+          blood-cache-${{ runner.os }}-v${{ inputs.blood-version }}-
