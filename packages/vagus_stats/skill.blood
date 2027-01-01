@@ -1,0 +1,259 @@
+namespace vagus_stats
+
+// Signal skill evaluation: exact Mann-Whitney ROC-AUC (with average-rank tie
+// handling), ON/OFF forward-return spread, precision/recall/hit-rate, Pearson
+// information coefficient (IC), and calibration buckets (caps: []).
+
+@derive(std.Json, Copy)
+pub struct CalibrationBucket {
+    pub lo: f64,
+    pub hi: f64,
+    pub count: u64,
+    pub pos_rate: f64,
+    pub mean_fwd_ret: f64,
+}
+
+@derive(std.Json)
+pub struct SignalSkillResult {
+    pub n_valid: u64,
+    pub n_pos: u64,
+    pub n_on: u64,
+    pub n_off: u64,
+    pub base_rate: f64,
+    pub roc_auc: f64,
+    pub mean_fwd_on: f64,
+    pub mean_fwd_off: f64,
+    pub spread_on_off: f64,
+    pub precision: f64,
+    pub recall: f64,
+    pub hit_rate: f64,
+    pub ic_pearson: f64,
+    pub buckets: Vec<CalibrationBucket>,
+}
+
+fn empty_signal_skill() -> SignalSkillResult {
+    SignalSkillResult {
+        n_valid: 0,
+        n_pos: 0,
+        n_on: 0,
+        n_off: 0,
+        base_rate: 0.0,
+        roc_auc: 0.5,
+        mean_fwd_on: 0.0,
+        mean_fwd_off: 0.0,
+        spread_on_off: 0.0,
+        precision: 0.0,
+        recall: 0.0,
+        hit_rate: 0.0,
+        ic_pearson: 0.0,
+        buckets: [],
+    }
+}
+
+fn sort_pairs_by_score(mut scores: Vec<f64>, mut labels: Vec<bool>) {
+    let n = scores.len()
+    if (n < 2) { return }
+    // Deterministic in-place insertion/shell sort (fast, zero recursion stack risk).
+    let gap = n / 2
+    while (gap > 0) {
+        for i in gap..n {
+            let s = scores[i]
+            let lbl = labels[i]
+            let j = i
+            while (j >= gap && scores[j - gap] > s) {
+                scores[j] = scores[j - gap]
+                labels[j] = labels[j - gap]
+                j -= gap
+            }
+            scores[j] = s
+            labels[j] = lbl
+        }
+        gap = gap / 2
+    }
+}
+
+fn compute_roc_auc_pairs(scores_in: [f64], labels_in: [bool], n_pos: u64) -> f64 {
+    let n = scores_in.len()
+    if (n == 0 || n_pos == 0 || n_pos >= n) {
+        return 0.5
+    }
+    let scores: Vec<f64> = Vec.with_capacity(n)
+    let labels: Vec<bool> = Vec.with_capacity(n)
+    for i in 0u64..n {
+        scores.push(scores_in[i])
+        labels.push(labels_in[i])
+    }
+    sort_pairs_by_score(mut scores, mut labels)
+    let pos_rank_sum = 0.0
+    let i: u64 = 0
+    while (i < n) {
+        let j = i + 1
+        while (j < n && scores[j] == scores[i]) {
+            j += 1
+        }
+        // 1-indexed average rank for ties across [i, j).
+        let avg_rank = 0.5 * (i.to_f64() + (j - 1).to_f64()) + 1.0
+        for k in i..j {
+            if (labels[k]) {
+                pos_rank_sum += avg_rank
+            }
+        }
+        i = j
+    }
+    let np = n_pos.to_f64()
+    let nn = (n - n_pos).to_f64()
+    let auc = (pos_rank_sum - np * (np + 1.0) * 0.5) / (np * nn)
+    vagus_core.clamp_f64(vagus_core.finite_or(auc, 0.5), 0.0, 1.0)
+}
+
+pub fn compute_signal_skill(
+    signal: [f64],
+    forward_returns: [f64],
+    threshold: f64,
+    target_threshold: f64,
+    n_buckets_in: u64,
+) -> SignalSkillResult {
+    let n_raw = if (signal.len() < forward_returns.len()) { signal.len() } else { forward_returns.len() }
+    if (n_raw == 0) {
+        return empty_signal_skill()
+    }
+    let sigs: Vec<f64> = []
+    let fwds: Vec<f64> = []
+    let lbls: Vec<bool> = []
+    let n_pos: u64 = 0
+    let n_on: u64 = 0
+    let n_off: u64 = 0
+    let tp: u64 = 0
+    let hit_on: u64 = 0
+    let sum_on = 0.0
+    let sum_off = 0.0
+    let sum_s = 0.0
+    let sum_f = 0.0
+    let min_s = 0.0
+    let max_s = 0.0
+    let has_any = false
+
+    for i in 0u64..n_raw {
+        let sv = signal[i]
+        let fv = forward_returns[i]
+        if (!vagus_core.is_finite(sv) || !vagus_core.is_finite(fv)) {
+            continue
+        }
+        let is_pos = fv >= target_threshold
+        let is_on = sv >= threshold
+        if (!has_any) {
+            min_s = sv
+            max_s = sv
+            has_any = true
+        } else {
+            if (sv < min_s) { min_s = sv }
+            if (sv > max_s) { max_s = sv }
+        }
+        sigs.push(sv)
+        fwds.push(fv)
+        lbls.push(is_pos)
+        sum_s += sv
+        sum_f += fv
+        if (is_pos) { n_pos += 1 }
+        if (is_on) {
+            n_on += 1
+            sum_on += fv
+            if (is_pos) { tp += 1 }
+            if (fv > 0.0) { hit_on += 1 }
+        } else {
+            n_off += 1
+            sum_off += fv
+        }
+    }
+
+    let n_valid = sigs.len()
+    if (n_valid == 0) {
+        return empty_signal_skill()
+    }
+
+    let nv_f = n_valid.to_f64()
+    let mean_s = sum_s / nv_f
+    let mean_f = sum_f / nv_f
+    let cov = 0.0
+    let var_s = 0.0
+    let var_f = 0.0
+    for i in 0u64..n_valid {
+        let ds = sigs[i] - mean_s
+        let df = fwds[i] - mean_f
+        cov += ds * df
+        var_s += ds * ds
+        var_f += df * df
+    }
+    let denom_ic = std.f64.sqrt(var_s * var_f)
+    let ic = if (denom_ic > 1e-18) { vagus_core.finite_or(cov / denom_ic, 0.0) } else { 0.0 }
+
+    let mean_fwd_on = if (n_on > 0) { sum_on / n_on.to_f64() } else { 0.0 }
+    let mean_fwd_off = if (n_off > 0) { sum_off / n_off.to_f64() } else { 0.0 }
+    let spread = if (n_on > 0 && n_off > 0) { mean_fwd_on - mean_fwd_off } else { 0.0 }
+    let precision = if (n_on > 0) { tp.to_f64() / n_on.to_f64() } else { 0.0 }
+    let recall = if (n_pos > 0) { tp.to_f64() / n_pos.to_f64() } else { 0.0 }
+    let hit_rate = if (n_on > 0) { hit_on.to_f64() / n_on.to_f64() } else { 0.0 }
+    let base_rate = n_pos.to_f64() / nv_f
+    let auc = compute_roc_auc_pairs(sigs.view_of(), lbls.view_of(), n_pos)
+
+    let nb = if (n_buckets_in < 1) { 1u64 } else if (n_buckets_in > 20) { 20u64 } else { n_buckets_in }
+    let lo_all = if (min_s >= 0.0 && max_s <= 1.0) { 0.0 } else { min_s }
+    let hi_all = if (min_s >= 0.0 && max_s <= 1.0) { 1.0 } else { max_s }
+    let span = hi_all - lo_all
+    let b_counts: Vec<u64> = Vec.filled(nb, 0u64)
+    let b_pos: Vec<u64> = Vec.filled(nb, 0u64)
+    let b_sum: Vec<f64> = Vec.filled(nb, 0.0)
+
+    for i in 0u64..n_valid {
+        let bi: u64 = if (span <= 1e-18) {
+            0u64
+        } else {
+            let rel = (sigs[i] - lo_all) / span
+            let raw_b = (rel * nb.to_f64()).to_i64()
+            if (raw_b < 0) {
+                0u64
+            } else if (raw_b.to_u64() >= nb) {
+                nb - 1
+            } else {
+                raw_b.to_u64()
+            }
+        }
+        b_counts[bi] = b_counts[bi] + 1
+        if (lbls[i]) {
+            b_pos[bi] = b_pos[bi] + 1
+        }
+        b_sum[bi] = b_sum[bi] + fwds[i]
+    }
+
+    let step = if (span <= 1e-18) { 0.0 } else { span / nb.to_f64() }
+    let buckets: Vec<CalibrationBucket> = Vec.with_capacity(nb)
+    for bi in 0u64..nb {
+        let lo = lo_all + bi.to_f64() * step
+        let hi = if (bi + 1 == nb) { hi_all } else { lo_all + (bi + 1).to_f64() * step }
+        let cnt = b_counts[bi]
+        buckets.push(CalibrationBucket {
+            lo: lo,
+            hi: hi,
+            count: cnt,
+            pos_rate: if (cnt > 0) { b_pos[bi].to_f64() / cnt.to_f64() } else { 0.0 },
+            mean_fwd_ret: if (cnt > 0) { b_sum[bi] / cnt.to_f64() } else { 0.0 },
+        })
+    }
+
+    SignalSkillResult {
+        n_valid: n_valid,
+        n_pos: n_pos,
+        n_on: n_on,
+        n_off: n_off,
+        base_rate: base_rate,
+        roc_auc: auc,
+        mean_fwd_on: mean_fwd_on,
+        mean_fwd_off: mean_fwd_off,
+        spread_on_off: spread,
+        precision: precision,
+        recall: recall,
+        hit_rate: hit_rate,
+        ic_pearson: ic,
+        buckets: buckets,
+    }
+}

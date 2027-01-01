@@ -24,6 +24,23 @@ fn first_valid_idx(valid: [bool]) -> Option<u64> {
     .None
 }
 
+fn first_contiguous_valid_start(valid: [bool], width: u64) -> Option<u64> {
+    let n = valid.len()
+    if (width == 0 || width > n) { return .None }
+    let run: u64 = 0
+    for i in 0u64..n {
+        if (valid[i]) {
+            run += 1
+            if (run >= width) {
+                return .Some(i + 1 - width)
+            }
+        } else {
+            run = 0
+        }
+    }
+    .None
+}
+
 fn exact_window_mean(vals: [f64], start: u64, end_excl: u64) -> f64 {
     let sum = 0.0
     let c = 0.0
@@ -102,10 +119,10 @@ pub fn series_ema(s: SignalSeries, period: u64, sma_seeded: bool) -> SignalSerie
     let .Some(start) = first_valid_idx(s.valid.view_of()) else { return out }
     let alpha = 2.0 / (p.to_f64() + 1.0)
     if (sma_seeded) {
-        if (start + p > n) { return out }
-        let seed = exact_window_mean(s.values.view_of(), start, start + p)
+        let .Some(seed_start) = first_contiguous_valid_start(s.valid.view_of(), p) else { return out }
+        let seed = exact_window_mean(s.values.view_of(), seed_start, seed_start + p)
         let prev = seed
-        let beg = start + p - 1
+        let beg = seed_start + p - 1
         out.values[beg] = prev
         out.valid[beg] = true
         for t in (beg + 1)..n {
@@ -179,8 +196,7 @@ pub fn series_rsi(s: SignalSeries, period: u64) -> SignalSeries {
     let n = s.values.len()
     let out = signal_series_empty(n)
     let p = if (period < 1) { 1 } else { period }
-    let .Some(start) = first_valid_idx(s.valid.view_of()) else { return out }
-    if (start + p >= n) { return out }
+    let .Some(start) = first_contiguous_valid_start(s.valid.view_of(), p + 1) else { return out }
     let pf = p.to_f64()
     let prev_gain = 0.0
     let prev_loss = 0.0
@@ -406,7 +422,7 @@ pub fn series_macd(s: SignalSeries, fast_in: u64, slow_in: u64, signal_in: u64) 
         fast = slow
         slow = tmp
     }
-    let .Some(start) = first_valid_idx(s.valid.view_of()) else { return (macd_out, sig_out, hist_out) }
+    let .Some(start) = first_contiguous_valid_start(s.valid.view_of(), slow) else { return (macd_out, sig_out, hist_out) }
     let lookback_ema = slow - 1
     let lookback_sig = sig_p - 1
     let total_lb = lookback_ema + lookback_sig

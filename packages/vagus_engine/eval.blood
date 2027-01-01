@@ -361,6 +361,15 @@ pub fn indicator_key(ind: IndicatorSpec) -> str {
         .Breadth { symbols, period, threshold } => "br:${symbols.len()}:${period}:${threshold}",
         .External { series, period } => "ext:${series}:${period}",
         .Expr { expr } => "expr:${vagus_signals.expr_key(expr)}",
+        .WeightedVote { terms, min_valid, smooth_period } => {
+            let k = "wv:${min_valid}:${smooth_period}:["
+            for idx in 0u64..terms.len() {
+                if (idx > 0) { k.push(",") }
+                k.push("${terms[idx].weight}:${indicator_key(terms[idx].indicator)}")
+            }
+            k.push("]")
+            k
+        },
     }
 }
 
@@ -638,6 +647,43 @@ pub fn precompute_indicator_series(m: MarketView, ind: IndicatorSpec) -> CachedS
         .Expr { expr } => {
             let ss = eval_expr(m, expr)
             CachedSeries { values: ss.values, valid: ss.valid }
+        },
+        .WeightedVote { terms, min_valid, smooth_period } => {
+            let series_list: Vec<CachedSeries> = Vec.with_capacity(terms.len())
+            let weights: Vec<f64> = Vec.with_capacity(terms.len())
+            for term in terms {
+                series_list.push(precompute_indicator_series(m, term.indicator))
+                weights.push(term.weight)
+            }
+            let min_v = if (min_valid < 1) { 1u64 } else { min_valid }
+            let raw = vagus_signals.signal_series_empty(n)
+            for t in 0u64..n {
+                let w_sum = 0.0
+                let v_sum = 0.0
+                let n_ok: u64 = 0
+                for j in 0u64..series_list.len() {
+                    let w = weights[j]
+                    if (w <= 0.0 || !vagus_core.is_finite(w)) { continue }
+                    if (t < series_list[j].valid.len() && series_list[j].valid[t]) {
+                        let val = series_list[j].values[t]
+                        if (vagus_core.is_finite(val)) {
+                            w_sum += w
+                            v_sum += w * val
+                            n_ok += 1
+                        }
+                    }
+                }
+                if (n_ok >= min_v && w_sum > 1e-18) {
+                    raw.values[t] = v_sum / w_sum
+                    raw.valid[t] = true
+                }
+            }
+            if (smooth_period > 1) {
+                let sm = vagus_signals.series_sma(raw, smooth_period)
+                CachedSeries { values: sm.values, valid: sm.valid }
+            } else {
+                CachedSeries { values: raw.values, valid: raw.valid }
+            }
         },
     }
 }
@@ -1155,7 +1201,7 @@ fn populate_cache_for_node(mut cache: IndicatorCache, m: MarketView, node: Strat
                 populate_cache_for_node(mut cache, m, ch)
             }
         },
-        .IfElse { node_id: _, lhs, op: _, rhs, hysteresis_pct: _, true_label: _, false_label: _, then_branch, else_branch } => {
+        .IfElse { node_id: _, lhs, op: _, rhs, hysteresis_pct: _, true_label: _, false_label: _, then_branch, else_branch, hysteresis_on: _, hysteresis_off: _, confirm_bars: _ } => {
             ensure_ind_cached(mut cache, m, lhs)
             ensure_ind_cached(mut cache, m, rhs)
             for ch in then_branch { populate_cache_for_node(mut cache, m, ch) }
@@ -1265,6 +1311,7 @@ pub fn eval_indicator_at(m: MarketView, ind: IndicatorSpec, t: u64) -> Option<f6
 
 pub struct AstEvalState {
     pub if_states: Map<str, bool>,
+    pub if_confirm_counts: Map<str, u64>,
     pub active_ranks: Map<str, Vec<str>>,
     pub last_weights: Map<str, Vec<f64>>,
 }
@@ -1272,6 +1319,7 @@ pub struct AstEvalState {
 pub fn eval_state_new() -> AstEvalState {
     AstEvalState {
         if_states: Map.new(),
+        if_confirm_counts: Map.new(),
         active_ranks: Map.new(),
         last_weights: Map.new(),
     }
@@ -1287,6 +1335,8 @@ fn eval_compare_hysteresis(
     rhs_v: f64,
     op: CompareOp,
     hyst_pct: f64,
+    hyst_on: f64,
+    hyst_off: f64,
     prev_state: Option<bool>,
 ) -> bool {
     let base_true = match op {
@@ -1295,14 +1345,24 @@ fn eval_compare_hysteresis(
         .Lt => lhs_v < rhs_v,
         .Lte => lhs_v <= rhs_v,
     }
-    if (hyst_pct <= 0.0 || prev_state.is_none()) {
+    let has_asym = hyst_on > 0.0 || hyst_off > 0.0
+    let on_h = if (has_asym) { if (hyst_on > 0.0) { hyst_on } else { 0.0 } } else { hyst_pct }
+    let off_h = if (has_asym) { if (hyst_off > 0.0) { hyst_off } else { 0.0 } } else { hyst_pct }
+    if (on_h <= 0.0 && off_h <= 0.0) {
+        return base_true
+    }
+    if (prev_state.is_none()) {
         return base_true
     }
     let was_true = prev_state ?? false
+    let eff_h = if (was_true) { off_h } else { on_h }
+    if (eff_h <= 0.0) {
+        return base_true
+    }
     let band = if (vagus_core.abs_f64(rhs_v) > 1e-9) {
-        vagus_core.abs_f64(rhs_v) * hyst_pct
+        vagus_core.abs_f64(rhs_v) * eff_h
     } else {
-        hyst_pct
+        eff_h
     }
     match op {
         .Gt => if (was_true) { lhs_v > rhs_v - band } else { lhs_v > rhs_v + band },
@@ -1523,14 +1583,32 @@ pub fn eval_node_at_cached(
             }
             EvalOutput { weights: zeros, regime_label: label }
         },
-        .IfElse { node_id, lhs, op, rhs, hysteresis_pct, true_label, false_label, then_branch, else_branch } => {
+        .IfElse { node_id, lhs, op, rhs, hysteresis_pct, true_label, false_label, then_branch, else_branch, hysteresis_on, hysteresis_off, confirm_bars } => {
             let lv = eval_indicator_cached(cache, m, lhs, t)
             let rv = eval_indicator_cached(cache, m, rhs, t)
             let prev = state.if_states.lookup(node_id)
-            let cond = if (lv is .Some(a) && rv is .Some(b)) {
-                eval_compare_hysteresis(a, b, op, hysteresis_pct, prev)
+            let raw_cond = if (lv is .Some(a) && rv is .Some(b)) {
+                eval_compare_hysteresis(a, b, op, hysteresis_pct, hysteresis_on, hysteresis_off, prev)
             } else {
                 prev ?? false
+            }
+            let cond = raw_cond
+            if (confirm_bars > 1 && prev is .Some(prev_b)) {
+                if (raw_cond == prev_b) {
+                    state.if_confirm_counts.insert(node_id.clone(), 0u64)
+                    cond = prev_b
+                } else {
+                    let cnt = (state.if_confirm_counts.lookup(node_id) ?? 0u64) + 1
+                    if (cnt >= confirm_bars) {
+                        state.if_confirm_counts.insert(node_id.clone(), 0u64)
+                        cond = raw_cond
+                    } else {
+                        state.if_confirm_counts.insert(node_id.clone(), cnt)
+                        cond = prev_b
+                    }
+                }
+            } else {
+                state.if_confirm_counts.insert(node_id.clone(), 0u64)
             }
             state.if_states.insert(node_id.clone(), cond)
             if (cond) {

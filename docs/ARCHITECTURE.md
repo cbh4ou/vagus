@@ -35,14 +35,14 @@ packages/vagus-ui (standalone zero-dep ES-module Web Components)                
 | `vagus_abi` | `[]` | Thin `@export` C11 `cdylib` (`vagus.h`) and freestanding `wasm32-unknown` (`vagus.wasm`) wrapper over `vagus_rpc` (ABI v2, 27 exports; [binary_abi.md](binary_abi.md)). |
 | `vagus_cli` | `[.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]` | Unified CLI, parallel `std.tasks.PoolTasks` MCPT runner, `bsqlite` history, TUI, and in-process `serve`/`mcp`. |
 | `vagus_server` | `[.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]` | Custom `std.sys.Net` HTTP/1.1 + RFC 6455 WebSocket server (`127.0.0.1:8787`, or `0.0.0.0:$PORT` for Cloud Run). |
-| `vagus_mcp` | `[.Clock, .Env, .Fs, .Stdio]` | Stdio JSON-RPC 2.0 MCP server exposing 15 research, backtest, audit, options, optimizer, and planning tools. |
+| `vagus_mcp` | `[.Clock, .Env, .Fs, .Stdio]` | Stdio JSON-RPC 2.0 MCP server exposing 16 research, backtest, audit, options, optimizer, and planning tools. |
 | `packages/vagus-ui` | JS (zero deps) | Standalone ES-module Web Components (`<vagus-compare-chart>`, `<vagus-split-explorer>`, `<vagus-monthly-heatmap>`, `<vagus-lob-ladder>`). |
 
 ## Surface Summary
 
 - **CLI (`vagus_cli`):** `version`, `help`, `run`, `plan`, `verify`, `audit`, `bench`, `sweep`, `wfo`, `eval-expr` (incl. `--formula`), `history`, `tui`, `serve`, `mcp`. Dataset commands accept `--external <file>`; `verify`/`audit` accept `--ext-perm <lockstep|circular_shift|independent>`. Env vars: `PORT`, `VAGUS_STUDIO_DIR`, `VAGUS_PRESETS_DIR`, `VAGUS_DATA_DIR`.
 - **HTTP/WS (`vagus_server`):** `GET /api/health`, `GET /api/presets`, `GET /api/dashboard.svg`, `POST /api/{run,plan,mcpt_curves,split_eval,analytics,lob_replay,audit,cscv_pbo,sweep,eval_expr,options,optimize,run_portfolio_signals}`, `WS /ws`, plus static Studio assets (11 presets, Formula/HTF DSL mode).
-- **MCP (`vagus_mcp`):** `list_presets`, `validate_strategy`, `run_backtest`, `run_mcpt`, `run_mcpt_curves`, `run_split_eval`, `run_analytics`, `run_audit`, `compute_cscv_pbo`, `permute_bars`, `plan_rebalance`, `render_dashboard_svg`, `price_option`, `optimize_weights`, `run_portfolio_signals`. Supports `ext_perm_mode`, opt-in `compact: true`, and `envelope: "v2"` ([`examples/mcp/README.md`](../examples/mcp/README.md)).
+- **MCP (`vagus_mcp`):** `list_presets`, `validate_strategy`, `run_backtest`, `run_mcpt`, `run_mcpt_curves`, `run_split_eval`, `run_analytics`, `run_audit`, `compute_cscv_pbo`, `eval_signal_skill`, `permute_bars`, `plan_rebalance`, `render_dashboard_svg`, `price_option`, `optimize_weights`, `run_portfolio_signals`. Supports `ext_perm_mode`, opt-in `compact: true`, and `envelope: "v2"` ([`examples/mcp/README.md`](../examples/mcp/README.md)).
 
 ## Blood `v0.0.28` Guardrails
 
