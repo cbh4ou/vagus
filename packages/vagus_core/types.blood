@@ -449,6 +449,7 @@ pub struct McptResult {
     pub null_scores_sample: Vec<f64>,
     pub histogram: Vec<HistogramBin> = [],
     pub wf_summary: Option<WalkForwardSummary>,
+    pub ext_perm_mode: str = "",
 }
 
 // Helper accessors for SleeveSpec params and VenueRules resolution.

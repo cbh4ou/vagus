@@ -1287,6 +1287,20 @@ fn apply_circular_shift_ext(src: MarketView, mut dst: MarketView, seed: u64) {
     }
 }
 
+// Resolve ExternalSeries permutation null mode.
+// Explicit "lockstep" / "circular_shift" / "independent" are honored literally.
+// Otherwise ("auto" / empty), stateful AST gates (confirm_bars / hysteresis)
+// reading ExternalSeries default to "circular_shift" so bar order is preserved.
+pub fn resolve_ext_perm_mode(requested: str, root: StrategyNode, m: MarketView) -> str {
+    if (requested == "lockstep" || requested == "circular_shift" || requested == "independent") {
+        return requested.clone()
+    }
+    if (m.n_ext > 0 && ast_has_stateful_gate(root)) {
+        return "circular_shift"
+    }
+    "lockstep"
+}
+
 // Zero-alloc synchronized multi-asset block permutation with configurable ExternalSeries null mode:
 //   "lockstep"       - co-permute ExternalSeries with OHLCV (default)
 //   "circular_shift" - keep OHLCV intact; circularly rotate each ExternalSeries randomly

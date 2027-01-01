@@ -792,3 +792,199 @@ pub fn compile_strategy_spec(spec: vagus_core.StrategySpec) -> StrategyNode {
     }
     .CapitalSplit { sleeves: entries }
 }
+
+fn ast_param_matches(key: str, node_id: str, field: str) -> bool {
+    key == field || (!node_id.is_empty() && key == "${node_id}.${field}")
+}
+
+fn apply_ast_override_vec(nodes: [StrategyNode], key: str, value: f64) -> Vec<StrategyNode> {
+    let out: Vec<StrategyNode> = Vec.with_capacity(nodes.len())
+    for n in nodes {
+        out.push(apply_ast_param_override(n, key, value))
+    }
+    out
+}
+
+pub fn apply_ast_param_override(node: StrategyNode, key: str, value: f64) -> StrategyNode {
+    match node {
+        .Cash => .Cash,
+        .Asset { symbol, is_perp, leverage, side_sign } => .Asset {
+            symbol: symbol.clone(),
+            is_perp: is_perp,
+            leverage: leverage,
+            side_sign: side_sign,
+        },
+        .Group { id, weighting, children, fixed_weights, vol_lookback } => {
+            let new_lb = if (ast_param_matches(key, id, "vol_lookback")) {
+                let rv = std.f64.round(value).to_u64()
+                if (rv < 1) { 1u64 } else { rv }
+            } else {
+                vol_lookback
+            }
+            .Group {
+                id: id.clone(),
+                weighting: weighting,
+                children: apply_ast_override_vec(children.view_of(), key, value),
+                fixed_weights: fixed_weights.clone(),
+                vol_lookback: new_lb,
+            }
+        },
+        .IfElse { node_id, lhs, op, rhs, hysteresis_pct, true_label, false_label, then_branch, else_branch, hysteresis_on, hysteresis_off, confirm_bars } => {
+            let new_conf = if (ast_param_matches(key, node_id, "confirm_bars")) {
+                if (value <= 0.0) { 0u64 } else { std.f64.round(value).to_u64() }
+            } else {
+                confirm_bars
+            }
+            let new_hyst = if (ast_param_matches(key, node_id, "hysteresis_pct")) {
+                vagus_core.max_f64(value, 0.0)
+            } else {
+                hysteresis_pct
+            }
+            let new_hyst_on = if (ast_param_matches(key, node_id, "hysteresis_on")) { value } else { hysteresis_on }
+            let new_hyst_off = if (ast_param_matches(key, node_id, "hysteresis_off")) { value } else { hysteresis_off }
+            let new_rhs = if (ast_param_matches(key, node_id, "threshold") || ast_param_matches(key, node_id, "rhs_value")) {
+                match rhs {
+                    .Constant { value: _ } => IndicatorSpec.Constant { value: value },
+                    other => other.clone(),
+                }
+            } else {
+                rhs.clone()
+            }
+            let new_lhs = match lhs {
+                .WeightedVote { terms, min_valid, smooth_period } => {
+                    let nv = if (ast_param_matches(key, node_id, "min_valid")) {
+                        let rv = std.f64.round(value).to_u64()
+                        if (rv < 1) { 1u64 } else { rv }
+                    } else {
+                        min_valid
+                    }
+                    let ns = if (ast_param_matches(key, node_id, "smooth_period")) {
+                        let rv = std.f64.round(value).to_u64()
+                        if (rv < 1) { 1u64 } else { rv }
+                    } else {
+                        smooth_period
+                    }
+                    IndicatorSpec.WeightedVote { terms: terms.clone(), min_valid: nv, smooth_period: ns }
+                },
+                other => other.clone(),
+            }
+            .IfElse {
+                node_id: node_id.clone(),
+                lhs: new_lhs,
+                op: op,
+                rhs: new_rhs,
+                hysteresis_pct: new_hyst,
+                true_label: true_label.clone(),
+                false_label: false_label.clone(),
+                then_branch: apply_ast_override_vec(then_branch.view_of(), key, value),
+                else_branch: apply_ast_override_vec(else_branch.view_of(), key, value),
+                hysteresis_on: new_hyst_on,
+                hysteresis_off: new_hyst_off,
+                confirm_bars: new_conf,
+            }
+        },
+        .ScaleCap { node_id, indicator, bands, active_branch, park_branch } => .ScaleCap {
+            node_id: node_id.clone(),
+            indicator: indicator.clone(),
+            bands: bands.clone(),
+            active_branch: apply_ast_override_vec(active_branch.view_of(), key, value),
+            park_branch: apply_ast_override_vec(park_branch.view_of(), key, value),
+        },
+        .FilterRank { node_id, universe, filter_metric, filter_min, rank_metric, mode, top_k, rank_buffer_mult, gross_exposure, max_asset_weight, weight_inertia, lookback, fallback_symbol, bottom_k, net_bias_frac, inverse_vol, rank_expr, filter_expr } => {
+            let new_top = if (ast_param_matches(key, node_id, "top_k")) {
+                if (value <= 0.0) { 0u64 } else { std.f64.round(value).to_u64() }
+            } else {
+                top_k
+            }
+            let new_bot = if (ast_param_matches(key, node_id, "bottom_k")) {
+                if (value <= 0.0) { 0u64 } else { std.f64.round(value).to_u64() }
+            } else {
+                bottom_k
+            }
+            let new_lb = if (ast_param_matches(key, node_id, "lookback")) {
+                let rv = std.f64.round(value).to_u64()
+                if (rv < 1) { 1u64 } else { rv }
+            } else {
+                lookback
+            }
+            let new_rbm = if (ast_param_matches(key, node_id, "rank_buffer_mult")) { vagus_core.max_f64(value, 1.0) } else { rank_buffer_mult }
+            let new_ge = if (ast_param_matches(key, node_id, "gross_exposure")) { vagus_core.max_f64(value, 0.0) } else { gross_exposure }
+            let new_maw = if (ast_param_matches(key, node_id, "max_asset_weight")) { vagus_core.max_f64(value, 0.0) } else { max_asset_weight }
+            let new_wi = if (ast_param_matches(key, node_id, "weight_inertia")) { vagus_core.clamp_f64(value, 0.0, 1.0) } else { weight_inertia }
+            let new_nb = if (ast_param_matches(key, node_id, "net_bias_frac")) { value } else { net_bias_frac }
+            let new_fmin = if (ast_param_matches(key, node_id, "filter_min")) { value } else { filter_min }
+            .FilterRank {
+                node_id: node_id.clone(),
+                universe: universe.clone(),
+                filter_metric: filter_metric.clone(),
+                filter_min: new_fmin,
+                rank_metric: rank_metric.clone(),
+                mode: mode,
+                top_k: new_top,
+                rank_buffer_mult: new_rbm,
+                gross_exposure: new_ge,
+                max_asset_weight: new_maw,
+                weight_inertia: new_wi,
+                lookback: new_lb,
+                fallback_symbol: fallback_symbol.clone(),
+                bottom_k: new_bot,
+                net_bias_frac: new_nb,
+                inverse_vol: inverse_vol,
+                rank_expr: rank_expr.clone(),
+                filter_expr: filter_expr.clone(),
+            }
+        },
+        .CapitalSplit { sleeves } => {
+            let out_sl: Vec<SleeveEntry> = Vec.with_capacity(sleeves.len())
+            for sl in sleeves {
+                out_sl.push(SleeveEntry {
+                    sleeve_id: sl.sleeve_id.clone(),
+                    weight_frac: sl.weight_frac,
+                    node: apply_ast_param_override(sl.node, key, value),
+                })
+            }
+            .CapitalSplit { sleeves: out_sl }
+        },
+    }
+}
+
+pub fn ast_has_stateful_gate(node: StrategyNode) -> bool {
+    match node {
+        .Cash => false,
+        .Asset { .. } => false,
+        .FilterRank { .. } => false,
+        .Group { children, .. } => {
+            for ch in children {
+                if (ast_has_stateful_gate(ch)) { return true }
+            }
+            false
+        },
+        .IfElse { hysteresis_pct, hysteresis_on, hysteresis_off, confirm_bars, then_branch, else_branch, .. } => {
+            if (confirm_bars > 1 || hysteresis_pct > 0.0 || hysteresis_on > 0.0 || hysteresis_off > 0.0) {
+                return true
+            }
+            for ch in then_branch {
+                if (ast_has_stateful_gate(ch)) { return true }
+            }
+            for ch in else_branch {
+                if (ast_has_stateful_gate(ch)) { return true }
+            }
+            false
+        },
+        .ScaleCap { active_branch, park_branch, .. } => {
+            for ch in active_branch {
+                if (ast_has_stateful_gate(ch)) { return true }
+            }
+            for ch in park_branch {
+                if (ast_has_stateful_gate(ch)) { return true }
+            }
+            false
+        },
+        .CapitalSplit { sleeves } => {
+            for sl in sleeves {
+                if (ast_has_stateful_gate(sl.node)) { return true }
+            }
+            false
+        },
+    }
+}
