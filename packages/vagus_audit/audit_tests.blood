@@ -203,4 +203,20 @@ test "run_audit_mv supports ext_perm_mode circular_shift and empirical DSR sweep
     assert rep.checks_run == 2
     assert rep.results[0].passed && rep.results[0].detail.contains("ext_perm_mode=circular_shift")
     assert rep.results[1].passed && rep.results[1].detail.contains("trial_sr_var_used=")
+
+    // Default ext_perm_mode ("auto") resolves to circular_shift for stateful ExternalSeries AST gates.
+    let ast_spec = mk_audit_spec()
+    ast_spec.root = "{\"IfElse\":{\"node_id\":\"mg\",\"lhs\":{\"External\":{\"series\":\"MACRO_GATE\",\"period\":1}},\"op\":\"Gt\",\"rhs\":{\"Constant\":{\"value\":0.5}},\"hysteresis_pct\":0.0,\"true_label\":\"on\",\"false_label\":\"off\",\"then_branch\":[{\"Asset\":{\"symbol\":\"BTC-PERP\",\"is_perp\":true,\"leverage\":1.0,\"side_sign\":1.0}}],\"else_branch\":[\"Cash\"],\"confirm_bars\":3}}"
+    let auto_checks: Vec<AuditCheckSpec> = [
+        AuditCheckSpec {
+            kind: "permutation",
+            label: "auto_cs",
+            method: "bar_perm",
+            permutations: 6,
+            seed: 99,
+            max_value: 1.0,
+        },
+    ]
+    let rep_auto = run_audit_mv(ast_spec, m, auto_checks.view_of())
+    assert rep_auto.checks_run == 1 && rep_auto.results[0].detail.contains("ext_perm_mode=circular_shift")
 }

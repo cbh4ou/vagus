@@ -68,11 +68,12 @@ pub fn run_is_mcpt_shard_mv(
     metric: str,
 ) -> Vec<f64> {
     let bs = if (block_size < 1) { 1 } else { block_size }
+    let eff_mode = vagus_engine.resolve_ext_perm_mode("auto", root, m)
     let dst_m = vagus_engine.market_view_clone_shape(m)
     let scores: Vec<f64> = Vec.with_capacity(count)
     for k in 0u64..count {
         let trial_seed = vagus_core.mix_seed(base_seed, start_idx + k)
-        vagus_engine.permute_market_view_into(m, mut dst_m, trial_seed, bs)
+        vagus_engine.permute_market_view_mode_into(m, mut dst_m, trial_seed, bs, eff_mode)
         let sc = vagus_engine.run_backtest_score_only(spec, root, dst_m, metric)
         scores.push(sc)
     }
@@ -152,24 +153,26 @@ pub fn run_is_mcpt_mv(
     metric: str,
     alpha: f64,
 ) -> vagus_core.McptResult {
-    let n_perms = if (permutations < 1) { 1 } else { permutations }
-    let obs_res = vagus_engine.run_backtest_ast_mv(spec, root, m)
-    let obs_score = extract_metric(obs_res, metric)
-    let obs_rets = bar_returns_from_result(obs_res)
-    let null_scores = run_is_mcpt_shard_mv(spec, root, m, 0, n_perms, seed, block_size, metric)
-    finalize_is_mcpt(
-        spec.id, obs_score, obs_rets.view_of(), spec.annualization_bars,
-        obs_res.metrics.sharpe, move null_scores, n_perms, seed, block_size,
-        metric, alpha, .None,
-    )
+    run_is_mcpt_mode_mv(spec, root, m, permutations, seed, block_size, metric, alpha, "auto")
 }
 
-// Apply parameter overrides across all sleeves (top-level or matching key in SleeveSpec.params).
+// Apply parameter overrides across top-level fields, sleeves, and root StrategyNode AST.
 pub fn apply_param_overrides(
     spec: vagus_core.StrategySpec,
     overrides: [ParamOverride],
 ) -> vagus_core.StrategySpec {
     let out = spec.clone()
+    let has_root = !out.root.is_empty() && out.root != "null"
+    let ast_mutated = false
+    let ast_node: vagus_engine.StrategyNode = .Cash
+    if (has_root) {
+        let dec = try vagus_engine.decode_strategy_node(out.root)
+        if (dec is .Ok(node)) {
+            ast_node = node
+        } else {
+            has_root = false
+        }
+    }
     for ov in overrides {
         if (ov.key == "rebalance_every_bars") {
             let rv = std.f64.round(ov.value).to_u64()
@@ -188,6 +191,10 @@ pub fn apply_param_overrides(
             out.risk.target_annual_vol_frac = vagus_core.max_f64(ov.value, 0.0)
             continue
         }
+        if (has_root) {
+            ast_node = vagus_engine.apply_ast_param_override(ast_node, ov.key, ov.value)
+            ast_mutated = true
+        }
         for sl_i in 0u64..out.sleeves.len() {
             let updated = false
             for pi in 0u64..out.sleeves[sl_i].params.len() {
@@ -200,6 +207,9 @@ pub fn apply_param_overrides(
                 out.sleeves[sl_i].params.push(vagus_core.ParamKV { key: ov.key.clone(), value: ov.value })
             }
         }
+    }
+    if (ast_mutated) {
+        out.root = vagus_engine.encode_strategy_node(ast_node)
     }
     out
 }

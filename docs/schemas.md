@@ -172,11 +172,12 @@ Stop evaluation is conservative (`sl_stop` → `trailing_stop` → `tp_stop` →
 ## 8. Statistical Validation, Audit & Microstructure Contracts
 
 ### `McptResult` & `McptCurveBands` (`vagus_stats`)
-- **`ext_perm_mode` (optional request field, default `"lockstep"`):**
+- **`ext_perm_mode` (optional request field, default `"auto"`):**
+  - `"auto"`: resolves to `"circular_shift"` when `ExternalSeries` are attached and the strategy AST contains stateful `IfElse` gates (`confirm_bars > 1` or non-zero hysteresis), else `"lockstep"`.
   - `"lockstep"`: permutes `ExternalSeries` with the exact same index map as OHLCV.
   - `"circular_shift"`: leaves OHLCV intact and circularly shifts each `ExternalSeries` by a random offset in `[min_shift .. n_bars - min_shift]`.
   - `"independent"`: permutes OHLCV with `seed` and `ExternalSeries` independently with `mix_seed(seed, 0x9E3779B9)`.
-- **`McptResult`:** `schema_version`, `strategy_id`, `method` (`"bar_return_perm"` \| `"sign_flip"` \| `"block_bootstrap"`), `metric`, `seed: u64`, `permutations: u64`, `block_size: u64`, `observed_score`, `null_mean`, `null_std`, `null_p50`, `null_p95`, `null_p99`, `exceed_count: u64`, `p_value` (`(exceed_count + 1) / (permutations + 1)`), `deflated_sharpe`, `ci_lower_95`, `ci_upper_95`, `passed: bool`, `alpha: f64`, `histogram: Vec<HistogramBin>`, `null_scores_sample: Vec<f64>`, `wf_summary: Option<WalkForwardSummary>`.
+- **`McptResult`:** `schema_version`, `strategy_id`, `method` (`"bar_return_perm"` \| `"sign_flip"` \| `"block_bootstrap"`), `metric`, `seed: u64`, `permutations: u64`, `block_size: u64`, `observed_score`, `null_mean`, `null_std`, `null_p50`, `null_p95`, `null_p99`, `exceed_count: u64`, `p_value` (`(exceed_count + 1) / (permutations + 1)`), `deflated_sharpe`, `ci_lower_95`, `ci_upper_95`, `passed: bool`, `alpha: f64`, `histogram: Vec<HistogramBin>`, `null_scores_sample: Vec<f64>`, `wf_summary: Option<WalkForwardSummary>`, `ext_perm_mode: str = ""` (effective mode used).
 - **`McptCurveBands`:** `n_bars: u64`, `timestamps: Vec<i64>`, `observed_curve: Vec<f64>`, `p05`/`p25`/`p50`/`p75`/`p95: Vec<f64>`, `sample_curves: Vec<Vec<f64>>`.
 
 ### `SplitEvalResult` (`vagus_stats`)
@@ -189,8 +190,11 @@ Stop evaluation is conservative (`sl_stop` → `trailing_stop` → `tp_stop` →
 ### `CscvResult` (`vagus_stats`)
 `n_trials`, `n_bars`, `n_blocks`, `combinations`, `pbo`, `prob_oos_loss`, `mean_is_sharpe`, `mean_oos_sharpe`, `median_logit`, `logits: Vec<f64>`.
 
+### `SignalSkillResult` (`vagus_stats` / `eval_signal_skill`)
+`n_valid`, `n_pos`, `n_on`, `n_off`, `base_rate`, `roc_auc`, `mean_fwd_on`, `mean_fwd_off`, `spread_on_off`, `precision`, `recall`, `hit_rate`, `ic_pearson`, `ic_spearman` (average-rank tie-handled Spearman correlation), `brier_score` (unit-interval signals scored directly; unbounded signals min-max normalized to `[0, 1]`), `brier_skill_score` (`1 - brier / (p̄(1-p̄))`), `buckets: Vec<{ lo, hi, count, pos_rate, mean_fwd_ret }>`.
+
 ### `AuditCheckSpec` & `AuditReport` (`vagus_audit`)
-- **`AuditCheckSpec`:** `kind` (`"prefix_invariance"` \| `"min_trades"` \| `"min_bars"` \| `"psr"` \| `"min_trl"` \| `"dsr"` \| `"permutation"` \| `"split_eval"` \| `"friction_stress"` \| `"tail_concentration"` \| `"param_sensitivity"`), `label`, `cuts`, `tol`, `min_value`, `max_value`, `sr_benchmark_annual`, `confidence`, `n_trials`, `trial_sr_var`, `method`, `ext_perm_mode` (default `"lockstep"`), `permutations`, `block_size`, `mean_block_len`, `seed`, `metric`, `splitter`, `param1..3`, `min_pos_fold_frac`, `fee_mult`, `slip_mult`, `drop_top_frac`, `param_key`, `base_value`, `delta_frac`, `values: Vec<f64>` (when `kind == "dsr"` with `trial_sr_var <= 0.0`, non-empty `param_key`, and `values.len() >= 2`, computes empirical per-bar SR variance directly via `run_param_grid` and logs `trial_sr_var_used=...` in `detail`).
+- **`AuditCheckSpec`:** `kind` (`"prefix_invariance"` \| `"min_trades"` \| `"min_bars"` \| `"psr"` \| `"min_trl"` \| `"dsr"` \| `"permutation"` \| `"split_eval"` \| `"friction_stress"` \| `"tail_concentration"` \| `"param_sensitivity"`), `label`, `cuts`, `tol`, `min_value`, `max_value`, `sr_benchmark_annual`, `confidence`, `n_trials`, `trial_sr_var`, `method`, `ext_perm_mode` (default `"auto"`), `permutations`, `block_size`, `mean_block_len`, `seed`, `metric`, `splitter`, `param1..3`, `min_pos_fold_frac`, `fee_mult`, `slip_mult`, `drop_top_frac`, `param_key`, `base_value`, `delta_frac`, `values: Vec<f64>` (when `kind == "dsr"` with `trial_sr_var <= 0.0`, non-empty `param_key`, and `values.len() >= 2`, computes empirical per-bar SR variance directly via `run_param_grid` and logs `trial_sr_var_used=...` in `detail`).
 - **`AuditReport`:** `schema_version`, `strategy_id`, `checks_run`, `passed_count`, `failed_count`, `all_passed`, `results: Vec<{ kind, label, passed, observed, threshold, detail }>`.
 
 ### `vagus_options_json` (Black-Scholes Pricing & Greeks)
