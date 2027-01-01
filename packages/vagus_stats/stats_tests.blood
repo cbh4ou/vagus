@@ -393,3 +393,32 @@ test "compute_cscv_pbo exact combinations, dominant edge, and overfit detection"
     let r_ov = compute_cscv_pbo(mat_ov.view_of(), 4, 252.0)
     assert r_ov.pbo > 0.25
 }
+
+test "compute_signal_skill handles perfect, inverted, tied, NaN, and buckets" {
+    let s_perf: Vec<f64> = [0.1, 0.2, 0.3, 0.4, 0.6, 0.7, 0.8, 0.9]
+    let r_perf: Vec<f64> = [-0.10, -0.05, -0.02, -0.01, 0.05, 0.10, 0.15, 0.25]
+    let res_p = compute_signal_skill(s_perf.view_of(), r_perf.view_of(), 0.5, 0.0, 5)
+    assert res_p.n_valid == 8 && res_p.n_pos == 4 && res_p.n_on == 4 && res_p.n_off == 4
+    assert vagus_core.approx_eq(res_p.roc_auc, 1.0, 1e-12)
+    assert vagus_core.approx_eq(res_p.precision, 1.0, 1e-12)
+    assert vagus_core.approx_eq(res_p.recall, 1.0, 1e-12)
+    assert vagus_core.approx_eq(res_p.hit_rate, 1.0, 1e-12)
+    assert res_p.spread_on_off > 0.15
+    assert res_p.ic_pearson > 0.9
+    let bsum: u64 = 0
+    for b in res_p.buckets { bsum += b.count }
+    assert bsum == 8
+
+    // Inverted signal -> AUC == 0.0
+    let r_inv: Vec<f64> = [0.25, 0.15, 0.10, 0.05, -0.01, -0.02, -0.05, -0.10]
+    let res_i = compute_signal_skill(s_perf.view_of(), r_inv.view_of(), 0.5, 0.0, 4)
+    assert vagus_core.approx_eq(res_i.roc_auc, 0.0, 1e-12)
+    assert res_i.spread_on_off < -0.15
+
+    // Constant signal (all ties) -> AUC == 0.5 + NaN entries filtered out
+    let s_tie: Vec<f64> = [std.f64.NAN, 0.5, 0.5, 0.5, 0.5, 0.5]
+    let r_tie: Vec<f64> = [0.99, -0.1, 0.2, std.f64.NAN, -0.2, 0.3]
+    let res_t = compute_signal_skill(s_tie.view_of(), r_tie.view_of(), 0.5, 0.0, 5)
+    assert res_t.n_valid == 4 && res_t.n_pos == 2
+    assert vagus_core.approx_eq(res_t.roc_auc, 0.5, 1e-12)
+}

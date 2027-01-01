@@ -941,6 +941,61 @@ struct CscvPboReq {
     pub annualization_bars: f64 = 252.0,
 }
 
+pub fn parse_f64_array_nullable(c: std.json.Cursor, key: str, required: bool) -> Vec<f64> fails { vagus_core.CoreError } {
+    try {
+        match c.opt_field(key)? {
+            .Some(ac) => {
+                let arr = ac
+                let out: Vec<f64> = []
+                loop {
+                    match arr.next_elem()? {
+                        .Some(item) => {
+                            let ik = item.kind()?
+                            if (ik == .Null) {
+                                out.push(std.f64.NAN)
+                            } else {
+                                out.push(item.as_f64()?)
+                            }
+                        },
+                        .None => break,
+                    }
+                }
+                out
+            },
+            .None => {
+                if (required) {
+                    fail vagus_core.CoreError.BadJson { msg: "missing ${key} array" }
+                }
+                []
+            },
+        }
+    } catch {
+        std.json.Bad { .. } => fail .BadJson { msg: "invalid ${key} array" },
+        vagus_core.CoreError.BadJson { msg } => fail .BadJson { msg: msg },
+        vagus_core.CoreError.InvalidSpec { msg } => fail .InvalidSpec { msg: msg },
+        vagus_core.CoreError.InvalidData { msg } => fail .InvalidData { msg: msg },
+        vagus_core.CoreError.InvalidRisk { msg } => fail .InvalidRisk { msg: msg },
+        vagus_core.CoreError.InvalidVenue { msg } => fail .InvalidVenue { msg: msg },
+    }
+}
+
+pub fn handle_signal_skill_json(req_text: str) -> str {
+    let raw = std.bytes.of_str(req_text)
+    try {
+        let c = std.json.Cursor.new(raw.view_of())
+        let signal = parse_f64_array_nullable(c, "signal", true)?
+        let fwd = parse_f64_array_nullable(c, "forward_returns", true)?
+        let threshold = c.f64_or("threshold", 0.5)?
+        let target_thr = c.f64_or("target_threshold", 0.0)?
+        let n_buckets = c.u64_or("n_buckets", 5)?
+        let res = vagus_stats.compute_signal_skill(signal.view_of(), fwd.view_of(), threshold, target_thr, n_buckets)
+        "{\"ok\":true,\"result\":${std.json.encode(res)}}"
+    } catch {
+        std.json.Bad { .. } => json_err("invalid eval_signal_skill JSON request"),
+        e => json_err(core_err_msg(e)),
+    }
+}
+
 pub fn handle_cscv_pbo_json(req_text: str) -> str {
     let req = std.json.decode<CscvPboReq>(req_text) catch {
         std.json.Bad { .. } => return json_err("invalid cscv_pbo JSON request"),
@@ -1324,4 +1379,13 @@ test "rpc rejects malformed StrategySpec.root instead of silent fallback" {
     assert r_res.contains("\"ok\":false") && r_res.contains("invalid StrategyNode JSON")
     let a_res = handle_audit_json("{\"strategy\":${bad_spec},\"dataset\":${ds},\"checks\":[{\"kind\":\"min_bars\",\"min_value\":1.0}]}")
     assert a_res.contains("\"ok\":false") && a_res.contains("invalid StrategyNode JSON")
+}
+
+test "rpc handle_signal_skill_json handles JSON null and returns calibration buckets" {
+    let req = "{\"signal\":[null,0.1,0.2,0.7,0.9,0.8],\"forward_returns\":[-0.1,-0.05,-0.02,0.08,0.15,null],\"threshold\":0.5,\"target_threshold\":0.0,\"n_buckets\":4}"
+    let res = handle_signal_skill_json(req)
+    assert res.contains("\"ok\":true")
+    assert res.contains("\"n_valid\":4")
+    assert res.contains("\"roc_auc\":1")
+    assert res.contains("\"buckets\":[")
 }

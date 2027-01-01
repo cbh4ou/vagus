@@ -710,3 +710,16 @@ test "render_dashboard_svg and tearsheet emit well-formed output" {
     assert md.contains("## Performance Summary")
     assert md.contains("## Safety & Vagal Brake Gauges")
 }
+
+test "parse_external_series_flex maps JSON null to NaN without error" {
+    let raw = "[{\"name\":\"NFCI\",\"timestamps\":[1,2,3,4,5],\"values\":[null,null,1.5,null,2.5]}]"
+    let parsed = parse_external_series_flex(raw)?
+    assert parsed.len() == 1
+    assert parsed[0].name == "NFCI"
+    assert parsed[0].values.len() == 5
+    assert !vagus_core.is_finite(parsed[0].values[0])
+    assert !vagus_core.is_finite(parsed[0].values[1])
+    assert vagus_core.approx_eq(parsed[0].values[2], 1.5, 1e-12)
+    assert !vagus_core.is_finite(parsed[0].values[3])
+    assert vagus_core.approx_eq(parsed[0].values[4], 2.5, 1e-12)
+}
