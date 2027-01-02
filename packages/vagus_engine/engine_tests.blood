@@ -677,6 +677,9 @@ test "StrategyNode IfElse with IndicatorSpec.Expr matches legacy Sma backtest" {
         false_label: "off",
         then_branch: [.Asset { symbol: "BTC-USD", is_perp: false, leverage: 1.0, side_sign: 1.0 }],
         else_branch: [.Cash],
+        hysteresis_on: 0.0,
+        hysteresis_off: 0.0,
+        confirm_bars: 0,
     }
     let expr_sma = vagus_signals.Expr.Rolling {
         func: "sma",
@@ -694,6 +697,9 @@ test "StrategyNode IfElse with IndicatorSpec.Expr matches legacy Sma backtest" {
         false_label: "off",
         then_branch: [.Asset { symbol: "BTC-USD", is_perp: false, leverage: 1.0, side_sign: 1.0 }],
         else_branch: [.Cash],
+        hysteresis_on: 0.0,
+        hysteresis_off: 0.0,
+        confirm_bars: 0,
     }
     let r1 = run_backtest_ast_mv(spec, legacy_root, m)
     let r2 = run_backtest_ast_mv(spec, expr_root, m)
@@ -731,6 +737,9 @@ test "avg_trade_return_bps stays finite across long-short flip and dust closes" 
         false_label: "short",
         then_branch: [.Asset { symbol: "BTC-PERP", is_perp: true, leverage: 1.0, side_sign: 1.0 }],
         else_branch: [.Asset { symbol: "BTC-PERP", is_perp: true, leverage: 1.0, side_sign: -1.0 }],
+        hysteresis_on: 0.0,
+        hysteresis_off: 0.0,
+        confirm_bars: 0,
     }
     let spec = mk_demo_spec()
     spec.initial_equity = 10000.0
@@ -785,6 +794,9 @@ test "run_backtest_ast_mv populates round_trip_trades with MAE, MFE, and hold_ba
         false_label: "short",
         then_branch: [.Asset { symbol: "BTC-PERP", is_perp: true, leverage: 1.0, side_sign: 1.0 }],
         else_branch: [.Asset { symbol: "BTC-PERP", is_perp: true, leverage: 1.0, side_sign: -1.0 }],
+        hysteresis_on: 0.0,
+        hysteresis_off: 0.0,
+        confirm_bars: 0,
     }
     let spec = mk_demo_spec()
     spec.initial_equity = 25000.0
@@ -1245,4 +1257,235 @@ test "RankMode.ZScoreNeutral dollar neutrality, inverse_vol, max_weight cap, and
             assert vagus_core.approx_eq(o_full.weights[i], o_pref.weights[i], 1e-12)
         }
     }
+}
+
+test "validate_strategy_root and compile_strategy_spec_checked reject malformed root JSON" {
+    let base = vagus_core.StrategySpec {
+        schema_version: vagus_core.SCHEMA_VERSION,
+        id: "root_chk",
+        name: "Root Check",
+        timeframe: "1d",
+        annualization_bars: 252.0,
+        initial_equity: 10000.0,
+        quote_currency: "USD",
+        rebalance_every_bars: 1,
+        fill_timing: "next_open",
+        slippage_bps: 1.0,
+        sleeves: [
+            vagus_core.SleeveSpec {
+                id: "s1",
+                name: "S1",
+                kind: "buy_and_hold",
+                asset_class: "etf",
+                symbols: ["SPY"],
+                weight_frac: 1.0,
+                enabled: true,
+                params: [],
+            },
+        ],
+        risk: vagus_core.default_risk_config(),
+        venues: [],
+        root: "",
+    }
+    assert (try validate_strategy_root(base)).is_ok()
+    assert (try compile_strategy_spec_checked(base)).is_ok()
+
+    let null_root = base.clone()
+    null_root.root = "null"
+    assert (try validate_strategy_root(null_root)).is_ok()
+    assert (try compile_strategy_spec_checked(null_root)).is_ok()
+
+    let cash_root = base.clone()
+    cash_root.root = "\"Cash\""
+    assert (try validate_strategy_root(cash_root)).is_ok()
+    let cash_node = compile_strategy_spec_checked(cash_root)?
+    assert cash_node is .Cash
+
+    let bad_cash = base.clone()
+    bad_cash.root = "{\"Cash\":null}"
+    assert (try validate_strategy_root(bad_cash)).is_err()
+    assert (try compile_strategy_spec_checked(bad_cash)).is_err()
+
+    let bad_node = base.clone()
+    bad_node.root = "{\"BogusNode\":{}}"
+    assert (try validate_strategy_root(bad_node)).is_err()
+    assert (try compile_strategy_spec_checked(bad_node)).is_err()
+}
+
+test "decode_strategy_node accepts Expr as tagged-enum, op-object, and formula string" {
+    let s1 = gen_synth_series("BTC-USD", "crypto_spot", 100.0, 40, 42, 0.005, 0.02, 0.0)
+    let list: Vec<vagus_core.BarSeries> = [s1]
+    let m = build_market_view(list.view_of())
+    let spec = mk_demo_spec()
+
+    let j_tagged = "{\"IfElse\":{\"node_id\":\"e1\",\"lhs\":{\"Expr\":{\"expr\":{\"Field\":{\"symbol\":\"BTC-USD\",\"field\":\"close\"}}}},\"op\":\"Gt\",\"rhs\":{\"Expr\":{\"expr\":{\"Rolling\":{\"func\":\"sma\",\"x\":{\"Field\":{\"symbol\":\"BTC-USD\",\"field\":\"close\"}},\"period\":5,\"compat\":\"standard\"}}}},\"hysteresis_pct\":0.0,\"true_label\":\"on\",\"false_label\":\"off\",\"then_branch\":[{\"Asset\":{\"symbol\":\"BTC-USD\",\"is_perp\":false,\"leverage\":1.0,\"side_sign\":1.0}}],\"else_branch\":[\"Cash\"]}}"
+    let j_op = "{\"IfElse\":{\"node_id\":\"e1\",\"lhs\":{\"Expr\":{\"expr\":{\"op\":\"close\",\"symbol\":\"BTC-USD\"}}},\"op\":\"Gt\",\"rhs\":{\"Expr\":{\"expr\":{\"op\":\"sma\",\"period\":5,\"x\":{\"op\":\"close\",\"symbol\":\"BTC-USD\"}}}},\"hysteresis_pct\":0.0,\"true_label\":\"on\",\"false_label\":\"off\",\"then_branch\":[{\"Asset\":{\"symbol\":\"BTC-USD\",\"is_perp\":false,\"leverage\":1.0,\"side_sign\":1.0}}],\"else_branch\":[\"Cash\"]}}"
+    let j_form = "{\"IfElse\":{\"node_id\":\"e1\",\"lhs\":{\"Expr\":\"close(\\\"BTC-USD\\\")\"},\"op\":\"Gt\",\"rhs\":{\"Expr\":{\"expr\":\"sma(close(\\\"BTC-USD\\\"), 5)\"}},\"hysteresis_pct\":0.0,\"true_label\":\"on\",\"false_label\":\"off\",\"then_branch\":[{\"Asset\":{\"symbol\":\"BTC-USD\",\"is_perp\":false,\"leverage\":1.0,\"side_sign\":1.0}}],\"else_branch\":[\"Cash\"]}}"
+
+    let n_tag = decode_strategy_node(j_tagged)?
+    let n_op = decode_strategy_node(j_op)?
+    let n_frm = decode_strategy_node(j_form)?
+    let r_tag = run_backtest_ast_mv(spec, n_tag, m)
+    let r_op = run_backtest_ast_mv(spec, n_op, m)
+    let r_frm = run_backtest_ast_mv(spec, n_frm, m)
+    assert r_tag.equity_curve.len() == r_op.equity_curve.len()
+    assert r_tag.equity_curve.len() == r_frm.equity_curve.len()
+    for t in 0u64..r_tag.equity_curve.len() {
+        assert vagus_core.approx_eq(r_tag.equity_curve[t].equity, r_op.equity_curve[t].equity, 1e-6)
+        assert vagus_core.approx_eq(r_tag.equity_curve[t].equity, r_frm.equity_curve[t].equity, 1e-6)
+    }
+}
+
+test "IfElse asymmetric hysteresis and confirm_bars work causally" {
+    let prices: Vec<f64> = [100.0, 102.0, 106.0, 102.0, 99.5, 98.5, 106.0, 106.0, 106.0, 98.0, 98.0, 106.0]
+    let ser = mk_fixed_series("BTC-USD", prices.view_of(), prices.view_of(), prices.view_of(), prices.view_of())
+    let list: Vec<vagus_core.BarSeries> = [ser]
+    let m = build_market_view(list.view_of())
+
+    // Asymmetric hysteresis: enter requires > 105 (+5%), exit requires <= 99 (-1%).
+    let root_h = StrategyNode.IfElse {
+        node_id: "asym",
+        lhs: .Close { symbol: "BTC-USD" },
+        op: .Gt,
+        rhs: .Constant { value: 100.0 },
+        hysteresis_pct: 0.0,
+        true_label: "on",
+        false_label: "off",
+        then_branch: [.Asset { symbol: "BTC-USD", is_perp: false, leverage: 1.0, side_sign: 1.0 }],
+        else_branch: [.Cash],
+        hysteresis_on: 0.05,
+        hysteresis_off: 0.01,
+        confirm_bars: 0,
+    }
+    let cache_h = build_indicator_cache(m, root_h)
+    let st_h = eval_state_new()
+    let o0 = eval_node_at_cached(mut st_h, root_h, m, cache_h, 0)
+    assert o0.regime_label == "off"
+    let o1 = eval_node_at_cached(mut st_h, root_h, m, cache_h, 1) // 102 < 105 -> stay off
+    assert o1.regime_label == "off"
+    let o2 = eval_node_at_cached(mut st_h, root_h, m, cache_h, 2) // 106 > 105 -> flip on
+    assert o2.regime_label == "on"
+    let o3 = eval_node_at_cached(mut st_h, root_h, m, cache_h, 3) // 102 > 99 -> stay on
+    assert o3.regime_label == "on"
+    let o4 = eval_node_at_cached(mut st_h, root_h, m, cache_h, 4) // 99.5 > 99 -> stay on
+    assert o4.regime_label == "on"
+    let o5 = eval_node_at_cached(mut st_h, root_h, m, cache_h, 5) // 98.5 <= 99 -> exit off
+    assert o5.regime_label == "off"
+
+    // confirm_bars = 3: two-bar spike is ignored, 3rd consecutive bar flips on.
+    let spike_px: Vec<f64> = [90.0, 110.0, 110.0, 90.0, 110.0, 110.0, 110.0]
+    let ser_c = mk_fixed_series("BTC-USD", spike_px.view_of(), spike_px.view_of(), spike_px.view_of(), spike_px.view_of())
+    let list_c: Vec<vagus_core.BarSeries> = [ser_c]
+    let mc = build_market_view(list_c.view_of())
+    let root_c = StrategyNode.IfElse {
+        node_id: "conf",
+        lhs: .Close { symbol: "BTC-USD" },
+        op: .Gt,
+        rhs: .Constant { value: 100.0 },
+        hysteresis_pct: 0.0,
+        true_label: "on",
+        false_label: "off",
+        then_branch: [.Asset { symbol: "BTC-USD", is_perp: false, leverage: 1.0, side_sign: 1.0 }],
+        else_branch: [.Cash],
+        hysteresis_on: 0.0,
+        hysteresis_off: 0.0,
+        confirm_bars: 3,
+    }
+    let cache_c = build_indicator_cache(mc, root_c)
+    let st_c = eval_state_new()
+    assert eval_node_at_cached(mut st_c, root_c, mc, cache_c, 0).regime_label == "off"
+    assert eval_node_at_cached(mut st_c, root_c, mc, cache_c, 1).regime_label == "off"
+    assert eval_node_at_cached(mut st_c, root_c, mc, cache_c, 2).regime_label == "off"
+    assert eval_node_at_cached(mut st_c, root_c, mc, cache_c, 3).regime_label == "off" // reset
+    assert eval_node_at_cached(mut st_c, root_c, mc, cache_c, 4).regime_label == "off" // 1/3
+    assert eval_node_at_cached(mut st_c, root_c, mc, cache_c, 5).regime_label == "off" // 2/3
+    assert eval_node_at_cached(mut st_c, root_c, mc, cache_c, 6).regime_label == "on"  // 3/3!
+}
+
+test "WeightedVote handles NaN ExternalSeries, min_valid, smooth_period, and JSON decode" {
+    let s1 = gen_synth_series("BTC-USD", "crypto_spot", 100.0, 12, 7, 0.01, 0.01, 0.0)
+    let list: Vec<vagus_core.BarSeries> = [s1]
+    let m = build_market_view(list.view_of())
+    let a_vals: Vec<f64> = [std.f64.NAN, std.f64.NAN, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let b_vals: Vec<f64> = [std.f64.NAN, std.f64.NAN, std.f64.NAN, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0]
+    let exts: Vec<vagus_core.ExternalSeries> = [
+        vagus_core.ExternalSeries { name: "EXT_A", timestamps: m.timestamps.clone(), values: a_vals },
+        vagus_core.ExternalSeries { name: "EXT_B", timestamps: m.timestamps.clone(), values: b_vals },
+    ]
+    attach_external_series(mut m, exts.view_of())
+
+    let json_wv = "{\"IfElse\":{\"node_id\":\"wv1\",\"lhs\":{\"WeightedVote\":{\"terms\":[{\"indicator\":{\"Expr\":\"ext(EXT_A)\"},\"weight\":2.0},{\"indicator\":{\"Expr\":{\"expr\":{\"op\":\"external\",\"series\":\"EXT_B\"}}},\"weight\":1.0}],\"min_valid\":2,\"smooth_period\":1}},\"op\":\"Gt\",\"rhs\":{\"Constant\":{\"value\":0.6}},\"hysteresis_pct\":0.0,\"true_label\":\"bull\",\"false_label\":\"bear\",\"then_branch\":[{\"Asset\":{\"symbol\":\"BTC-USD\",\"is_perp\":false,\"leverage\":1.0,\"side_sign\":1.0}}],\"else_branch\":[\"Cash\"],\"confirm_bars\":2}}"
+    let node = decode_strategy_node(json_wv)?
+    let ind_wv = IndicatorSpec.WeightedVote {
+        terms: [
+            WeightedVoteTerm { indicator: .External { series: "EXT_A", period: 1 }, weight: 2.0 },
+            WeightedVoteTerm { indicator: .External { series: "EXT_B", period: 1 }, weight: 1.0 },
+        ],
+        min_valid: 2,
+        smooth_period: 1,
+    }
+    let cs = precompute_indicator_series(m, ind_wv)
+    // Bar 3 reads t=2 -> EXT_A=1.0, EXT_B=NaN -> only 1 valid < min_valid=2 -> invalid!
+    assert !cs.valid[3]
+    // Bar 4 reads t=3 -> EXT_A=1.0, EXT_B=0.0 -> (2*1 + 1*0)/3 = 2/3
+    assert cs.valid[4] && vagus_core.approx_eq(cs.values[4], 2.0 / 3.0, 1e-12)
+    // Bar 5 reads t=4 -> both 1.0 -> 1.0
+    assert cs.valid[5] && vagus_core.approx_eq(cs.values[5], 1.0, 1e-12)
+
+    let spec = mk_demo_spec()
+    let res = run_backtest_ast_mv(spec, node, m)
+    assert res.equity_curve.len() == 12
+    assert vagus_core.is_finite(res.final_equity)
+}
+
+test "apply_ast_param_override mutates confirm_bars, hysteresis, smooth_period and ast_has_stateful_gate detects gates" {
+    let json_wv = "{\"IfElse\":{\"node_id\":\"wv1\",\"lhs\":{\"WeightedVote\":{\"terms\":[{\"indicator\":{\"Expr\":\"ext(EXT_A)\"},\"weight\":1.0}],\"min_valid\":1,\"smooth_period\":1}},\"op\":\"Gt\",\"rhs\":{\"Constant\":{\"value\":0.5}},\"hysteresis_pct\":0.0,\"true_label\":\"bull\",\"false_label\":\"bear\",\"then_branch\":[{\"Asset\":{\"symbol\":\"BTC-USD\",\"is_perp\":false,\"leverage\":1.0,\"side_sign\":1.0}}],\"else_branch\":[\"Cash\"],\"confirm_bars\":0}}"
+    let base = decode_strategy_node(json_wv)?
+    assert !ast_has_stateful_gate(base)
+
+    let m1 = apply_ast_param_override(base, "confirm_bars", 3.0)
+    assert ast_has_stateful_gate(m1)
+    let enc1 = encode_strategy_node(m1)
+    assert enc1.contains("\"confirm_bars\":3")
+
+    let m2 = apply_ast_param_override(m1, "wv1.confirm_bars", 5.0)
+    let dec2 = decode_strategy_node(encode_strategy_node(m2))?
+    match dec2 {
+        .IfElse { confirm_bars, .. } => { assert confirm_bars == 5 },
+        _ => { assert false },
+    }
+
+    let m3 = apply_ast_param_override(m2, "hysteresis_on", 0.05)
+    let m4 = apply_ast_param_override(m3, "wv1.hysteresis_off", 0.02)
+    let m5 = apply_ast_param_override(m4, "smooth_period", 4.0)
+    let dec5 = decode_strategy_node(encode_strategy_node(m5))?
+    match dec5 {
+        .IfElse { hysteresis_on, hysteresis_off, lhs, .. } => {
+            assert vagus_core.approx_eq(hysteresis_on, 0.05, 1e-12)
+            assert vagus_core.approx_eq(hysteresis_off, 0.02, 1e-12)
+            match lhs {
+                .WeightedVote { smooth_period, .. } => { assert smooth_period == 4 },
+                _ => { assert false },
+            }
+        },
+        _ => { assert false },
+    }
+
+    // resolve_ext_perm_mode checks
+    let s1 = gen_synth_series("BTC-USD", "crypto_spot", 100.0, 12, 7, 0.01, 0.01, 0.0)
+    let list: Vec<vagus_core.BarSeries> = [s1]
+    let m_no_ext = build_market_view(list.view_of())
+    assert resolve_ext_perm_mode("auto", base, m_no_ext) == "lockstep"
+    assert resolve_ext_perm_mode("auto", m1, m_no_ext) == "lockstep"
+
+    let ext_vals: Vec<f64> = Vec.filled(12, 1.0)
+    let exts: Vec<vagus_core.ExternalSeries> = [
+        vagus_core.ExternalSeries { name: "EXT_A", timestamps: m_no_ext.timestamps.clone(), values: ext_vals },
+    ]
+    let m_ext = build_market_view_with_externals(list.view_of(), exts.view_of())
+    assert resolve_ext_perm_mode("auto", base, m_ext) == "lockstep"
+    assert resolve_ext_perm_mode("auto", m1, m_ext) == "circular_shift"
+    assert resolve_ext_perm_mode("lockstep", m1, m_ext) == "lockstep"
+    assert resolve_ext_perm_mode("independent", m1, m_ext) == "independent"
+    assert resolve_ext_perm_mode("circular_shift", base, m_ext) == "circular_shift"
 }

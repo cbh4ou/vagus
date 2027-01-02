@@ -16,6 +16,7 @@ concurrency:
 
 env:
   BLOOD_VERSION: "0.0.28"
+  BLOOD_JOBS: "4"
 
 jobs:
   build:
@@ -24,17 +25,16 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
+        with:
+          filter: blob:none
 
-      - name: Install Clang and lld (wasm-ld)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang lld
-
-      - name: Install Blood v${{ env.BLOOD_VERSION }}
-        run: |
-          curl -fsSL https://blood-lang.org/install.sh | sh
-          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Setup Blood
+        uses: ./.github/actions/setup-blood
+        with:
+          blood-version: ${{ env.BLOOD_VERSION }}
+          cache-scope: wasm
+          need-wasm-ld: "true"
 
       - name: Configure Pages
         uses: actions/configure-pages@v5
@@ -43,6 +43,9 @@ jobs:
         run: |
           chmod +x scripts/build_site.sh
           ./scripts/build_site.sh
+
+      - name: Prune Blood cache
+        run: blood cache prune --max-gb 1
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3

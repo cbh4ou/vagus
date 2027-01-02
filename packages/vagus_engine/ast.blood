@@ -3,6 +3,12 @@ namespace vagus_engine
 // Open multi-sleeve declarative strategy AST.
 
 @derive(std.Json)
+pub struct WeightedVoteTerm {
+    pub indicator: IndicatorSpec,
+    pub weight: f64 = 1.0,
+}
+
+@derive(std.Json)
 pub enum IndicatorSpec {
     Close { symbol: str },
     Sma { symbol: str, period: u64 },
@@ -22,6 +28,11 @@ pub enum IndicatorSpec {
     External { series: str, period: u64 },
     Constant { value: f64 },
     Expr { expr: vagus_signals.Expr },
+    WeightedVote {
+        terms: Vec<WeightedVoteTerm>,
+        min_valid: u64 = 1,
+        smooth_period: u64 = 1,
+    },
 }
 
 @derive(std.Json, std.Eq, Copy)
@@ -90,6 +101,9 @@ pub enum StrategyNode {
         false_label: str,
         then_branch: Vec<StrategyNode>,
         else_branch: Vec<StrategyNode>,
+        hysteresis_on: f64 = 0.0,
+        hysteresis_off: f64 = 0.0,
+        confirm_bars: u64 = 0,
     },
     ScaleCap {
         node_id: str,
@@ -138,10 +152,292 @@ pub fn encode_strategy_node(node: StrategyNode) -> str {
     std.json.encode(node)
 }
 
-pub fn decode_strategy_node(text: str) -> StrategyNode fails { vagus_core.CoreError } {
-    std.json.decode<StrategyNode>(text) catch {
-        std.json.Bad { .. } => fail .BadJson { msg: "invalid StrategyNode JSON" }
+fn cursor_raw_str(c: std.json.Cursor) -> str fails { vagus_core.CoreError } {
+    let rb = c.raw() catch {
+        std.json.Bad { .. } => fail .BadJson { msg: "invalid JSON slice" },
     }
+    std.text.from_utf8_slice(rb) catch {
+        std.Malformed { .. } => fail .BadJson { msg: "invalid UTF-8 in JSON" },
+    }
+}
+
+fn sig_err_text(e: vagus_signals.SignalsError) -> str {
+    match e {
+        vagus_signals.SignalsError.InvalidInput { msg } => msg.clone(),
+        vagus_signals.SignalsError.NoConvergence { msg } => msg.clone(),
+    }
+}
+
+fn decode_expr_flex_cursor(c: std.json.Cursor) -> vagus_signals.Expr fails { vagus_core.CoreError } {
+    try {
+        let kind = c.kind()?
+        if (kind == .Str || kind == .Number) {
+            return vagus_signals.decode_expr_cursor(c) catch {
+                e => fail .BadJson { msg: sig_err_text(e) },
+            }
+        }
+        if (kind != .Object) {
+            fail .BadJson { msg: "Expr must be a JSON object, formula string, or number" }
+        }
+        match c.opt_field("op")? {
+            .Some(_) => {
+                return vagus_signals.decode_expr_cursor(c) catch {
+                    e => fail .BadJson { msg: sig_err_text(e) },
+                }
+            },
+            .None => {
+                let raw_s = cursor_raw_str(c)?
+                return std.json.decode<vagus_signals.Expr>(raw_s) catch {
+                    std.json.Bad { .. } => fail .BadJson { msg: "invalid Expr JSON" },
+                }
+            },
+        }
+    } catch {
+        std.json.Bad { .. } => fail .BadJson { msg: "invalid Expr JSON" },
+        vagus_core.CoreError.BadJson { msg } => fail .BadJson { msg: msg },
+        _ => fail .BadJson { msg: "invalid Expr JSON" },
+    }
+}
+
+pub fn decode_indicator_spec_cursor(c: std.json.Cursor) -> IndicatorSpec fails { vagus_core.CoreError } {
+    try {
+        let kind = c.kind()?
+        if (kind != .Object) {
+            let raw_s = cursor_raw_str(c)?
+            return std.json.decode<IndicatorSpec>(raw_s) catch {
+                std.json.Bad { .. } => fail .BadJson { msg: "invalid IndicatorSpec JSON" },
+            }
+        }
+        match c.opt_field("Expr")? {
+            .Some(ec) => {
+                let ek = ec.kind()?
+                if (ek == .Object) {
+                    match ec.opt_field("expr")? {
+                        .Some(inner) => return .Expr { expr: decode_expr_flex_cursor(inner)? },
+                        .None => return .Expr { expr: decode_expr_flex_cursor(ec)? },
+                    }
+                }
+                return .Expr { expr: decode_expr_flex_cursor(ec)? }
+            },
+            .None => {},
+        }
+        match c.opt_field("WeightedVote")? {
+            .Some(wc) => {
+                let terms: Vec<WeightedVoteTerm> = []
+                match wc.opt_field("terms")? {
+                    .Some(tc) => {
+                        let arr = tc
+                        loop {
+                            match arr.next_elem()? {
+                                .Some(item) => {
+                                    let ind = match item.opt_field("indicator")? {
+                                        .Some(ic) => decode_indicator_spec_cursor(ic)?,
+                                        .None => fail .BadJson { msg: "WeightedVoteTerm missing indicator" },
+                                    }
+                                    let w = item.f64_or("weight", 1.0)?
+                                    terms.push(WeightedVoteTerm { indicator: ind, weight: w })
+                                },
+                                .None => break,
+                            }
+                        }
+                    },
+                    .None => fail .BadJson { msg: "WeightedVote missing terms" },
+                }
+                let min_v = wc.u64_or("min_valid", 1)?
+                let sm_p = wc.u64_or("smooth_period", 1)?
+                return .WeightedVote { terms: terms, min_valid: min_v, smooth_period: sm_p }
+            },
+            .None => {},
+        }
+        let raw_s = cursor_raw_str(c)?
+        std.json.decode<IndicatorSpec>(raw_s) catch {
+            std.json.Bad { .. } => fail .BadJson { msg: "invalid IndicatorSpec JSON" },
+        }
+    } catch {
+        std.json.Bad { .. } => fail .BadJson { msg: "invalid IndicatorSpec JSON" },
+        vagus_core.CoreError.BadJson { msg } => fail .BadJson { msg: msg },
+        _ => fail .BadJson { msg: "invalid IndicatorSpec JSON" },
+    }
+}
+
+fn decode_compare_op_str(s: str) -> CompareOp fails { vagus_core.CoreError } {
+    if (s == "Gt" || s == "gt" || s == ">") { return .Gt }
+    if (s == "Gte" || s == "gte" || s == ">=") { return .Gte }
+    if (s == "Lt" || s == "lt" || s == "<") { return .Lt }
+    if (s == "Lte" || s == "lte" || s == "<=") { return .Lte }
+    fail .BadJson { msg: "invalid CompareOp: ${s}" }
+}
+
+fn decode_weighting_mode_str(s: str) -> WeightingMode fails { vagus_core.CoreError } {
+    if (s == "Fixed") { return .Fixed }
+    if (s == "Equal") { return .Equal }
+    if (s == "InverseVol") { return .InverseVol }
+    if (s == "RiskParity") { return .RiskParity }
+    if (s == "MinVariance") { return .MinVariance }
+    if (s == "MeanVariance") { return .MeanVariance }
+    if (s == "Hrp") { return .Hrp }
+    fail .BadJson { msg: "invalid WeightingMode: ${s}" }
+}
+
+fn decode_node_vec_field(c: std.json.Cursor, key: str) -> Vec<StrategyNode> fails { vagus_core.CoreError } {
+    let out: Vec<StrategyNode> = []
+    try {
+        match c.opt_field(key)? {
+            .Some(fc) => {
+                let arr = fc
+                loop {
+                    match arr.next_elem()? {
+                        .Some(item) => out.push(decode_strategy_node_cursor(item)?),
+                        .None => break,
+                    }
+                }
+            },
+            .None => {},
+        }
+        out
+    } catch {
+        std.json.Bad { .. } => fail .BadJson { msg: "invalid StrategyNode[] field: ${key}" },
+        vagus_core.CoreError.BadJson { msg } => fail .BadJson { msg: msg },
+        _ => fail .BadJson { msg: "invalid StrategyNode[] field: ${key}" },
+    }
+}
+
+pub fn decode_strategy_node_cursor(c: std.json.Cursor) -> StrategyNode fails { vagus_core.CoreError } {
+    try {
+        let kind = c.kind()?
+        if (kind == .Str) {
+            let s = c.as_str()?
+            if (s == "Cash") { return .Cash }
+            fail .BadJson { msg: "unknown StrategyNode string: ${s}" }
+        }
+        if (kind != .Object) {
+            fail .BadJson { msg: "invalid StrategyNode JSON" }
+        }
+        match c.opt_field("IfElse")? {
+            .Some(ic) => {
+                let nid = ic.str_or("node_id", "")?
+                let lhs = match ic.opt_field("lhs")? {
+                    .Some(lc) => decode_indicator_spec_cursor(lc)?,
+                    .None => fail .BadJson { msg: "IfElse missing lhs" },
+                }
+                let op_s = ic.str_or("op", "Gt")?
+                let op = decode_compare_op_str(op_s)?
+                let rhs = match ic.opt_field("rhs")? {
+                    .Some(rc) => decode_indicator_spec_cursor(rc)?,
+                    .None => fail .BadJson { msg: "IfElse missing rhs" },
+                }
+                let hyst = ic.f64_or("hysteresis_pct", 0.0)?
+                let hyst_on = ic.f64_or("hysteresis_on", 0.0)?
+                let hyst_off = ic.f64_or("hysteresis_off", 0.0)?
+                let conf = ic.u64_or("confirm_bars", 0)?
+                let tl = ic.str_or("true_label", "")?
+                let fl = ic.str_or("false_label", "")?
+                let tb = decode_node_vec_field(ic, "then_branch")?
+                let eb = decode_node_vec_field(ic, "else_branch")?
+                return .IfElse {
+                    node_id: nid,
+                    lhs: lhs,
+                    op: op,
+                    rhs: rhs,
+                    hysteresis_pct: hyst,
+                    true_label: tl,
+                    false_label: fl,
+                    then_branch: tb,
+                    else_branch: eb,
+                    hysteresis_on: hyst_on,
+                    hysteresis_off: hyst_off,
+                    confirm_bars: conf,
+                }
+            },
+            .None => {},
+        }
+        match c.opt_field("ScaleCap")? {
+            .Some(sc) => {
+                let nid = sc.str_or("node_id", "")?
+                let ind = match sc.opt_field("indicator")? {
+                    .Some(ic) => decode_indicator_spec_cursor(ic)?,
+                    .None => fail .BadJson { msg: "ScaleCap missing indicator" },
+                }
+                let bands: Vec<ScaleBand> = match sc.opt_field("bands")? {
+                    .Some(bc) => {
+                        let rb = cursor_raw_str(bc)?
+                        std.json.decode<Vec<ScaleBand>>(rb) catch {
+                            std.json.Bad { .. } => fail .BadJson { msg: "invalid ScaleCap bands" },
+                        }
+                    },
+                    .None => [],
+                }
+                let ab = decode_node_vec_field(sc, "active_branch")?
+                let pb = decode_node_vec_field(sc, "park_branch")?
+                return .ScaleCap { node_id: nid, indicator: ind, bands: bands, active_branch: ab, park_branch: pb }
+            },
+            .None => {},
+        }
+        match c.opt_field("Group")? {
+            .Some(gc) => {
+                let id = gc.str_or("id", "")?
+                let wm = decode_weighting_mode_str(gc.str_or("weighting", "Equal")?)?
+                let ch = decode_node_vec_field(gc, "children")?
+                let fw: Vec<f64> = []
+                match gc.opt_field("fixed_weights")? {
+                    .Some(fc) => {
+                        let arr = fc
+                        loop {
+                            match arr.next_elem()? {
+                                .Some(item) => fw.push(item.as_f64()?),
+                                .None => break,
+                            }
+                        }
+                    },
+                    .None => {},
+                }
+                let vlb = gc.u64_or("vol_lookback", 20)?
+                return .Group { id: id, weighting: wm, children: ch, fixed_weights: fw, vol_lookback: vlb }
+            },
+            .None => {},
+        }
+        match c.opt_field("CapitalSplit")? {
+            .Some(cc) => {
+                let sleeves: Vec<SleeveEntry> = []
+                match cc.opt_field("sleeves")? {
+                    .Some(sc) => {
+                        let arr = sc
+                        loop {
+                            match arr.next_elem()? {
+                                .Some(item) => {
+                                    let sid = item.str_or("sleeve_id", "")?
+                                    let wf = item.f64_or("weight_frac", 0.0)?
+                                    let nd = match item.opt_field("node")? {
+                                        .Some(nc) => decode_strategy_node_cursor(nc)?,
+                                        .None => StrategyNode.Cash,
+                                    }
+                                    sleeves.push(SleeveEntry { sleeve_id: sid, weight_frac: wf, node: nd })
+                                },
+                                .None => break,
+                            }
+                        }
+                    },
+                    .None => {},
+                }
+                return .CapitalSplit { sleeves: sleeves }
+            },
+            .None => {},
+        }
+        let raw_s = cursor_raw_str(c)?
+        std.json.decode<StrategyNode>(raw_s) catch {
+            std.json.Bad { .. } => fail .BadJson { msg: "invalid StrategyNode JSON" },
+        }
+    } catch {
+        std.json.Bad { .. } => fail .BadJson { msg: "invalid StrategyNode JSON" },
+        vagus_core.CoreError.BadJson { msg } => fail .BadJson { msg: msg },
+        _ => fail .BadJson { msg: "invalid StrategyNode JSON" },
+    }
+}
+
+pub fn decode_strategy_node(text: str) -> StrategyNode fails { vagus_core.CoreError } {
+    let raw = std.bytes.of_str(text)
+    let c = std.json.Cursor.new(raw.view_of())
+    decode_strategy_node_cursor(c)?
 }
 
 pub fn is_cash_symbol(sym: str) -> bool {
@@ -252,6 +548,9 @@ fn compile_sleeve(sl: vagus_core.SleeveSpec, venues: [vagus_core.VenueRules]) ->
                 false_label: "defensive",
                 then_branch: [rank_node],
                 else_branch: [.Cash],
+                hysteresis_on: 0.0,
+                hysteresis_off: 0.0,
+                confirm_bars: 0,
             }
         }
         let fast = vagus_core.sleeve_param(sl, "fast_len", 0.0).to_u64()
@@ -268,6 +567,9 @@ fn compile_sleeve(sl: vagus_core.SleeveSpec, venues: [vagus_core.VenueRules]) ->
                 false_label: "cash_shield",
                 then_branch: [rank_node],
                 else_branch: [.Cash],
+                hysteresis_on: 0.0,
+                hysteresis_off: 0.0,
+                confirm_bars: 0,
             }
         }
         return rank_node
@@ -318,6 +620,9 @@ fn compile_sleeve(sl: vagus_core.SleeveSpec, venues: [vagus_core.VenueRules]) ->
                 false_label: "trend_down",
                 then_branch: [long_node],
                 else_branch: [off_node],
+                hysteresis_on: 0.0,
+                hysteresis_off: 0.0,
+                confirm_bars: 0,
             })
         }
         return .Group {
@@ -346,6 +651,9 @@ fn compile_sleeve(sl: vagus_core.SleeveSpec, venues: [vagus_core.VenueRules]) ->
                 false_label: "neutral",
                 then_branch: [.Asset { symbol: sym.clone(), is_perp: is_p, leverage: 1.0, side_sign: 1.0 }],
                 else_branch: [.Cash],
+                hysteresis_on: 0.0,
+                hysteresis_off: 0.0,
+                confirm_bars: 0,
             })
         }
         return .Group {
@@ -376,6 +684,9 @@ fn compile_sleeve(sl: vagus_core.SleeveSpec, venues: [vagus_core.VenueRules]) ->
                 false_label: "neutral",
                 then_branch: [.Asset { symbol: sym.clone(), is_perp: is_p, leverage: 1.0, side_sign: 1.0 }],
                 else_branch: [.Cash],
+                hysteresis_on: 0.0,
+                hysteresis_off: 0.0,
+                confirm_bars: 0,
             }
             if (max_risk > 0.0 && max_risk < 1.0) {
                 children.push(.IfElse {
@@ -388,6 +699,9 @@ fn compile_sleeve(sl: vagus_core.SleeveSpec, venues: [vagus_core.VenueRules]) ->
                     false_label: "cash_shield",
                     then_branch: [rsi_node],
                     else_branch: [.Cash],
+                    hysteresis_on: 0.0,
+                    hysteresis_off: 0.0,
+                    confirm_bars: 0,
                 })
             } else {
                 children.push(rsi_node)
@@ -444,6 +758,19 @@ fn compile_sleeve(sl: vagus_core.SleeveSpec, venues: [vagus_core.VenueRules]) ->
     }
 }
 
+pub fn validate_strategy_root(spec: vagus_core.StrategySpec) fails { vagus_core.CoreError } {
+    if (!spec.root.is_empty() && spec.root != "null") {
+        let _ = decode_strategy_node(spec.root)?
+    }
+}
+
+pub fn compile_strategy_spec_checked(spec: vagus_core.StrategySpec) -> StrategyNode fails { vagus_core.CoreError } {
+    if (!spec.root.is_empty() && spec.root != "null") {
+        return decode_strategy_node(spec.root)?
+    }
+    compile_strategy_spec(spec)
+}
+
 pub fn compile_strategy_spec(spec: vagus_core.StrategySpec) -> StrategyNode {
     if (!spec.root.is_empty() && spec.root != "null") {
         let decoded = try decode_strategy_node(spec.root)
@@ -464,4 +791,200 @@ pub fn compile_strategy_spec(spec: vagus_core.StrategySpec) -> StrategyNode {
         return .Cash
     }
     .CapitalSplit { sleeves: entries }
+}
+
+fn ast_param_matches(key: str, node_id: str, field: str) -> bool {
+    key == field || (!node_id.is_empty() && key == "${node_id}.${field}")
+}
+
+fn apply_ast_override_vec(nodes: [StrategyNode], key: str, value: f64) -> Vec<StrategyNode> {
+    let out: Vec<StrategyNode> = Vec.with_capacity(nodes.len())
+    for n in nodes {
+        out.push(apply_ast_param_override(n, key, value))
+    }
+    out
+}
+
+pub fn apply_ast_param_override(node: StrategyNode, key: str, value: f64) -> StrategyNode {
+    match node {
+        .Cash => .Cash,
+        .Asset { symbol, is_perp, leverage, side_sign } => .Asset {
+            symbol: symbol.clone(),
+            is_perp: is_perp,
+            leverage: leverage,
+            side_sign: side_sign,
+        },
+        .Group { id, weighting, children, fixed_weights, vol_lookback } => {
+            let new_lb = if (ast_param_matches(key, id, "vol_lookback")) {
+                let rv = std.f64.round(value).to_u64()
+                if (rv < 1) { 1u64 } else { rv }
+            } else {
+                vol_lookback
+            }
+            .Group {
+                id: id.clone(),
+                weighting: weighting,
+                children: apply_ast_override_vec(children.view_of(), key, value),
+                fixed_weights: fixed_weights.clone(),
+                vol_lookback: new_lb,
+            }
+        },
+        .IfElse { node_id, lhs, op, rhs, hysteresis_pct, true_label, false_label, then_branch, else_branch, hysteresis_on, hysteresis_off, confirm_bars } => {
+            let new_conf = if (ast_param_matches(key, node_id, "confirm_bars")) {
+                if (value <= 0.0) { 0u64 } else { std.f64.round(value).to_u64() }
+            } else {
+                confirm_bars
+            }
+            let new_hyst = if (ast_param_matches(key, node_id, "hysteresis_pct")) {
+                vagus_core.max_f64(value, 0.0)
+            } else {
+                hysteresis_pct
+            }
+            let new_hyst_on = if (ast_param_matches(key, node_id, "hysteresis_on")) { value } else { hysteresis_on }
+            let new_hyst_off = if (ast_param_matches(key, node_id, "hysteresis_off")) { value } else { hysteresis_off }
+            let new_rhs = if (ast_param_matches(key, node_id, "threshold") || ast_param_matches(key, node_id, "rhs_value")) {
+                match rhs {
+                    .Constant { value: _ } => IndicatorSpec.Constant { value: value },
+                    other => other.clone(),
+                }
+            } else {
+                rhs.clone()
+            }
+            let new_lhs = match lhs {
+                .WeightedVote { terms, min_valid, smooth_period } => {
+                    let nv = if (ast_param_matches(key, node_id, "min_valid")) {
+                        let rv = std.f64.round(value).to_u64()
+                        if (rv < 1) { 1u64 } else { rv }
+                    } else {
+                        min_valid
+                    }
+                    let ns = if (ast_param_matches(key, node_id, "smooth_period")) {
+                        let rv = std.f64.round(value).to_u64()
+                        if (rv < 1) { 1u64 } else { rv }
+                    } else {
+                        smooth_period
+                    }
+                    IndicatorSpec.WeightedVote { terms: terms.clone(), min_valid: nv, smooth_period: ns }
+                },
+                other => other.clone(),
+            }
+            .IfElse {
+                node_id: node_id.clone(),
+                lhs: new_lhs,
+                op: op,
+                rhs: new_rhs,
+                hysteresis_pct: new_hyst,
+                true_label: true_label.clone(),
+                false_label: false_label.clone(),
+                then_branch: apply_ast_override_vec(then_branch.view_of(), key, value),
+                else_branch: apply_ast_override_vec(else_branch.view_of(), key, value),
+                hysteresis_on: new_hyst_on,
+                hysteresis_off: new_hyst_off,
+                confirm_bars: new_conf,
+            }
+        },
+        .ScaleCap { node_id, indicator, bands, active_branch, park_branch } => .ScaleCap {
+            node_id: node_id.clone(),
+            indicator: indicator.clone(),
+            bands: bands.clone(),
+            active_branch: apply_ast_override_vec(active_branch.view_of(), key, value),
+            park_branch: apply_ast_override_vec(park_branch.view_of(), key, value),
+        },
+        .FilterRank { node_id, universe, filter_metric, filter_min, rank_metric, mode, top_k, rank_buffer_mult, gross_exposure, max_asset_weight, weight_inertia, lookback, fallback_symbol, bottom_k, net_bias_frac, inverse_vol, rank_expr, filter_expr } => {
+            let new_top = if (ast_param_matches(key, node_id, "top_k")) {
+                if (value <= 0.0) { 0u64 } else { std.f64.round(value).to_u64() }
+            } else {
+                top_k
+            }
+            let new_bot = if (ast_param_matches(key, node_id, "bottom_k")) {
+                if (value <= 0.0) { 0u64 } else { std.f64.round(value).to_u64() }
+            } else {
+                bottom_k
+            }
+            let new_lb = if (ast_param_matches(key, node_id, "lookback")) {
+                let rv = std.f64.round(value).to_u64()
+                if (rv < 1) { 1u64 } else { rv }
+            } else {
+                lookback
+            }
+            let new_rbm = if (ast_param_matches(key, node_id, "rank_buffer_mult")) { vagus_core.max_f64(value, 1.0) } else { rank_buffer_mult }
+            let new_ge = if (ast_param_matches(key, node_id, "gross_exposure")) { vagus_core.max_f64(value, 0.0) } else { gross_exposure }
+            let new_maw = if (ast_param_matches(key, node_id, "max_asset_weight")) { vagus_core.max_f64(value, 0.0) } else { max_asset_weight }
+            let new_wi = if (ast_param_matches(key, node_id, "weight_inertia")) { vagus_core.clamp_f64(value, 0.0, 1.0) } else { weight_inertia }
+            let new_nb = if (ast_param_matches(key, node_id, "net_bias_frac")) { value } else { net_bias_frac }
+            let new_fmin = if (ast_param_matches(key, node_id, "filter_min")) { value } else { filter_min }
+            .FilterRank {
+                node_id: node_id.clone(),
+                universe: universe.clone(),
+                filter_metric: filter_metric.clone(),
+                filter_min: new_fmin,
+                rank_metric: rank_metric.clone(),
+                mode: mode,
+                top_k: new_top,
+                rank_buffer_mult: new_rbm,
+                gross_exposure: new_ge,
+                max_asset_weight: new_maw,
+                weight_inertia: new_wi,
+                lookback: new_lb,
+                fallback_symbol: fallback_symbol.clone(),
+                bottom_k: new_bot,
+                net_bias_frac: new_nb,
+                inverse_vol: inverse_vol,
+                rank_expr: rank_expr.clone(),
+                filter_expr: filter_expr.clone(),
+            }
+        },
+        .CapitalSplit { sleeves } => {
+            let out_sl: Vec<SleeveEntry> = Vec.with_capacity(sleeves.len())
+            for sl in sleeves {
+                out_sl.push(SleeveEntry {
+                    sleeve_id: sl.sleeve_id.clone(),
+                    weight_frac: sl.weight_frac,
+                    node: apply_ast_param_override(sl.node, key, value),
+                })
+            }
+            .CapitalSplit { sleeves: out_sl }
+        },
+    }
+}
+
+pub fn ast_has_stateful_gate(node: StrategyNode) -> bool {
+    match node {
+        .Cash => false,
+        .Asset { .. } => false,
+        .FilterRank { .. } => false,
+        .Group { children, .. } => {
+            for ch in children {
+                if (ast_has_stateful_gate(ch)) { return true }
+            }
+            false
+        },
+        .IfElse { hysteresis_pct, hysteresis_on, hysteresis_off, confirm_bars, then_branch, else_branch, .. } => {
+            if (confirm_bars > 1 || hysteresis_pct > 0.0 || hysteresis_on > 0.0 || hysteresis_off > 0.0) {
+                return true
+            }
+            for ch in then_branch {
+                if (ast_has_stateful_gate(ch)) { return true }
+            }
+            for ch in else_branch {
+                if (ast_has_stateful_gate(ch)) { return true }
+            }
+            false
+        },
+        .ScaleCap { active_branch, park_branch, .. } => {
+            for ch in active_branch {
+                if (ast_has_stateful_gate(ch)) { return true }
+            }
+            for ch in park_branch {
+                if (ast_has_stateful_gate(ch)) { return true }
+            }
+            false
+        },
+        .CapitalSplit { sleeves } => {
+            for sl in sleeves {
+                if (ast_has_stateful_gate(sl.node)) { return true }
+            }
+            false
+        },
+    }
 }

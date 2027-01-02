@@ -413,11 +413,12 @@ pub fn run_is_mcpt_shard_mode_mv(
     ext_mode: str,
 ) -> Vec<f64> {
     let bs = if (block_size < 1) { 1 } else { block_size }
+    let eff_mode = vagus_engine.resolve_ext_perm_mode(ext_mode, root, m)
     let dst_m = vagus_engine.market_view_clone_shape(m)
     let scores: Vec<f64> = Vec.with_capacity(count)
     for k in 0u64..count {
         let trial_seed = vagus_core.mix_seed(base_seed, start_idx + k)
-        vagus_engine.permute_market_view_mode_into(m, mut dst_m, trial_seed, bs, ext_mode)
+        vagus_engine.permute_market_view_mode_into(m, mut dst_m, trial_seed, bs, eff_mode)
         scores.push(vagus_engine.run_backtest_score_only(spec, root, dst_m, metric))
     }
     scores
@@ -435,15 +436,18 @@ pub fn run_is_mcpt_mode_mv(
     ext_mode: str,
 ) -> vagus_core.McptResult {
     let n_perms = if (permutations < 1) { 1 } else { permutations }
+    let eff_mode = vagus_engine.resolve_ext_perm_mode(ext_mode, root, m)
     let obs_res = vagus_engine.run_backtest_ast_mv(spec, root, m)
     let obs_score = extract_metric(obs_res, metric)
     let obs_rets = bar_returns_from_result(obs_res)
-    let null_scores = run_is_mcpt_shard_mode_mv(spec, root, m, 0, n_perms, seed, block_size, metric, ext_mode)
-    finalize_is_mcpt(
+    let null_scores = run_is_mcpt_shard_mode_mv(spec, root, m, 0, n_perms, seed, block_size, metric, eff_mode)
+    let res = finalize_is_mcpt(
         spec.id, obs_score, obs_rets.view_of(), spec.annualization_bars,
         obs_res.metrics.sharpe, move null_scores, n_perms, seed, block_size,
         metric, alpha, .None,
     )
+    res.ext_perm_mode = eff_mode
+    res
 }
 
 // Runs the exact same deterministic permutations as run_is_mcpt while capturing
@@ -464,6 +468,7 @@ pub fn run_is_mcpt_with_curves_mode_mv(
     let a = if (alpha > 0.0 && alpha < 1.0) { alpha } else { 0.05 }
 
     let root = vagus_engine.compile_strategy_spec(spec)
+    let eff_mode = vagus_engine.resolve_ext_perm_mode(ext_mode, root, src_m)
     let n_bars = src_m.n_bars
     let dst_m = vagus_engine.market_view_clone_shape(src_m)
     let obs_res = vagus_engine.run_backtest_ast_mv(spec, root, src_m)
@@ -480,7 +485,7 @@ pub fn run_is_mcpt_with_curves_mode_mv(
     let tmp_curve: Vec<f64> = Vec.filled(n_bars, 0.0)
     for i in 0u64..n_perms {
         let trial_seed = vagus_core.mix_seed(seed, i)
-        vagus_engine.permute_market_view_mode_into(src_m, mut dst_m, trial_seed, bs, ext_mode)
+        vagus_engine.permute_market_view_mode_into(src_m, mut dst_m, trial_seed, bs, eff_mode)
         let sc = vagus_engine.run_backtest_score_and_curve(spec, root, dst_m, metric, mut tmp_curve)
         null_scores.push(sc)
         let base = i * n_bars
@@ -526,6 +531,7 @@ pub fn run_is_mcpt_with_curves_mode_mv(
         obs_res.metrics.sharpe, move null_scores, n_perms, seed, bs,
         metric, a, .None,
     )
+    mcpt_res.ext_perm_mode = eff_mode
     let bands = McptCurveBands {
         n_bars: n_bars,
         timestamps: src_m.timestamps.clone(),
@@ -550,7 +556,7 @@ pub fn run_is_mcpt_with_curves_mv(
     alpha: f64,
     max_sample_curves: u64,
 ) -> (vagus_core.McptResult, McptCurveBands) {
-    run_is_mcpt_with_curves_mode_mv(spec, src_m, permutations, seed, block_size, metric, alpha, max_sample_curves, "lockstep")
+    run_is_mcpt_with_curves_mode_mv(spec, src_m, permutations, seed, block_size, metric, alpha, max_sample_curves, "auto")
 }
 
 pub fn run_is_mcpt_with_curves(
@@ -583,6 +589,7 @@ pub fn run_wf_mcpt_mode_mv(
     let a = if (alpha > 0.0 && alpha < 1.0) { alpha } else { 0.05 }
 
     let root = vagus_engine.compile_strategy_spec(spec)
+    let eff_mode = vagus_engine.resolve_ext_perm_mode(ext_mode, root, src_m)
     let obs_wf = compute_walk_forward_mv(spec, src_m, train_bars, test_bars, step_bars)
     let observed = if (metric == "total_return_frac") { obs_wf.mean_oos_return_frac } else { obs_wf.mean_oos_sharpe }
 
@@ -593,17 +600,19 @@ pub fn run_wf_mcpt_mode_mv(
     let null_scores: Vec<f64> = Vec.with_capacity(n_perms)
     for i in 0u64..n_perms {
         let trial_seed = vagus_core.mix_seed(seed, i)
-        vagus_engine.permute_market_view_mode_into(src_m, mut dst_m, trial_seed, 1, ext_mode)
+        vagus_engine.permute_market_view_mode_into(src_m, mut dst_m, trial_seed, 1, eff_mode)
         let wf = compute_walk_forward_mv(spec, dst_m, train_bars, test_bars, step_bars)
         let sc = if (metric == "total_return_frac") { wf.mean_oos_return_frac } else { wf.mean_oos_sharpe }
         null_scores.push(sc)
     }
 
-    finalize_is_mcpt(
+    let res = finalize_is_mcpt(
         spec.id, observed, obs_rets.view_of(), spec.annualization_bars,
         obs_wf.mean_oos_sharpe, move null_scores, n_perms, seed, 1,
         metric, a, .Some(obs_wf),
     )
+    res.ext_perm_mode = eff_mode
+    res
 }
 
 pub fn run_wf_mcpt_mv(
@@ -617,7 +626,7 @@ pub fn run_wf_mcpt_mv(
     metric: str,
     alpha: f64,
 ) -> vagus_core.McptResult {
-    run_wf_mcpt_mode_mv(spec, src_m, permutations, seed, train_bars, test_bars, step_bars, metric, alpha, "lockstep")
+    run_wf_mcpt_mode_mv(spec, src_m, permutations, seed, train_bars, test_bars, step_bars, metric, alpha, "auto")
 }
 
 pub fn run_wf_mcpt(

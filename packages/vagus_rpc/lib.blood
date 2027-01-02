@@ -228,10 +228,10 @@ pub fn run_market_response(
         }
         if (acct_ks) { spec.risk.kill_switch = true }
 
-        let root = vagus_engine.compile_strategy_spec(spec)
+        let root = vagus_engine.compile_strategy_spec_checked(spec)?
         let bt = vagus_engine.run_backtest_ast_mv(spec, root, market)
 
-        let top_ext_mode = c.str_or("ext_perm_mode", "lockstep")?
+        let top_ext_mode = c.str_or("ext_perm_mode", "auto")?
         let mcpt_json = "null"
         match c.opt_field("mcpt")? {
             .Some(mc) => {
@@ -268,6 +268,7 @@ pub fn handle_validate_json(req_text: str) -> str {
     try {
         let spec = vagus_report.parse_strategy_spec_flex(req_text)?
         vagus_core.validate_strategy_spec(spec)?
+        vagus_engine.validate_strategy_root(spec)?
         "{\"ok\":true,\"id\":\"${vagus_report.json_escape(spec.id)}\",\"schema_version\":\"${vagus_core.SCHEMA_VERSION}\",\"sleeves\":${spec.sleeves.len()},\"venues\":${spec.venues.len()}}"
     } catch {
         e => json_err(core_err_msg(e)),
@@ -398,9 +399,10 @@ pub fn handle_dashboard_svg_json(req_text: str) -> str {
             .Some(sc) => vagus_report.parse_strategy_cursor(sc)?,
             .None => fail vagus_core.CoreError.BadJson { msg: "missing strategy field" },
         }
+        vagus_engine.validate_strategy_root(spec)?
         let (_bars, _exts, market) = parse_market_from_cursor(c)?
         if (c.bool_or("kill_switch", false)?) { spec.risk.kill_switch = true }
-        let root = vagus_engine.compile_strategy_spec(spec)
+        let root = vagus_engine.compile_strategy_spec_checked(spec)?
         let bt = vagus_engine.run_backtest_ast_mv(spec, root, market)
         let opt_mcpt: Option<vagus_core.McptResult> = match c.opt_field("mcpt")? {
             .Some(mc) => {
@@ -437,9 +439,10 @@ pub fn handle_tearsheet_md_json(req_text: str) -> str {
             .Some(sc) => vagus_report.parse_strategy_cursor(sc)?,
             .None => fail vagus_core.CoreError.BadJson { msg: "missing strategy field" },
         }
+        vagus_engine.validate_strategy_root(spec)?
         let (_bars, _exts, market) = parse_market_from_cursor(c)?
         if (c.bool_or("kill_switch", false)?) { spec.risk.kill_switch = true }
-        let root = vagus_engine.compile_strategy_spec(spec)
+        let root = vagus_engine.compile_strategy_spec_checked(spec)?
         let bt = vagus_engine.run_backtest_ast_mv(spec, root, market)
         let opt_mcpt: Option<vagus_core.McptResult> = match c.opt_field("mcpt")? {
             .Some(mc) => {
@@ -474,6 +477,7 @@ pub fn handle_sweep_json(req_text: str) -> str {
             .Some(sc) => vagus_report.parse_strategy_cursor(sc)?,
             .None => fail vagus_core.CoreError.BadJson { msg: "missing strategy field" },
         }
+        vagus_engine.validate_strategy_root(spec)?
         let (_bars, _exts, market) = parse_market_from_cursor(c)?
         let param_key = c.str_or("param_key", "lookback")?
         let metric = c.str_or("metric", "sharpe")?
@@ -765,7 +769,7 @@ pub fn handle_eval_weights_json(req_text: str) -> str {
                 vagus_engine.decode_strategy_node(raw_root)?
             },
             .None => match c.opt_field("strategy")? {
-                .Some(sc) => vagus_engine.compile_strategy_spec(vagus_report.parse_strategy_cursor(sc)?),
+                .Some(sc) => vagus_engine.compile_strategy_spec_checked(vagus_report.parse_strategy_cursor(sc)?)?,
                 .None => fail vagus_core.CoreError.BadJson { msg: "missing root or strategy field" },
             },
         }
@@ -828,6 +832,7 @@ pub fn handle_mcpt_curves_capped(req_text: str, max_perms: u64) -> str {
             .Some(sc) => vagus_report.parse_strategy_cursor(sc)?,
             .None => fail vagus_core.CoreError.BadJson { msg: "missing strategy field" },
         }
+        vagus_engine.validate_strategy_root(spec)?
         let (_bars, _exts, m) = parse_market_from_cursor(c)?
         let method = c.str_or("method", "is_mcpt")?
         let perms = c.u64_or("permutations", 100)?
@@ -836,7 +841,7 @@ pub fn handle_mcpt_curves_capped(req_text: str, max_perms: u64) -> str {
         let block_size = c.u64_or("block_size", 5)?
         let metric = c.str_or("metric", "sharpe")?
         let alpha = c.f64_or("alpha", 0.05)?
-        let ext_mode = c.str_or("ext_perm_mode", "lockstep")?
+        let ext_mode = c.str_or("ext_perm_mode", "auto")?
         if (method == "wf_mcpt") {
             let tr_b = c.u64_or("train_bars", 500)?
             let te_b = c.u64_or("test_bars", 180)?
@@ -861,6 +866,7 @@ pub fn handle_wfo_json(req_text: str) -> str {
             .Some(sc) => vagus_report.parse_strategy_cursor(sc)?,
             .None => fail vagus_core.CoreError.BadJson { msg: "missing strategy field" },
         }
+        vagus_engine.validate_strategy_root(spec)?
         let (_bars, _exts, m) = parse_market_from_cursor(c)?
         let param_key = c.str_or("param_key", "")?
         if (param_key.is_empty()) { fail vagus_core.CoreError.BadJson { msg: "missing param_key field" } }
@@ -885,6 +891,7 @@ pub fn handle_split_eval_json(req_text: str) -> str {
             .Some(sc) => vagus_report.parse_strategy_cursor(sc)?,
             .None => fail vagus_core.CoreError.BadJson { msg: "missing strategy field" },
         }
+        vagus_engine.validate_strategy_root(spec)?
         let (_bars, _exts, m) = parse_market_from_cursor(c)?
         let splitter = c.str_or("splitter", "is_oos")?
         let (p1, p2, p3) = parse_split_params(c, splitter)?
@@ -934,6 +941,61 @@ struct CscvPboReq {
     pub annualization_bars: f64 = 252.0,
 }
 
+pub fn parse_f64_array_nullable(c: std.json.Cursor, key: str, required: bool) -> Vec<f64> fails { vagus_core.CoreError } {
+    try {
+        match c.opt_field(key)? {
+            .Some(ac) => {
+                let arr = ac
+                let out: Vec<f64> = []
+                loop {
+                    match arr.next_elem()? {
+                        .Some(item) => {
+                            let ik = item.kind()?
+                            if (ik == .Null) {
+                                out.push(std.f64.NAN)
+                            } else {
+                                out.push(item.as_f64()?)
+                            }
+                        },
+                        .None => break,
+                    }
+                }
+                out
+            },
+            .None => {
+                if (required) {
+                    fail vagus_core.CoreError.BadJson { msg: "missing ${key} array" }
+                }
+                []
+            },
+        }
+    } catch {
+        std.json.Bad { .. } => fail .BadJson { msg: "invalid ${key} array" },
+        vagus_core.CoreError.BadJson { msg } => fail .BadJson { msg: msg },
+        vagus_core.CoreError.InvalidSpec { msg } => fail .InvalidSpec { msg: msg },
+        vagus_core.CoreError.InvalidData { msg } => fail .InvalidData { msg: msg },
+        vagus_core.CoreError.InvalidRisk { msg } => fail .InvalidRisk { msg: msg },
+        vagus_core.CoreError.InvalidVenue { msg } => fail .InvalidVenue { msg: msg },
+    }
+}
+
+pub fn handle_signal_skill_json(req_text: str) -> str {
+    let raw = std.bytes.of_str(req_text)
+    try {
+        let c = std.json.Cursor.new(raw.view_of())
+        let signal = parse_f64_array_nullable(c, "signal", true)?
+        let fwd = parse_f64_array_nullable(c, "forward_returns", true)?
+        let threshold = c.f64_or("threshold", 0.5)?
+        let target_thr = c.f64_or("target_threshold", 0.0)?
+        let n_buckets = c.u64_or("n_buckets", 5)?
+        let res = vagus_stats.compute_signal_skill(signal.view_of(), fwd.view_of(), threshold, target_thr, n_buckets)
+        "{\"ok\":true,\"result\":${std.json.encode(res)}}"
+    } catch {
+        std.json.Bad { .. } => json_err("invalid eval_signal_skill JSON request"),
+        e => json_err(core_err_msg(e)),
+    }
+}
+
 pub fn handle_cscv_pbo_json(req_text: str) -> str {
     let req = std.json.decode<CscvPboReq>(req_text) catch {
         std.json.Bad { .. } => return json_err("invalid cscv_pbo JSON request"),
@@ -950,8 +1012,9 @@ pub fn handle_audit_json(req_text: str) -> str {
             .Some(sc) => vagus_report.parse_strategy_cursor(sc)?,
             .None => fail vagus_core.CoreError.BadJson { msg: "missing strategy field" },
         }
+        vagus_engine.validate_strategy_root(spec)?
         let (_bars, _exts, m) = parse_market_from_cursor(c)?
-        let top_ext_mode = c.str_or("ext_perm_mode", "lockstep")?
+        let top_ext_mode = c.str_or("ext_perm_mode", "auto")?
         let checks: Vec<vagus_audit.AuditCheckSpec> = match c.opt_field("checks")? {
             .Some(cc) => {
                 let raw_checks = utf8_from_slice(cc.raw()?)?
@@ -961,9 +1024,9 @@ pub fn handle_audit_json(req_text: str) -> str {
             },
             .None => [],
         }
-        if (top_ext_mode != "lockstep") {
+        if (top_ext_mode != "auto" && !top_ext_mode.is_empty()) {
             for i in 0u64..checks.len() {
-                if (checks[i].kind == "permutation" && checks[i].ext_perm_mode == "lockstep") {
+                if (checks[i].kind == "permutation" && (checks[i].ext_perm_mode == "auto" || checks[i].ext_perm_mode.is_empty())) {
                     checks[i].ext_perm_mode = top_ext_mode.clone()
                 }
             }
@@ -1305,4 +1368,27 @@ test "rpc handle_split_eval_json accepts named split params and param1..3 fallba
     let r_named = handle_split_eval_json("{\"strategy\":${spec},\"dataset\":${ds},\"splitter\":\"rolling\",\"train_bars\":4,\"test_bars\":4,\"step_bars\":4}")
     let r_legacy = handle_split_eval_json("{\"strategy\":${spec},\"dataset\":${ds},\"splitter\":\"rolling\",\"param1\":4,\"param2\":4,\"param3\":4}")
     assert r_named.contains("\"ok\":true") && r_named == r_legacy
+}
+
+test "rpc rejects malformed StrategySpec.root instead of silent fallback" {
+    let bad_spec = "{\"schema_version\":\"1.0\",\"id\":\"bad_root\",\"name\":\"Bad Root\",\"timeframe\":\"1d\",\"annualization_bars\":252.0,\"initial_equity\":10000.0,\"quote_currency\":\"USD\",\"rebalance_every_bars\":1,\"fill_timing\":\"next_open\",\"slippage_bps\":1.0,\"sleeves\":[{\"id\":\"s1\",\"name\":\"S1\",\"kind\":\"buy_and_hold\",\"asset_class\":\"etf\",\"symbols\":[\"SPY\"],\"weight_frac\":1.0,\"enabled\":true,\"params\":[]}],\"risk\":{\"max_gross_leverage\":1.0,\"max_net_leverage\":1.0,\"max_symbol_weight_frac\":1.0,\"max_sleeve_weight_frac\":1.0,\"target_annual_vol_frac\":0.0,\"vol_lookback_bars\":20,\"max_drawdown_halt_frac\":0.5,\"drawdown_throttle_start_frac\":0.25,\"drawdown_throttle_min_scale\":0.25,\"max_turnover_frac_per_bar\":2.0,\"min_trade_notional\":10.0},\"venues\":[],\"root\":{\"Cash\":null}}"
+    let ds = "[{\"symbol\":\"SPY\",\"asset_class\":\"etf\",\"timeframe\":\"1d\",\"bars\":[{\"open_ts_ns\":1,\"close_ts_ns\":10,\"open\":100.0,\"high\":102.0,\"low\":99.0,\"close\":101.0,\"volume\":1000.0,\"funding_rate_bps\":0.0},{\"open_ts_ns\":11,\"close_ts_ns\":20,\"open\":101.0,\"high\":105.0,\"low\":100.0,\"close\":104.0,\"volume\":1000.0,\"funding_rate_bps\":0.0}]}]"
+    let v_res = handle_validate_json(bad_spec)
+    assert v_res.contains("\"ok\":false") && v_res.contains("invalid StrategyNode JSON")
+    let r_res = handle_run_json("{\"strategy\":${bad_spec},\"dataset\":${ds}}")
+    assert r_res.contains("\"ok\":false") && r_res.contains("invalid StrategyNode JSON")
+    let a_res = handle_audit_json("{\"strategy\":${bad_spec},\"dataset\":${ds},\"checks\":[{\"kind\":\"min_bars\",\"min_value\":1.0}]}")
+    assert a_res.contains("\"ok\":false") && a_res.contains("invalid StrategyNode JSON")
+}
+
+test "rpc handle_signal_skill_json handles JSON null and returns calibration buckets" {
+    let req = "{\"signal\":[null,0.1,0.2,0.7,0.9,0.8],\"forward_returns\":[-0.1,-0.05,-0.02,0.08,0.15,null],\"threshold\":0.5,\"target_threshold\":0.0,\"n_buckets\":4}"
+    let res = handle_signal_skill_json(req)
+    assert res.contains("\"ok\":true")
+    assert res.contains("\"n_valid\":4")
+    assert res.contains("\"roc_auc\":1")
+    assert res.contains("\"ic_spearman\":")
+    assert res.contains("\"brier_score\":")
+    assert res.contains("\"brier_skill_score\":")
+    assert res.contains("\"buckets\":[")
 }

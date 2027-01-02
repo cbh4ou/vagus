@@ -16,7 +16,7 @@ pub struct AuditCheckSpec {
     pub n_trials: u64 = 1,
     pub trial_sr_var: f64 = 0.0,
     pub method: str = "stationary_bootstrap",
-    pub ext_perm_mode: str = "lockstep",
+    pub ext_perm_mode: str = "auto",
     pub permutations: u64 = 100,
     pub block_size: u64 = 5,
     pub mean_block_len: f64 = 10.0,
@@ -166,15 +166,16 @@ fn eval_single_check_mv(
         let n_perms = if (c.permutations < 1) { 1u64 } else { c.permutations }
         let obs_score = vagus_stats.extract_metric(bt, c.metric)
         let dst_m = vagus_engine.market_view_clone_shape(m)
+        let eff_mode = vagus_engine.resolve_ext_perm_mode(c.ext_perm_mode, root, m)
         let exceed: u64 = 0
         for i in 0u64..n_perms {
             let sd = vagus_core.mix_seed(c.seed, i)
             if (c.method == "bar_perm") {
-                vagus_engine.permute_market_view_mode_into(m, mut dst_m, sd, 1, c.ext_perm_mode)
+                vagus_engine.permute_market_view_mode_into(m, mut dst_m, sd, 1, eff_mode)
             } else if (c.method == "block_perm") {
-                vagus_engine.permute_market_view_mode_into(m, mut dst_m, sd, c.block_size, c.ext_perm_mode)
+                vagus_engine.permute_market_view_mode_into(m, mut dst_m, sd, c.block_size, eff_mode)
             } else {
-                vagus_engine.stationary_bootstrap_market_view_mode_into(m, mut dst_m, sd, c.mean_block_len, c.ext_perm_mode)
+                vagus_engine.stationary_bootstrap_market_view_mode_into(m, mut dst_m, sd, c.mean_block_len, eff_mode)
             }
             let sc = vagus_engine.run_backtest_score_only(spec, root, dst_m, c.metric)
             if (sc >= obs_score) { exceed += 1 }
@@ -187,7 +188,7 @@ fn eval_single_check_mv(
             passed: p_val <= max_p,
             observed: p_val,
             threshold: max_p,
-            detail: "method=${c.method}, ext_perm_mode=${c.ext_perm_mode}, perms=${n_perms}, exceed=${exceed}",
+            detail: "method=${c.method}, ext_perm_mode=${eff_mode}, perms=${n_perms}, exceed=${exceed}",
         }
     }
 

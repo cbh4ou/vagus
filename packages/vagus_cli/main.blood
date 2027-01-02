@@ -184,15 +184,17 @@ fn run_is_mcpt_parallel(
     metric: str,
     alpha: f64,
     workers: u64,
+    ext_mode: str,
 ) -> vagus_core.McptResult needs { std.tasks.Tasks } {
     let n_perms = if (permutations < 1) { 1 } else { permutations }
     let n_w = if (workers < 1) { 1 } else if (workers > n_perms) { n_perms } else { workers }
+    let eff_mode = vagus_engine.resolve_ext_perm_mode(ext_mode, root, market)
     let obs_score = vagus_stats.extract_metric(obs_bt, metric)
     let obs_rets = bar_returns_from_bt(obs_bt)
 
     let all_nulls: Vec<f64> = Vec.with_capacity(n_perms)
     if (n_w <= 1) {
-        let single = vagus_stats.run_is_mcpt_shard_mv(spec, root, market, 0, n_perms, seed, block_size, metric)
+        let single = vagus_stats.run_is_mcpt_shard_mode_mv(spec, root, market, 0, n_perms, seed, block_size, metric, eff_mode)
         for v in single { all_nulls.push(v) }
     } else {
         let base_chunk = n_perms / n_w
@@ -200,7 +202,7 @@ fn run_is_mcpt_parallel(
         let shards = std.tasks.run_workers(n_w, { wid =>
             let start = wid * base_chunk + if (wid < rem) { wid } else { rem }
             let count = base_chunk + if (wid < rem) { 1 } else { 0 }
-            vagus_stats.run_is_mcpt_shard_mv(spec, root, market, start, count, seed, block_size, metric)
+            vagus_stats.run_is_mcpt_shard_mode_mv(spec, root, market, start, count, seed, block_size, metric, eff_mode)
         })
         // Concatenate in strict ascending worker order -> bit-identical to single-thread!
         for sh in shards {
@@ -210,7 +212,7 @@ fn run_is_mcpt_parallel(
         }
     }
 
-    vagus_stats.finalize_is_mcpt(
+    let mr = vagus_stats.finalize_is_mcpt(
         spec.id,
         obs_score,
         obs_rets.view_of(),
@@ -224,6 +226,8 @@ fn run_is_mcpt_parallel(
         alpha,
         .None,
     )
+    mr.ext_perm_mode = eff_mode
+    mr
 }
 
 fn bsqlite_err_str(err: bsqlite.Error) -> str {
@@ -332,8 +336,8 @@ fn print_usage() needs { std.sys.Stdio } {
     let _o2 = outln("  vagus version")
     let _o3 = outln("  vagus run <strategy.json> --data <file.{jsonl,json,csv}> [--external <file>] [--out <dir>] [--permutations <N>] [--workers <W>] [--seed <S>] [--account <file.json>] [--save-db <path>]")
     let _o4 = outln("  vagus plan <strategy.json> --data <file.{jsonl,json,csv}> --account <account.json> [--venue <venue.json>] [--kill-switch]")
-    let _o5 = outln("  vagus verify <strategy.json> --data <file.{jsonl,json,csv}> [--external <file>] [--ext-perm <lockstep|circular_shift|independent>] [--permutations <N>] [--seed <S>]")
-    let _o5b = outln("  vagus audit <strategy.json> --data <file.{jsonl,json,csv}> --checks <checks.json> [--external <file>] [--ext-perm <lockstep|circular_shift|independent>]")
+    let _o5 = outln("  vagus verify <strategy.json> --data <file.{jsonl,json,csv}> [--external <file>] [--ext-perm <auto|lockstep|circular_shift|independent>] [--permutations <N>] [--seed <S>]")
+    let _o5b = outln("  vagus audit <strategy.json> --data <file.{jsonl,json,csv}> --checks <checks.json> [--external <file>] [--ext-perm <auto|lockstep|circular_shift|independent>]")
     let _o6 = outln("  vagus bench <strategy.json> --data <file.{jsonl,json,csv}> [--external <file>] [--permutations 500] [--runs 5] [--workers <W>] [--seed <S>]")
     let _o7 = outln("  vagus sweep <strategy.json> --data <file.{jsonl,json,csv}> --param <key=v1,v2,...> [--external <file>] [--metric sharpe]")
     let _o8 = outln("  vagus wfo <strategy.json> --data <file.{jsonl,json,csv}> --param <key=v1,v2,...> [--external <file>] [--train 500 --test 180 --step 180] [--metric sharpe]")
@@ -388,6 +392,7 @@ fn cmd_run(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, 
     let strat_path = args[1]
     let data_path = ""
     let ext_path = ""
+    let ext_perm = "auto"
     let out_dir = ""
     let acct_path = ""
     let save_db = ""
@@ -403,6 +408,7 @@ fn cmd_run(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, 
         let a = args[i]
         if (a == "--data" && i + 1 < args.len()) { data_path = args[i + 1]; i += 2; continue }
         if (a == "--external" && i + 1 < args.len()) { ext_path = args[i + 1]; i += 2; continue }
+        if (a == "--ext-perm" && i + 1 < args.len()) { ext_perm = args[i + 1].clone(); i += 2; continue }
         if (a == "--out" && i + 1 < args.len()) { out_dir = args[i + 1]; i += 2; continue }
         if (a == "--account" && i + 1 < args.len()) { acct_path = args[i + 1]; i += 2; continue }
         if (a == "--save-db" && i + 1 < args.len()) { save_db = args[i + 1]; i += 2; continue }
@@ -438,7 +444,7 @@ fn cmd_run(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, 
         let root = vagus_engine.compile_strategy_spec(spec)
         let bt = vagus_engine.run_backtest_ast_mv(spec, root, market)
         let opt_mcpt: Option<vagus_core.McptResult> = if (n_perms > 0) {
-            .Some(run_is_mcpt_parallel(spec, root, market, bt, n_perms, n_seed, mc_cfg.block_size, mc_cfg.metric, mc_cfg.alpha, workers))
+            .Some(run_is_mcpt_parallel(spec, root, market, bt, n_perms, n_seed, mc_cfg.block_size, mc_cfg.metric, mc_cfg.alpha, workers, ext_perm))
         } else {
             .None
         }
@@ -524,6 +530,7 @@ fn cmd_plan(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
 
     try {
         let spec = vagus_report.parse_strategy_spec_flex(read_text(strat_path)?)?
+        vagus_engine.validate_strategy_root(spec)?
         let (acct, aks) = vagus_report.parse_account_state_flex(read_text(acct_path)?)?
         if (ks_flag || aks) { spec.risk.kill_switch = true }
         let venues = spec.venues.clone()
@@ -565,7 +572,7 @@ fn cmd_verify(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     let strat_path = args[1]
     let data_path = ""
     let ext_path = ""
-    let ext_perm = "lockstep"
+    let ext_perm = "auto"
     let perms: u64 = 100
     let seed: u64 = 20260101
     let i: u64 = 2
@@ -596,10 +603,19 @@ fn cmd_verify(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         let mismatch_at = pi.mismatch_bar
 
         let mc_cfg = vagus_report.parse_mcpt_config_flex(strat_text)
-        let root = vagus_engine.compile_strategy_spec(spec)
-        let mr = vagus_stats.run_is_mcpt_mode_mv(spec, root, market, perms, seed, mc_cfg.block_size, mc_cfg.metric, mc_cfg.alpha, ext_perm)
-        let verdict = prefix_ok
-        let _ok = outln("{\"strategy_id\":\"${vagus_report.json_escape(spec.id)}\",\"prefix_invariant\":${prefix_ok},\"cuts_checked\":${cuts_checked},\"mismatch_bar\":${mismatch_at},\"ext_perm_mode\":\"${vagus_report.json_escape(ext_perm)}\",\"mcpt_p_value\":${vagus_report.fmt_fixed(mr.p_value, 4)},\"mcpt_deflated_sharpe\":${vagus_report.fmt_fixed(mr.deflated_sharpe, 4)},\"mcpt_passed\":${mr.passed},\"verified\":${verdict}}")
+        let root = vagus_engine.compile_strategy_spec_checked(spec)?
+        let eff_ext_perm = vagus_engine.resolve_ext_perm_mode(ext_perm, root, market)
+        let mcpt_p_val = 0.0
+        let mcpt_dsr = 0.0
+        let mcpt_ok = true
+        if (perms > 0) {
+            let mr = vagus_stats.run_is_mcpt_mode_mv(spec, root, market, perms, seed, mc_cfg.block_size, mc_cfg.metric, mc_cfg.alpha, eff_ext_perm)
+            mcpt_p_val = mr.p_value
+            mcpt_dsr = mr.deflated_sharpe
+            mcpt_ok = mr.passed
+        }
+        let verdict = prefix_ok && mcpt_ok
+        let _ok = outln("{\"strategy_id\":\"${vagus_report.json_escape(spec.id)}\",\"prefix_invariant\":${prefix_ok},\"cuts_checked\":${cuts_checked},\"mismatch_bar\":${mismatch_at},\"ext_perm_mode\":\"${vagus_report.json_escape(eff_ext_perm)}\",\"mcpt_p_value\":${vagus_report.fmt_fixed(mcpt_p_val, 4)},\"mcpt_deflated_sharpe\":${vagus_report.fmt_fixed(mcpt_dsr, 4)},\"mcpt_passed\":${mcpt_ok},\"verified\":${verdict}}")
         if (verdict) { 0u8 } else { 1u8 }
     } catch {
         e => report_core_err(e),
@@ -608,13 +624,13 @@ fn cmd_verify(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
 
 fn cmd_audit(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     if (args.len() < 2) {
-        errln("usage: vagus audit <strategy.json> --data <file.{jsonl,json,csv}> --checks <checks.json> [--external <file>] [--ext-perm <lockstep|circular_shift|independent>]")
+        errln("usage: vagus audit <strategy.json> --data <file.{jsonl,json,csv}> --checks <checks.json> [--external <file>] [--ext-perm <auto|lockstep|circular_shift|independent>]")
         return 2u8
     }
     let strat_path = args[1]
     let data_path = ""
     let ext_path = ""
-    let ext_perm = "lockstep"
+    let ext_perm = "auto"
     let checks_path = ""
     let i: u64 = 2
     loop {
@@ -634,14 +650,15 @@ fn cmd_audit(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         let strat_text = read_text(strat_path)?
         let spec = vagus_report.parse_strategy_spec_flex(strat_text)?
         vagus_core.validate_strategy_spec(spec)?
+        vagus_engine.validate_strategy_root(spec)?
         let (_ds, _exts, market) = load_market_with_external(data_path, ext_path, spec.timeframe)?
         let checks_text = read_text(checks_path)?
         let checks: Vec<vagus_audit.AuditCheckSpec> = std.json.decode<Vec<vagus_audit.AuditCheckSpec>>(checks_text) catch {
             std.json.Bad { .. } => fail vagus_core.CoreError.BadJson { msg: "invalid checks JSON array" },
         }
-        if (ext_perm != "lockstep") {
+        if (ext_perm != "auto" && !ext_perm.is_empty()) {
             for ci in 0u64..checks.len() {
-                if (checks[ci].kind == "permutation" && checks[ci].ext_perm_mode == "lockstep") {
+                if (checks[ci].kind == "permutation" && (checks[ci].ext_perm_mode == "auto" || checks[ci].ext_perm_mode.is_empty())) {
                     checks[ci].ext_perm_mode = ext_perm.clone()
                 }
             }
@@ -663,6 +680,7 @@ fn cmd_bench(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio
     let strat_path = args[1]
     let data_path = ""
     let ext_path = ""
+    let ext_perm = "auto"
     let perms: u64 = 500
     let runs: u64 = 5
     let workers: u64 = 4
@@ -675,6 +693,7 @@ fn cmd_bench(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio
         let a = args[i]
         if (a == "--data" && i + 1 < args.len()) { data_path = args[i + 1]; i += 2; continue }
         if (a == "--external" && i + 1 < args.len()) { ext_path = args[i + 1]; i += 2; continue }
+        if (a == "--ext-perm" && i + 1 < args.len()) { ext_perm = args[i + 1].clone(); i += 2; continue }
         if (a == "--permutations" && i + 1 < args.len()) { perms = parse_u64_or(args[i + 1], 500); i += 2; continue }
         if (a == "--runs" && i + 1 < args.len()) { runs = parse_u64_or(args[i + 1], 5); i += 2; continue }
         if (a == "--workers" && i + 1 < args.len()) { workers = parse_u64_or(args[i + 1], 4); i += 2; continue }
@@ -695,7 +714,7 @@ fn cmd_bench(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio
         let mc_cfg = vagus_report.parse_mcpt_config_flex(strat_text)
         let n_seed = if (seed_set) { seed } else { mc_cfg.seed }
         let (_ds, _exts, market) = load_market_with_external(data_path, ext_path, spec.timeframe)?
-        let root = vagus_engine.compile_strategy_spec(spec)
+        let root = vagus_engine.compile_strategy_spec_checked(spec)?
         let t1 = std.sys.Clock.now()
         let load_ms = elapsed_ms(t0, t1)
 
@@ -723,7 +742,7 @@ fn cmd_bench(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio
         let _keep = score_sink
 
         let m0 = std.sys.Clock.now()
-        let mr = run_is_mcpt_parallel(spec, root, market, obs_bt, perms, n_seed, mc_cfg.block_size, mc_cfg.metric, mc_cfg.alpha, workers)
+        let mr = run_is_mcpt_parallel(spec, root, market, obs_bt, perms, n_seed, mc_cfg.block_size, mc_cfg.metric, mc_cfg.alpha, workers, ext_perm)
         let m1 = std.sys.Clock.now()
         let mcpt_ms = elapsed_ms(m0, m1)
 
@@ -762,6 +781,7 @@ fn cmd_sweep(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     }
     try {
         let spec = vagus_report.parse_strategy_spec_flex(read_text(strat_path)?)?
+        vagus_engine.validate_strategy_root(spec)?
         let (param_key, values) = parse_param_spec(param_arg)?
         let (_ds, _exts, market) = load_market_with_external(data_path, ext_path, spec.timeframe)?
         let grid = vagus_stats.run_param_grid(spec, market, param_key, values.view_of(), metric)
@@ -804,6 +824,7 @@ fn cmd_wfo(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     }
     try {
         let spec = vagus_report.parse_strategy_spec_flex(read_text(strat_path)?)?
+        vagus_engine.validate_strategy_root(spec)?
         let (param_key, values) = parse_param_spec(param_arg)?
         let (_ds, _exts, market) = load_market_with_external(data_path, ext_path, spec.timeframe)?
         let wfo = vagus_stats.run_wfo(spec, market, param_key, values.view_of(), train_bars, test_bars, step_bars, metric)
@@ -844,9 +865,9 @@ fn cmd_tui(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks
         let spec = vagus_report.parse_strategy_spec_flex(strat_text)?
         let mc_cfg = vagus_report.parse_mcpt_config_flex(strat_text)
         let (_ds, _exts, market) = load_market_with_external(data_path, ext_path, spec.timeframe)?
-        let root = vagus_engine.compile_strategy_spec(spec)
+        let root = vagus_engine.compile_strategy_spec_checked(spec)?
         let bt = vagus_engine.run_backtest_ast_mv(spec, root, market)
-        let mr = run_is_mcpt_parallel(spec, root, market, bt, perms, mc_cfg.seed, mc_cfg.block_size, mc_cfg.metric, mc_cfg.alpha, workers)
+        let mr = run_is_mcpt_parallel(spec, root, market, bt, perms, mc_cfg.seed, mc_cfg.block_size, mc_cfg.metric, mc_cfg.alpha, workers, "auto")
         let status = match bt.risk_gauges {
             .Some(g) => vagus_core.health_status_str(g.health_status),
             .None => if (bt.final_account.halted) { "HALTED" } else { "HEALTHY" },

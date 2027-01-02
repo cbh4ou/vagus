@@ -393,3 +393,98 @@ test "compute_cscv_pbo exact combinations, dominant edge, and overfit detection"
     let r_ov = compute_cscv_pbo(mat_ov.view_of(), 4, 252.0)
     assert r_ov.pbo > 0.25
 }
+
+test "compute_signal_skill handles perfect, inverted, tied, NaN, and buckets" {
+    let s_perf: Vec<f64> = [0.1, 0.2, 0.3, 0.4, 0.6, 0.7, 0.8, 0.9]
+    let r_perf: Vec<f64> = [-0.10, -0.05, -0.02, -0.01, 0.05, 0.10, 0.15, 0.25]
+    let res_p = compute_signal_skill(s_perf.view_of(), r_perf.view_of(), 0.5, 0.0, 5)
+    assert res_p.n_valid == 8 && res_p.n_pos == 4 && res_p.n_on == 4 && res_p.n_off == 4
+    assert vagus_core.approx_eq(res_p.roc_auc, 1.0, 1e-12)
+    assert vagus_core.approx_eq(res_p.precision, 1.0, 1e-12)
+    assert vagus_core.approx_eq(res_p.recall, 1.0, 1e-12)
+    assert vagus_core.approx_eq(res_p.hit_rate, 1.0, 1e-12)
+    assert res_p.spread_on_off > 0.15
+    assert res_p.ic_pearson > 0.9
+    let bsum: u64 = 0
+    for b in res_p.buckets { bsum += b.count }
+    assert bsum == 8
+
+    // Inverted signal -> AUC == 0.0
+    let r_inv: Vec<f64> = [0.25, 0.15, 0.10, 0.05, -0.01, -0.02, -0.05, -0.10]
+    let res_i = compute_signal_skill(s_perf.view_of(), r_inv.view_of(), 0.5, 0.0, 4)
+    assert vagus_core.approx_eq(res_i.roc_auc, 0.0, 1e-12)
+    assert res_i.spread_on_off < -0.15
+
+    // Constant signal (all ties) -> AUC == 0.5 + NaN entries filtered out
+    let s_tie: Vec<f64> = [std.f64.NAN, 0.5, 0.5, 0.5, 0.5, 0.5]
+    let r_tie: Vec<f64> = [0.99, -0.1, 0.2, std.f64.NAN, -0.2, 0.3]
+    let res_t = compute_signal_skill(s_tie.view_of(), r_tie.view_of(), 0.5, 0.0, 5)
+    assert res_t.n_valid == 4 && res_t.n_pos == 2
+    assert vagus_core.approx_eq(res_t.roc_auc, 0.5, 1e-12)
+    assert vagus_core.approx_eq(res_t.ic_spearman, 0.0, 1e-12)
+    assert vagus_core.approx_eq(res_t.brier_score, 0.25, 1e-12)
+
+    // Monotonic nonlinear signal -> Spearman IC == 1.0 while Pearson IC < 1.0
+    let s_nl: Vec<f64> = [0.0, 0.01, 0.05, 0.90, 1.0]
+    let r_nl: Vec<f64> = [-0.10, -0.02, 0.01, 0.02, 0.50]
+    let res_nl = compute_signal_skill(s_nl.view_of(), r_nl.view_of(), 0.5, 0.0, 5)
+    assert vagus_core.approx_eq(res_nl.ic_spearman, 1.0, 1e-12)
+    assert res_nl.ic_pearson < 0.95
+
+    // Perfect & inverted binary probabilities -> Brier 0.0 / 1.0, BSS 1.0
+    let s_bin: Vec<f64> = [0.0, 0.0, 1.0, 1.0]
+    let r_bin: Vec<f64> = [-0.10, -0.05, 0.05, 0.10]
+    let res_bp = compute_signal_skill(s_bin.view_of(), r_bin.view_of(), 0.5, 0.0, 4)
+    assert vagus_core.approx_eq(res_bp.brier_score, 0.0, 1e-12)
+    assert vagus_core.approx_eq(res_bp.brier_skill_score, 1.0, 1e-12)
+    assert res_bp.ic_spearman > 0.8
+
+    let s_inv: Vec<f64> = [1.0, 1.0, 0.0, 0.0]
+    let res_bi = compute_signal_skill(s_inv.view_of(), r_bin.view_of(), 0.5, 0.0, 4)
+    assert vagus_core.approx_eq(res_bi.brier_score, 1.0, 1e-12)
+    assert res_bi.ic_spearman < -0.8
+
+    // Unbounded signal -> min-max normalized Brier stays finite in [0, 1]
+    let s_ub: Vec<f64> = [-2.0, -1.0, 1.0, 2.0]
+    let res_ub = compute_signal_skill(s_ub.view_of(), r_bin.view_of(), 0.0, 0.0, 4)
+    assert vagus_core.is_finite(res_ub.brier_score)
+    assert res_ub.brier_score >= 0.0 && res_ub.brier_score <= 1.0
+}
+
+test "wfo/sweep mutate root AST confirm_bars and auto ext_perm_mode picks circular_shift" {
+    let s1 = mk_series("BTC-PERP", "crypto_perp", 48, 707, 0.004, 0.025)
+    let list: Vec<vagus_core.BarSeries> = [s1]
+    let m0 = vagus_engine.build_market_view(list.view_of())
+    let gvals: Vec<f64> = []
+    for t in 0u64..48 {
+        // Flipping bursts so confirm_bars=1 vs 3 produces clearly different positions.
+        gvals.push(if ((t % 6) < 2) { 1.0 } else { 0.0 })
+    }
+    let exts: Vec<vagus_core.ExternalSeries> = [
+        vagus_core.ExternalSeries { name: "SIG", timestamps: m0.timestamps.clone(), values: gvals },
+    ]
+    let m = vagus_engine.build_market_view_with_externals(list.view_of(), exts.view_of())
+    let spec = mk_spec()
+    spec.root = "{\"IfElse\":{\"node_id\":\"g1\",\"lhs\":{\"External\":{\"series\":\"SIG\",\"period\":1}},\"op\":\"Gt\",\"rhs\":{\"Constant\":{\"value\":0.5}},\"hysteresis_pct\":0.0,\"true_label\":\"on\",\"false_label\":\"off\",\"then_branch\":[{\"Asset\":{\"symbol\":\"BTC-PERP\",\"is_perp\":true,\"leverage\":1.0,\"side_sign\":1.0}}],\"else_branch\":[\"Cash\"],\"confirm_bars\":1}}"
+
+    let ov3: Vec<ParamOverride> = [ParamOverride { key: "confirm_bars", value: 3.0 }]
+    let mod3 = apply_param_overrides(spec, ov3.view_of())
+    assert mod3.root.contains("\"confirm_bars\":3")
+
+    let cvals: Vec<f64> = [1.0, 3.0]
+    let gr = run_param_grid(spec, m, "confirm_bars", cvals.view_of(), "total_return_frac")
+    assert gr.rows.len() == 2
+    assert !vagus_core.approx_eq(gr.rows[0].score, gr.rows[1].score, 1e-9)
+
+    let wfo = run_wfo(spec, m, "confirm_bars", cvals.view_of(), 20, 12, 12, "total_return_frac")
+    assert wfo.fold_count == 2
+
+    // Auto ext_perm_mode on stateful ExternalSeries AST resolves to circular_shift; explicit lockstep honored.
+    let root3 = vagus_engine.compile_strategy_spec(mod3)
+    let mr_auto = run_is_mcpt_mode_mv(mod3, root3, m, 6, 42, 1, "sharpe", 0.05, "auto")
+    assert mr_auto.ext_perm_mode == "circular_shift"
+    assert vagus_core.is_finite(mr_auto.p_value)
+
+    let mr_lock = run_is_mcpt_mode_mv(mod3, root3, m, 6, 42, 1, "sharpe", 0.05, "lockstep")
+    assert mr_lock.ext_perm_mode == "lockstep"
+}
